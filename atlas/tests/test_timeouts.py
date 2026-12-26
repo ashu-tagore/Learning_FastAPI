@@ -16,6 +16,7 @@ from sqlalchemy.pool import NullPool
 from atlas import cli, gitrepo, storage
 from atlas.api.app import create_app
 from atlas.api.deps import get_chat, get_embedder, get_session
+from atlas.api.limits import RateLimiter, ResponseCache
 from atlas.config import ApiSettings
 from atlas.embedding import embed_pending
 from atlas.jobs import WorkerContext, run_job
@@ -66,9 +67,14 @@ async def test_the_api_connects_with_its_limits(api_settings: ApiSettings, engin
 )
 @pytest.mark.anyio
 async def test_a_request_that_waits_too_long_is_told_to_retry(
-    api_settings: ApiSettings, url: str, locked_users: Connection, limit: str
+    api_settings: ApiSettings,
+    url: str,
+    locked_users: Connection,
+    api_redis: tuple[RateLimiter, ResponseCache],
+    limit: str,
 ) -> None:
     app = create_app(api_settings)
+    app.state.limiter = api_redis[0]  # logging in is limited (lesson 7.10)
     impatient = create_async_engine(url, connect_args={"options": limit}, poolclass=NullPool)
 
     async def impatient_session() -> AsyncIterator[AsyncSession]:

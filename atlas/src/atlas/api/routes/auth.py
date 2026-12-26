@@ -1,5 +1,6 @@
 """Registering, signing in (password or GitHub), refreshing and signing out."""
 
+import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
@@ -15,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from atlas import github_oauth
 from atlas.api.deps import SessionDep, SettingsDep
 from atlas.api.errors import ApiError
+from atlas.api.limits import LimiterDep, limit_per_client, too_many_requests
 from atlas.api.schemas import RefreshRequest, TokenPair, UserCreate, UserOut, normalise_email
 from atlas.api.telemetry import STOLEN_TOKENS
 from atlas.config import ApiSettings
@@ -32,6 +34,11 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 OAUTH_COOKIE = "atlas_oauth"
 OAUTH_COOKIE_SECONDS = 600  # GitHub's codes expire after 10 minutes anyway
+# A person who forgot which password it was, but no guessing machine. Per account as well:
+# guesses against one account can come from thousands of addresses (lesson 7.10).
+PASSWORD_REQUESTS_PER_MINUTE = 20
+LOGINS_PER_ACCOUNT = 10
+LOGIN_WINDOW_SECONDS = 15 * 60
 TIMING_DUMMY_HASH = hash_password("not-a-real-password")
 
 
@@ -56,7 +63,12 @@ async def issue_tokens(session: AsyncSession, user: User, settings: ApiSettings)
     )
 
 
-@router.post("/register", status_code=status.HTTP_201_CREATED, response_model=UserOut)
+@router.post(
+    "/register",
+    status_code=status.HTTP_201_CREATED,
+    response_model=UserOut,
+    dependencies=[Depends(limit_per_client("register", PASSWORD_REQUESTS_PER_MINUTE))],
+)
 async def register(body: UserCreate, session: SessionDep) -> User:
     # Argon2 is deliberately slow CPU work. Run it in a worker thread so the event loop
     # keeps serving other requests meanwhile (lesson 4.17).
@@ -75,15 +87,30 @@ async def register(body: UserCreate, session: SessionDep) -> User:
     return user
 
 
-@router.post("/login", response_model=TokenPair)
+@router.post(
+    "/login",
+    response_model=TokenPair,
+    dependencies=[Depends(limit_per_client("login", PASSWORD_REQUESTS_PER_MINUTE))],
+)
 async def login(
     form: Annotated[OAuth2PasswordRequestForm, Depends()],
     session: SessionDep,
     settings: SettingsDep,
+    limiter: LimiterDep,
 ) -> TokenPair:
     # OAuth2's password flow calls the field "username"; Atlas uses the email address.
     # The form isn't a schema, so the normalisation from lesson 4.3 is applied by hand.
-    user = await session.scalar(select(User).where(User.email == normalise_email(form.username)))
+    email = normalise_email(form.username)
+    # Before the lookup, and for unknown addresses too: otherwise, being limited would
+    # reveal that the account exists. Hashed, so Redis holds no list of addresses.
+    account = hashlib.sha256(email.encode()).hexdigest()
+    retry_after = await limiter.check(
+        f"login:account:{account}", LOGINS_PER_ACCOUNT, LOGIN_WINDOW_SECONDS
+    )
+    if retry_after is not None:
+        raise too_many_requests(retry_after)
+
+    user = await session.scalar(select(User).where(User.email == email))
 
     # Same message whether the email is unknown or the password is wrong,
     # so the endpoint can't be used to discover who has an account.

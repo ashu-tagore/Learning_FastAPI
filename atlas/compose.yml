@@ -194,7 +194,6 @@ services:
       AWS_SECRET_ACCESS_KEY: atlas-dev-secret-key
       OLLAMA_URL: http://ollama:11434
       # Development-only values, like the database password above.
-      SECRET_KEY: dev-only-key-at-least-32-characters-long
     depends_on:
       db:
         condition: service_healthy
@@ -207,6 +206,9 @@ services:
     stop_grace_period: 70s
     environment:
       <<: *atlas-environment
+      # Only the API signs tokens, so only the API gets the key: a worker tricked into
+      # giving away its secrets has no such secret (lesson 7.10).
+      SECRET_KEY: dev-only-key-at-least-32-characters-long
       # Through the pooler: every API process opens up to 15 connections (lesson 7.7).
       DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@pgbouncer:6432/atlas
       # If the replica isn't running, the API reads from db instead (lesson 7.5).

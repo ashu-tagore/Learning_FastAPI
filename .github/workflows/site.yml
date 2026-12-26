@@ -8,11 +8,9 @@ on:
     paths: ["course/**", ".github/workflows/site.yml"]
   workflow_dispatch:
 
-# Pages deploys need these; nothing else is granted.
+# Only the deploy job may publish; building runs other people's code and only reads (7.10).
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # One deploy at a time; a newer push cancels an older, unfinished one.
 concurrency:
@@ -23,18 +21,20 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Check generated pages are up to date
         # Part pages and the sidebar come from docs/context/04-curriculum.md.
         run: |
           python3 course/_tools/generate_part_pages.py
           git diff --exit-code course/
-      - uses: quarto-dev/quarto-actions/setup@v2
+      - uses: quarto-dev/quarto-actions/setup@8a96df13519ee81fd526f2dfca5962811136661b # v2
         with:
           version: 1.6.42
       - name: Render
         run: quarto render course
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: course/_site
 
@@ -43,9 +43,12 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

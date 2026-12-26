@@ -1,0 +1,335 @@
+---
+title: "7.10 Security"
+description: "One file in somebody else's repository puts Atlas's signing key into public search. Find holes on purpose with a threat model, map them to the OWASP Top 10, limit password guessing, and stop trusting your own supply chain blindly."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 10 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers account lockouts, where tokens live in the browser, and pinning.
+:::
+
+::: {.callout-note title="Analogy: walk around your house like a burglar"}
+You check the lock on your front door every night. A burglar doesn't start there. They walk around the house and ask, "What did they forget?" The cellar window. The key under the flowerpot. The neighbour, who has a spare key and gives it to anyone who asks nicely.
+
+Part 4 built good locks. This lesson walks around the house.
+:::
+
+## The problem
+
+Mallory has a public repository on GitHub, with some notes. It gets tracked by Atlas, like any other. It contains this:
+
+```bash
+ln -s /proc/self/cwd/.env settings.md
+```
+
+That's a **symbolic link**: a file whose content is the path of another file. Whoever opens it gets the other file. Git stores links, and `git clone` creates them again on your machine. This one points at `/proc/self/cwd/.env`: on Linux, "the `.env` file in the folder where the process reading this was started".
+
+The worker clones the repository, finds `settings.md` and reads it, to index it. Then Mallory searches, without an account:
+
+```text
+GET /search?q=SECRET_KEY&repo=mallory/notes
+
+settings.md: ... SECRET_KEY=example-only-signing-key-0123456789abcdef GITHUB...
+```
+
+(The key here was invented for this test.) **Atlas published its own signing key through its own search.** With it, Mallory signs a token for user 3. No password is needed:
+
+```text
+GET /users/me
+{"id": 3, "email": "ada@example.com", "role": "user", ...}
+```
+
+With an administrator's number instead of 3, it would be an administrator's token.
+
+Look at what *didn't* fail. The SQL was safe. The tokens were checked correctly. The worker never ran any of Mallory's code. Every part did its job, and the hole was between them: the worker reads files that strangers control, on a machine that has secrets.
+
+In the container the settings are environment variables, not a file. `/proc/self/environ` holds those. The attack fails there only because that file contains NUL characters, and the indexer skips such files since Postgres can't store them. That's luck, not security.
+
+## Theory
+
+### Threat modelling: looking before it hurts
+
+You don't find such holes by reading code line by line. Each line was fine. You find them by asking four questions about the *system*. This is **threat modelling**:
+
+1. **What are we building?** Draw it: the parts, the data, who talks to whom.
+2. **What can go wrong?** At each arrow, ask what a hostile person would send.
+3. **What do we do about it?** Prevent it, limit the damage, or accept it, in writing.
+4. **Did it work?** Test it.
+
+The most useful line in the drawing is the **trust boundary**: the place where data comes from somebody you don't control. Everything that crosses it is a claim, not a fact.
+
+```{mermaid}
+flowchart LR
+  B(["Browsers, scripts"]) -. requests .-> A["API<br/>(signing key)"]
+  R(["Files and issues of<br/>tracked repositories"]) -. "clone, fetch" .-> W["Worker<br/>(GitHub token)"]
+  P(["Packages, images,<br/>CI actions"]) -. build .-> A
+  P -. build .-> W
+  A --> D[("Postgres")]
+  W --> D
+  D -->|"text in prompts"| M["Language model"]
+  M -->|"answer"| U["Your user's browser"]
+```
+
+Rounded boxes are controlled by others, and each dotted arrow crosses the trust boundary.
+
+The arrow from the browsers gets all the attention. This lesson's attack came through the one from the repositories. And notice how far it goes: text from a stranger's repository travels through the database and the model into *your user's browser*. It's still a stranger's text when it gets there.
+
+### The OWASP Top 10
+
+**OWASP** is a non-profit organisation that publishes a list of the most important kinds of web weaknesses. The current edition is from 2025. It isn't a complete list of dangers, but it's a good way to notice what you forgot:
+
+| | Category | In Atlas |
+|---|--------|---------------|
+| A01 | Broken access control | Ownership checks in every query, admin routes (4.11). **The link attack** |
+| A02 | Security misconfiguration | Non-root image, ports on 127.0.0.1 (7.1). **Missing browser headers** |
+| A03 | Software supply chain failures | Lock file, audit and image scan (7.2). **Actions pinned by tag** |
+| A04 | Cryptographic failures | Argon2 (4.7), key length checked at startup (4.8) |
+| A05 | Injection | SQL placeholders (3.8), text nodes instead of HTML (6.7) |
+| A06 | Insecure design | This threat model |
+| A07 | Authentication failures | Rotating refresh tokens (4.10). **Unlimited password guesses** |
+| A08 | Software or data integrity failures | Signed webhooks (5.2) |
+| A09 | Logging and alerting failures | Honest logs, an alert on stolen tokens (7.8) |
+| A10 | Mishandling of exceptional conditions | One error shape without internals (4.14), timeouts (7.9) |
+
+The bold entries were open when this lesson began.
+
+### Defence in depth and least privilege
+
+No single check is perfect, so good security has layers. Ask of each part: "If this one is taken over, what does the attacker get?" Then make the answer smaller.
+
+**Least privilege** means that each part gets what it needs, and nothing else. The worker had the key that signs logins. It has never signed one.
+
+### The supply chain
+
+You wrote a few thousand lines of Atlas. The rest is packages, images and CI actions by people you've never met. In March 2025, somebody took over `tj-actions/changed-files`, a GitHub action used by more than 23,000 repositories. They didn't publish a new version. They moved the *existing* version tags to malicious code that printed the CI's secrets into its log.
+
+A **tag** is a label that can be moved. A **commit hash** can't: it's computed from the content.
+
+## In the project
+
+### Don't follow links
+
+The fix is in `read_document`, the one function that every indexed file goes through:
+
+```python
+is_reached_by_a_link = path.resolve() != root.resolve() / path.relative_to(root)
+if is_reached_by_a_link:
+    return None
+```
+
+`resolve()` follows every link and gives the real location. If that isn't where the file claims to be, a link was involved, either the file itself or a folder above it. `root` is resolved too, since the clones folder may rightly be behind a link: `/tmp` is one on macOS.
+
+What about links to files *inside* the repository? Nothing is lost. Those files are indexed under their own names.
+
+The second layer: in `compose.yml`, `SECRET_KEY` moved from the settings that all services share to the API alone. If somebody tricks the worker in a new way tomorrow, that key isn't there to be found.
+
+A relative of this attack was one field away. Repository names had to match `[\w.-]+/[\w.-]+`, and `../..` does. The worker turns the name into a folder, so this one would have left the clones folder. Only administrators can add repositories, but a typed value should be right for everybody. `RepoFullName` now refuses `.` and `..`, and still accepts `octo-org/.github`.
+
+### Stop the guessing
+
+Lesson 4.7 made each password guess slow. How slow? Forty connections, ten seconds, one API process:
+
+```text
+guesses in 10 s: 231 answered with 401
+someone else's GET /issues: 1.91 s
+```
+
+That's 23 a second, or two million a day, and nothing ever says stop. And hashing takes so much processor time that everybody else's requests become slow too.
+
+Lesson 5.5's rate limiter was made for this. One limit isn't enough, though, because there are two ways to guess:
+
+- **Many passwords for one account.** The attacker can use thousands of addresses, so count per *account*: 10 logins in 15 minutes.
+- **One popular password for many accounts.** Each account sees a single attempt, so count per *client address*: 20 a minute.
+
+The second is a dependency, like in lesson 5.5. The first needs the submitted email address:
+
+```python
+email = normalise_email(form.username)
+account = hashlib.sha256(email.encode()).hexdigest()
+retry_after = await limiter.check(
+    f"login:account:{account}", LOGINS_PER_ACCOUNT, LOGIN_WINDOW_SECONDS
+)
+if retry_after is not None:
+    raise too_many_requests(retry_after)
+
+user = await session.scalar(select(User).where(User.email == email))
+```
+
+The order matters. The check comes *before* the lookup, and counts addresses without an account too. Otherwise "too many requests" would mean "this person has an account", which is what lesson 4.7 worked to hide. The same attack again:
+
+```text
+guesses in 10 s: 10 answered with 401, 3821 with 429
+someone else's GET /issues: 0.1 s
+```
+
+Ten guesses instead of 231, and the refusals are so cheap that nobody else notices.
+
+### Tell the browser what to refuse
+
+The web interface keeps its tokens in `sessionStorage`, where any script on the page can read them (lesson 4.10). It never puts foreign text into the page as HTML. But that's one layer, and one careless `innerHTML` would be enough. Here is that mistake, made on purpose in a real browser: an image that doesn't exist, with an `onerror` handler that reads the token.
+
+```text
+title: stolen: the-token
+```
+
+A **content security policy** (CSP) is a header that tells the browser what a page may do. `/app` now sends this one:
+
+```text
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';
+connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'
+```
+
+Read it as "nothing, except...": scripts only from Atlas's own files, connections only to Atlas. The same mistake again:
+
+```text
+title: Atlas
+Executing inline event handler violates the following Content Security Policy directive 'script-src 'self''.
+```
+
+The bug is still there. It can no longer steal anything. `connect-src` adds one more wall: even a script that did run couldn't send the token to another server that way.
+
+All responses also get `X-Content-Type-Options: nosniff` (don't guess that a text file is a script), `Referrer-Policy: no-referrer` (don't tell other sites which page a user came from), and `frame-ancestors 'none'` (no other site may show Atlas inside its own page and trick people into clicking).
+
+### Check the workflows and the history
+
+**zizmor** reads GitHub Actions workflows and looks for weaknesses:
+
+```bash
+uvx zizmor==1.33.1 --offline .github/workflows
+```
+
+```text
+15 error[unpinned-uses]: unpinned action reference
+ 2 error[excessive-permissions]: overly broad permissions
+ 5 warning[artipacked]: credential persistence through GitHub Actions artifacts
+ 1 warning[excessive-permissions]: overly broad permissions
+```
+
+Twenty-three findings, in workflows that looked careful. All are fixed:
+
+- **Pinned actions.** Each `uses:` names a commit, with the version as a comment: `actions/checkout@11d5960a... # v4`. Where do you get the hash? Atlas took it from its own CI logs, which print the commit that each tag led to. So the pins are exactly the code that had been running.
+- **Permissions.** The job that *builds* the course site could also *publish* it. Now only the deploy job can.
+- **Credentials.** `actions/checkout` leaves the CI's token in the folder by default, where later steps can read it. `persist-credentials: false` stops that.
+
+**gitleaks** searches the whole Git history for things that look like secrets. The whole history, because a key deleted in the next commit is still there for everyone to read:
+
+```text
+126 commits scanned.
+leaks found: 6
+```
+
+Read each one before you decide. All six were harmless: expired tokens in lesson examples and a key used only by tests. They're listed in `.gitleaksignore`, so that the *seventh* stands out. A new `security` job in CI runs both tools on every change.
+
+### When a secret does leak
+
+Suppose the attack from the beginning really happened. Fixing the code doesn't help with a key that is already out. **Change the key first, then clean up.**
+
+What does a new `SECRET_KEY` do to the people who are signed in? A test plays it through. Their access tokens stop working at once, and so do all the ones Mallory forged. Then each client sends its refresh token, which is looked up in the database and never signed (lesson 4.10), and gets a new pair. Nobody has to log in again.
+
+That was worth finding out *before* the bad day. A key you're afraid to change is a key you won't change in time.
+
+### Write it down
+
+The new `docs/context/09-threat-model.md` holds the answers to the four questions: what is worth protecting, each entry point with its threat, its answer and its test, and how to change every secret.
+
+Its most honest section is "Accepted for now". For example: the database role that Atlas uses is a superuser. A risk that's written down can be discussed. A risk that nobody mentions is just a surprise.
+
+### The tests
+
+`tests/test_security.py` plays the attacks: links directly to a file and through a folder, on the first sync and on a later one; guessing from ten addresses, at one account, and at twenty accounts; a changed signing key. A security fix without a test comes back as a bug in a later refactoring.
+
+## Trade-offs *(deep dive)*
+
+**Lockout as a weapon.** With a limit per account, Mallory can use up *your* ten logins and keep you out. That's why the limit is a 15-minute window and not a block that only support can lift. People who are signed in don't notice, and GitHub sign-in isn't counted. Bigger services add a second factor or ask for a puzzle instead of refusing.
+
+**Addresses are shared.** A whole office can appear as one client address. Twenty logins a minute is plenty for an office and little for a university. And behind a proxy, *every* visitor seems to have the proxy's address, until you configure it (lesson 7.14). Don't put these limits behind a proxy before that.
+
+**If Redis is down, there's no limit.** Lesson 5.5 chose to "fail open": a broken limiter lets requests through. For search that's clearly right. For login it's a real choice: fail closed, and nobody can log in when Redis is down. Atlas stays open, because Argon2 still makes guesses slow. A bank would decide differently.
+
+**Should the refresh token move into an `HttpOnly` cookie?** Lesson 4.10 promised to come back to this. A cookie like that can't be read by scripts, so an attack like the one above couldn't carry it away. But a script running in the page could still *use* it to act as the user while the page is open, and cookies bring CSRF back (lesson 4.16). Atlas has one page, no foreign scripts, and now a policy that blocks injected ones, so it stays with `sessionStorage`. With third-party scripts on the page, the cookie is the better choice.
+
+**Pinned means that nobody updates it for you.** A tag brings fixes and attacks automatically. A hash brings neither. So pinning needs a second half: somebody, or a tool like Dependabot, that proposes new hashes regularly.
+
+**A scanner's silence isn't proof.** None of these tools found the link attack. They look for known patterns. The threat model found it, by asking who controls those files.
+
+**When not to bother.** Threat modelling can fill weeks. For a small project, an hour and one page is enough: draw it, mark the trust boundaries, and write down the three worst things. Do it again when you add an entry point.
+
+## Common mistakes
+
+- **Trusting data because it came from your own database.** It's as trustworthy as whoever wrote it there.
+- **Deleting a leaked key instead of changing it.** It's in the history, in clones and in caches.
+- **Giving every service every secret,** because one shared block of settings is convenient.
+- **Limiting logins only by address.** An attacker has many.
+- **A different answer for unknown accounts,** in the text, the time or the limit.
+- **`script-src 'unsafe-inline'`** in a policy, to make an error message go away. It switches off the part that matters.
+- **Ignoring a scanner's findings in bulk.** The real one will be ignored too.
+
+## Check yourself
+
+**1.** The worker cloned a hostile repository. Why didn't that run Mallory's code?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Cloning copies files, it doesn't execute them. Git hooks, the scripts that Git runs by itself, aren't part of what is cloned. Atlas reads the files as text and never imports or installs them. If it did, for example by running `pip install` on the repository to analyse it, the whole answer would change, and the worker would need a sandbox.
+:::
+
+**2.** Which is worse to lose: the `users` table with its password hashes, or `SECRET_KEY`?
+
+::: {.callout-tip collapse="true" title="Answer"}
+In the short run, the key: it opens *every* account at once, without any guessing. But it can be changed in a minute, and then the forged tokens are worthless. The table can't be taken back. The addresses are out for good, and weak passwords will be guessed over time, on the attacker's own machines, where no rate limit helps.
+:::
+
+**3.** A colleague says: "We use an ORM and our image scan is clean, so we're secure." What do you ask?
+
+::: {.callout-tip collapse="true" title="Answer"}
+"What do we read that somebody else controls, and what could it reach?" An ORM helps against one kind of injection, and an image scan finds *known* flaws in *other people's* code. Neither knows your design. Access control, the first entry in the OWASP list, is something only you can check.
+:::
+
+## Exercise
+
+The threat model accepts that Atlas's database role is a superuser. Show what that means: as the role `atlas`, read a file of the database *server* with SQL. Then create a role `atlas_app` that can do everything the API needs and nothing more, and show that the API runs with it. Migrations keep the old role.
+
+Think of the *next* migration as well: who may use a table that doesn't exist yet?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT left(pg_read_file('/etc/passwd'), 30);
+```
+
+```text
+root:x:0:0:root:/root:/bin/bas
+```
+
+With a superuser, SQL injection isn't only about the data: it reads the server's files, and can even run programs there. The smaller role:
+
+```sql
+CREATE ROLE atlas_app LOGIN PASSWORD 'atlas-app-dev-password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO atlas_app;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO atlas_app;
+REVOKE ALL ON alembic_version FROM atlas_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO atlas_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO atlas_app;
+```
+
+The last two lines answer the question about the next migration: they apply to every table that the current role creates from now on. Forget them, and the next deployment fails with "permission denied". As the new role:
+
+```text
+ERROR:  permission denied for function pg_read_file
+ERROR:  must be owner of table users
+```
+
+The second line is the answer to `DROP TABLE users`. Start the API with `DATABASE_URL=postgresql+psycopg://atlas_app:...`: registering and searching work as before. To use it through PgBouncer, add the role to `pgbouncer-users.txt` too.
+:::
+
+## Stretch
+
+- Write an alert for password guessing. The number exists already: `atlas_request_seconds_count` with `route="/auth/login"` and `status="429"`. What is a normal value, and what should `first_step` say?
+- Switch on Dependabot for GitHub Actions in your fork, and read its first pull request. What would you check before merging it?
+- Go through the threat model's table and attack one row that this lesson didn't touch. If you get through, you know the format by now: failing test, fix, one more line in the table.
+
+## What changed in the project
+
+`storage.py`: links in repositories are never followed. `schemas.py`: a stricter `RepoFullName`. `routes/auth.py`: limits on logins, per account and per address, and on registrations. `app.py`: security headers on every response, and a content security policy for the web interface. `compose.yml`: only the API gets `SECRET_KEY`. Workflows: a `security` job with gitleaks and zizmor, actions pinned by commit, smaller permissions. New `.gitleaksignore`, `tests/test_security.py` and `docs/context/09-threat-model.md`. Commit: `feat: Closed the holes that a threat model of the whole system found`.

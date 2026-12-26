@@ -30,8 +30,15 @@ Email = Annotated[EmailStr, AfterValidator(normalise_email)]
 Password = Annotated[str, Field(min_length=10, max_length=128)]
 
 # "owner/name", as GitHub writes it; at most the 200 characters the repos column holds.
+# The worker builds a folder path from it, so neither half may be "." or ".." (lesson 7.10).
+REPO_NAME_PART = r"\.{0,2}[\w-][\w.-]*"
 RepoFullName = Annotated[
-    str, Field(pattern=r"^[\w.-]+/[\w.-]+$", max_length=200, examples=["pytorch/ignite"])
+    str,
+    Field(
+        pattern=f"^{REPO_NAME_PART}/{REPO_NAME_PART}$",
+        max_length=200,
+        examples=["pytorch/ignite"],
+    ),
 ]
 
 # Request bodies refuse fields they don't list. Silently ignoring them would hide client

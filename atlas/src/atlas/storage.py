@@ -50,7 +50,13 @@ def get_or_create_repo(session: Session, full_name: str) -> Repo:
 
 
 def read_document(repo: Repo, root: Path, path: Path) -> Document | None:
-    """A Document with its chunks for one file, or None if it can't be stored as text."""
+    """A Document with its chunks for one file, or None if it can't or mustn't be stored."""
+    # A repository can contain symbolic links, and a link can point at any file on this
+    # machine: one to Atlas's own .env put the signing key into search (lesson 7.10). A link
+    # to a file inside the repository is no loss: that file is indexed under its own name.
+    is_reached_by_a_link = path.resolve() != root.resolve() / path.relative_to(root)
+    if is_reached_by_a_link:
+        return None
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:

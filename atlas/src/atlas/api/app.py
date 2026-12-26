@@ -62,6 +62,29 @@ from atlas.timeouts import API_LIMITS, REPLICA_LIMITS, is_worth_retrying
 
 logger = logging.getLogger("atlas.api")
 
+# What browsers should refuse to do with Atlas's responses (lesson 7.10).
+SECURITY_HEADERS = {
+    # Never guess that a response is a script when its Content-Type says otherwise.
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+}
+# The web interface keeps tokens where a script can read them (lesson 4.10), so only scripts
+# from its own files may run, and they may only talk to Atlas. Not for /docs, whose scripts
+# come from a CDN.
+WEB_POLICY = "; ".join(
+    [
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "img-src 'self'",
+        "connect-src 'self'",
+        "form-action 'self'",
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+    ]
+)
+
 
 class MeasureRequests:
     """Log and count every request once its whole response has been sent (lesson 7.8).
@@ -197,7 +220,7 @@ def create_app(
     app.state.chat_guard = Guard("chat")
 
     @app.middleware("http")
-    async def request_id(
+    async def add_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         # Reuse the caller's id if it sent one, so one request can be traced across services.
@@ -209,6 +232,9 @@ def create_app(
         trace.get_current_span().set_attribute("request_id", request.state.request_id)
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
+        response.headers.update(SECURITY_HEADERS)
+        if request.url.path.startswith("/app"):
+            response.headers["Content-Security-Policy"] = WEB_POLICY
         return response
 
     app.add_middleware(MeasureRequests)

@@ -12,6 +12,9 @@ on:
     paths: ["atlas/**", "evals/**", ".github/workflows/evals.yml"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   # The commit the cases' expected files were checked against. Moving it means checking
   # the cases again: files move, and questions can stop having the answer they expect.
@@ -43,12 +46,14 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://atlas:atlas-test-password@localhost:5432/atlas
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
       # The models are 1.4 GB together; cached between runs so only the first one downloads.
       - name: Cache models
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/ollama-models
           key: ollama-${{ env.CHAT_MODEL }}-${{ env.EMBEDDING_MODEL }}
@@ -89,7 +94,7 @@ jobs:
       # Kept even when the evaluation fails: the report says which cases got worse.
       - name: Upload the report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: eval-report
           path: ${{ runner.temp }}/eval-report.json

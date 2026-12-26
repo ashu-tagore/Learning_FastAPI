@@ -109,6 +109,7 @@ website:
           - part-7-production/07-databases-under-load.qmd
           - part-7-production/08-observability.qmd
           - part-7-production/09-reliability.qmd
+          - part-7-production/10-security.qmd
       - section: "Part 8: AI engineering: Atlas Agents"
         href: part-8-atlas-agents/index.qmd
         contents:

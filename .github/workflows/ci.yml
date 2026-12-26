@@ -24,6 +24,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Secrets that were committed, and weaknesses in these workflows themselves (lesson 7.10).
+  # Tools and actions are pinned by hash: a tag can be moved to different code later.
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # The whole history: a secret deleted in a later commit is still public.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      # --redact, or the log of a public repository would publish what the scan found.
+      - name: Secret scan
+        run: >-
+          docker run --rm --volume "$PWD:/repo:ro"
+          zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git /repo --redact --verbose --no-banner
+      - name: Workflow audit
+        run: uvx zizmor==1.33.1 --offline .github/workflows
+
   atlas:
     runs-on: ubuntu-latest
     defaults:
@@ -57,8 +77,10 @@ jobs:
       TEST_REDIS_URL: redis://localhost:6379/0
       TEST_S3_URL: http://localhost:8333
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
       # Object storage (lesson 5.4). Not a service: services can't pass a command, and
       # SeaweedFS needs `mini`. Same image and throwaway credentials as compose.yml.
       - name: Start SeaweedFS
@@ -124,8 +146,10 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@localhost:5432/atlas
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
       - name: Start the database and fill it
         run: |
           docker compose up -d --wait db
@@ -158,15 +182,17 @@ jobs:
       run:
         working-directory: atlas
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # Today's date, so the image's security-update step runs once a day instead of being
       # reused from the cache forever (lesson 7.2).
       - name: Date
         id: date
         run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - name: Build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: atlas
           tags: atlas:ci
@@ -194,6 +220,6 @@ jobs:
       # failing, since nothing can be done about them until a fix exists (lesson 7.1).
       - name: Vulnerability scan
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.69.3 \
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c \
             image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 atlas:ci
 

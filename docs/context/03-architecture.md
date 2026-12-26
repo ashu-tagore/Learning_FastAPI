@@ -182,6 +182,7 @@ There is no cloud deployment (D35). "Production" is the same image and compose s
 
 ## Security summary
 
+The full threat model, with accepted risks and how to change each secret, is in [09-threat-model.md](09-threat-model.md).
 - GitHub token: fine-grained, read-only, public repositories only.
 - Issue and repository text is untrusted. It is delimited in prompts, and the agent's tools have no outward side effects, so injected instructions cannot cause harm beyond a bad brief.
 - Short-lived JWT access tokens plus rotating refresh tokens; Argon2 password hashing; optional GitHub sign-in with identity scopes only; `admin` role for repository management.

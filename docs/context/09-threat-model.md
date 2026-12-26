@@ -1,0 +1,47 @@
+# 09. Threat model
+
+What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Update it in the same commit as a change that adds an entry point, a secret, or something Atlas reads from outside.
+
+## What is worth protecting
+
+| Asset | If it's lost |
+|---|---|
+| `SECRET_KEY` | Anyone can sign in as anyone, administrators included |
+| Database password, S3 keys, GitHub token, LLM key | Data read or destroyed; quota or money spent |
+| Accounts: email addresses, password hashes, notes, questions | Harm to users; see lesson 7.11 |
+| The published course site and this repository | Learners run code that isn't ours |
+
+## Where trust ends, and what stops an attack
+
+| Entry point | Who controls it | Threat | Answer | Test |
+|---|---|---|---|---|
+| API requests | Anyone | Injection, reading others' data, forged tokens | Placeholders (3.8), ownership checks (4.11), pinned algorithm (4.8) | `test_api_*.py` |
+| Login | Anyone | Guessing passwords | Argon2; 20 requests a minute per address, 10 logins per account in 15 minutes | `test_security.py` |
+| Webhook | Anyone | Pretending to be GitHub | HMAC signature (5.2) | `test_api_jobs.py` |
+| Files of a tracked repository | Its contributors | Links to files on the worker | Links are never followed; the worker has no signing key | `test_security.py` |
+| Repository name | An administrator | A path outside the clones folder | The `RepoFullName` type | `test_security.py` |
+| Issue and repository text, in prompts | Its authors | Prompt injection | Delimited as data; the model has no tools with side effects | Part 6, Part 8 |
+| Model output, in the browser | Indirectly, the above | A script that steals tokens | Text nodes only (6.7), and a content security policy | `test_security.py` |
+| Packages, images, actions | Their maintainers | Malicious or vulnerable versions | Lock file with hashes, pip-audit, Trivy, actions pinned by commit, read-only CI token | CI |
+
+## Accepted for now
+
+- **The database role is a superuser.** SQL injection would reach the whole server. Lesson 7.10's exercise creates a role with less.
+- **A tracked repository can be huge** and fill the worker's disk. Only administrators add repositories.
+- **An attacker can use up an account's logins** and keep its owner out for up to 15 minutes. People already signed in, and GitHub sign-in, aren't affected.
+- **The login limit fails open** when Redis is down (5.5). Argon2 still makes each guess slow.
+- **`/metrics` is readable by anyone who reaches the API** (7.8). Block it at the proxy on a public host.
+- **Compose services are pinned by tag**, not by hash. They run on a laptop with invented data.
+
+## If a secret leaks
+
+Deleting it from the code or the history is not enough: assume it was copied. **Change it, then clean up.**
+
+| Secret | How to change it | What users notice |
+|---|---|---|
+| `SECRET_KEY` | New value from `openssl rand -hex 32`, restart the API | Nothing: clients refresh by themselves |
+| Database password | `ALTER ROLE atlas PASSWORD '...'`, then the services' settings, `pgbouncer-users.txt` included | A short restart |
+| GitHub token, webhook and OAuth secrets | A new one on GitHub, restart, delete the old one | Nothing |
+| LLM key, S3 keys | A new one at the provider, restart, delete the old one | Nothing |
+
+Then look at the logs for its use since the leak. If the attacker could read the database, users have to be told.

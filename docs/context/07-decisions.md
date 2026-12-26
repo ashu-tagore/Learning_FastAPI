@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D39. Security of the whole system (2026-12-26)
+**Decision:** a one-page threat model lives in `09-threat-model.md` and is updated with every new entry point or secret. Links in repositories are never followed. Logins are limited per account and per client address, for unknown accounts too. The web interface keeps tokens in `sessionStorage`, now behind a content security policy. GitHub Actions and the CI scanners are pinned by hash; gitleaks and zizmor run on every change.
+**Why:** a tracked repository with a link to the worker's `.env` put the signing key into public search, and one API process answered 23 password guesses a second without a limit. No scanner found the first one.
+**Rejected:** `core.symlinks=false` for clones (doesn't cover existing clones or `atlas index --path`); blocking an account until someone unlocks it (anyone could lock anyone out); an `HttpOnly` refresh cookie (brings back CSRF, for a page without third-party scripts).
+**Consequence:** pinned actions get no updates by themselves; there is no Dependabot yet. The database role is still a superuser, an accepted risk and the lesson's exercise.
+
 ### D38. Slow dependencies are contained by a small guard of our own (2026-12-26)
 **Decision:** API calls to the model server go through `atlas/api/guard.py`: 8 threads per dependency, refusal after one second without a free one, and a 30-second pause after 5 failures in a row, with one trial call afterwards. State is per process. `jobs.due_at` lets the scheduler re-send overdue retries and abandoned jobs without asking Redis. The API gets 60 seconds to finish requests when stopped, and Docker 70.
 **Why:** with Ollama frozen (not stopped), 45 searches took all 40 shared threads and logins got no answer for 20 seconds; with the guard, 0.06 seconds. A killed worker's job was never run again, because the queue redelivers after 5 minutes and the lease lasts 10.

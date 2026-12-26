@@ -1,0 +1,9 @@
+# Findings of the secret scan that were read and are harmless (lesson 7.10): expired tokens in
+# lesson examples, from a database that no longer exists, and a key that only tests used.
+# Never add a real secret here: change it (docs/context/09-threat-model.md).
+b0531a185e039761682666592a91b2915ddddabc:course/part-4-fastapi/08-authentication-with-jwt.qmd:generic-api-key:377
+42ed993702fc38e6727cd6219c28dddf66a253b5:course/part-4-fastapi/08-github-sign-in-refresh-tokens-roles.qmd:jwt:190
+42ed993702fc38e6727cd6219c28dddf66a253b5:course/part-4-fastapi/08-github-sign-in-refresh-tokens-roles.qmd:generic-api-key:190
+42ed993702fc38e6727cd6219c28dddf66a253b5:course/part-4-fastapi/07-authentication-with-jwt.qmd:generic-api-key:143
+42ed993702fc38e6727cd6219c28dddf66a253b5:course/part-4-fastapi/07-authentication-with-jwt.qmd:jwt:143
+c7863d7c75459fa8c362d5f070cc1f7374bdd08e:solutions/tests/conftest.py:generic-api-key:9
