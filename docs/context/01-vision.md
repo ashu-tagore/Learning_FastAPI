@@ -2,7 +2,7 @@
 
 ## One sentence
 
-**Zero to Production in FastAPI** takes a learner from never having written code to designing, building, deploying and operating a production AI backend on AWS, by building one real product that grows lesson by lesson.
+**Zero to Production in FastAPI** takes a learner from never having written code to designing, building, running and operating a production AI backend, by building one real product that grows lesson by lesson.
 
 ## Who it is for
 
@@ -36,8 +36,8 @@ Details are in [02-product.md](02-product.md).
 
 ## What "done" looks like
 
-- A public Quarto course site on GitHub Pages, 103 lessons in 10 parts, every lesson complete with exercises, and a review-and-practice lesson closing each part.
-- Atlas and Atlas Agents running on AWS, deployed by CI/CD from this repo with Terraform.
+- A public Quarto course site on GitHub Pages, 101 lessons in 10 parts, every lesson complete with exercises, and a review-and-practice lesson closing each part.
+- Atlas and Atlas Agents running from one production image with Postgres, checked by CI, observable, backed up and load-tested (D35); optionally live on a free host.
 - A reference implementation in this repo whose tests pass in CI at every checkpoint tag.
 - Measured quality: retrieval and agent evaluations run in CI with scores tracked over time.
 - The learner has built one service (the Part 9 capstone) from a spec without guidance.

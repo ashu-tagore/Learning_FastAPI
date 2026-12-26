@@ -25,7 +25,7 @@ WAIT_SECONDS = 2
 
 
 class JobQueue(Protocol):
-    """What Atlas needs from a queue. RedisQueue provides it locally; Part 7 adds SQS."""
+    """What Atlas needs from a queue. RedisQueue provides it; API tests use a recorder."""
 
     def send(self, job_id: int, delay_seconds: float = 0) -> None: ...
     def receive(self, wait_seconds: int = WAIT_SECONDS) -> int | None: ...

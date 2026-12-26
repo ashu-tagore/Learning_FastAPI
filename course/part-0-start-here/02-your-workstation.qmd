@@ -13,7 +13,7 @@ Your computer is a workshop. The folders are shelves and drawers; the files are 
 
 ## Why the terminal
 
-Every tool in this course (Python, Git, databases, Docker, AWS) is driven from the terminal. Servers in data centres have no monitor and no mouse; you control them by typing commands. Learning the terminal now pays off in every later lesson.
+Every tool in this course (Python, Git, databases, Docker) is driven from the terminal. Servers in data centres have no monitor and no mouse; you control them by typing commands. Learning the terminal now pays off in every later lesson.
 
 Three words you will see:
 

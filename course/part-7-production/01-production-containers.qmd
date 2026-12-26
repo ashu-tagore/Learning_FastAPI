@@ -63,7 +63,7 @@ A vulnerability scanner (explained below) adds one more number: **16 critical an
 
 A **Dockerfile** is a recipe for an image: each line is an instruction. `FROM` picks a **base image** to start from; `COPY` puts files in; `RUN` runs a command at build time; `CMD` says what to run when a container starts.
 
-An image is a stack of **layers**: each `COPY` and `RUN` produces one, holding only the files that step changed. When you run a container, Docker stacks the layers into one filesystem. Layers are what gets pushed to and pulled from a **registry** (a server that stores images, like Docker Hub, or AWS's ECR in lesson 7.6), and a layer already present isn't transferred again.
+An image is a stack of **layers**: each `COPY` and `RUN` produces one, holding only the files that step changed. When you run a container, Docker stacks the layers into one filesystem. Layers are what gets pushed to and pulled from a **registry** (a server that stores images, like Docker Hub or GitHub's), and a layer already present isn't transferred again.
 
 Docker also keeps a **build cache**: before running a step, it checks whether it has run *exactly this step on exactly this input* before. If so, it reuses the layer. The rule that matters: once one step's input changes, every step after it runs again. So a Dockerfile should go **from what changes least to what changes most**: dependencies (change when the lock file changes) before your code (changes every commit).
 
@@ -383,11 +383,11 @@ exec-form stopped in 0.5 s, exit code 0
 shell-form stopped in 10.1 s, exit code 137
 ```
 
-`sh` was PID 1 and ignored `SIGTERM`; after ten seconds Docker killed everything (`137` is 128 + 9, killed by signal 9, `SIGKILL`), cutting off whatever requests were in flight. On every deploy (lesson 7.8) that's ten seconds of waiting and a batch of failed requests.
+`sh` was PID 1 and ignored `SIGTERM`; after ten seconds Docker killed everything (`137` is 128 + 9, killed by signal 9, `SIGKILL`), cutting off whatever requests were in flight. On every deploy (lesson 7.14) that's ten seconds of waiting and a batch of failed requests.
 
 ## Trade-offs *(deep dive)*
 
-**One image or several.** The API never runs git. An API-only image without it measured 422 MB instead of 599 MB, with 51 high findings instead of 121. Separate images mean a second build target, two images to push, and two to keep patched; one image means every process carries the worker's tools. Atlas uses one, for now; Part 7's security lesson (7.13) revisits it.
+**One image or several.** The API never runs git. An API-only image without it measured 422 MB instead of 599 MB, with 51 high findings instead of 121. Separate images mean a second build target, two images to push, and two to keep patched; one image means every process carries the worker's tools. Atlas uses one, for now; Part 7's security lesson (7.10) revisits it.
 
 **`apt-get upgrade` or not.** Upgrading picks up security fixes days or weeks before the base image does, but two builds of the same Dockerfile on different days can now differ, and a broken update can break a build. The alternative is to rebuild regularly and wait for the base image. Atlas upgrades, and lesson 7.2 rebuilds and rescans on a schedule, so "different days differ" is visible rather than surprising.
 
@@ -448,7 +448,7 @@ atlas:prod     {'HIGH': 121, 'LOW': 145, 'MEDIUM': 122, 'UNKNOWN': 12}
 atlas:api-only {'HIGH': 51, 'LOW': 81, 'MEDIUM': 101, 'UNKNOWN': 7}
 ```
 
-177 MB and 70 high findings less for the process that faces the internet. That's a reasonable argument for two images once the API is exposed (lesson 7.7); the cost is a second image to build, push and scan in every pipeline. Not in the reference code, for now.
+177 MB and 70 high findings less for the process that faces the internet. That's a reasonable argument for two images once the API is exposed (lesson 7.14); the cost is a second image to build, push and scan in every pipeline. Not in the reference code, for now.
 :::
 
 ## Stretch

@@ -3,7 +3,7 @@
     atlas digest                  # today's digest (covering yesterday), for every user
     atlas digest --day 2026-11-19
 
-Run once a day by a scheduler (cron locally, an EventBridge schedule on AWS). Running it
+Run once a day by a scheduler (cron, or a hosting platform's scheduled jobs). Running it
 again for the same day does nothing, so a scheduler that fires twice, or a person who
 re-runs it after a failure, can't send anyone two digests.
 """

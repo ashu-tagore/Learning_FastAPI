@@ -89,7 +89,7 @@ Atlas avoids invalidation with **versioned keys**: the key includes the version 
 
 A **rate limit** caps how many requests a client may make in a time **window**, for example 60 searches per minute per client. Over the limit, the API answers **429 Too Many Requests** with a **`Retry-After`** header saying how many seconds to wait. Well-behaved clients wait; badly behaved ones keep getting cheap 429s instead of expensive searches.
 
-The count must be shared. Atlas will run several API processes behind a load balancer (Part 7). A counter in each process's memory would let a client make 60 requests to *each* process. Redis is shared by all of them, and its commands are atomic.
+The count must be shared. In production Atlas runs several API processes behind a load balancer. A counter in each process's memory would let a client make 60 requests to *each* process. Redis is shared by all of them, and its commands are atomic.
 
 Three common algorithms:
 
@@ -203,7 +203,7 @@ def limit_per_client(
 
     async def dependency(request: Request, limiter: LimiterDep) -> None:
         # The address the connection came from. Behind a load balancer this is the load
-        # balancer's own address; Part 7 configures the real client's (X-Forwarded-For).
+        # balancer's own address; lesson 7.14 configures the real client's (X-Forwarded-For).
         client = request.client.host if request.client else "unknown"
         retry_after = await limiter.check(f"{name}:ip:{client}", limit, window_seconds)
         if retry_after is not None:

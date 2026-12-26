@@ -27,7 +27,7 @@ The obvious fix is to clone and index inside the request. Here's what that costs
 first sync (clone + full index): 403 files, 2437 chunks in 3.74s
 ```
 
-Almost four seconds with the admin's browser waiting, for a small repository on a fast network. A large repository takes minutes, and every web server and load balancer in front of Atlas gives up on a request long before that (AWS's load balancer's default idle timeout is 60 seconds; lesson 7.6 meets it). Worse, while one request is busy cloning, the work is tied to that request: if the client disconnects or the server restarts for a deploy, the half-done clone is simply abandoned and nobody knows.
+Almost four seconds with the admin's browser waiting, for a small repository on a fast network. A large repository takes minutes, and every web server and load balancer in front of Atlas gives up on a request long before that (AWS's load balancer, for example, gives up after 60 seconds of silence by default). Worse, while one request is busy cloning, the work is tied to that request: if the client disconnects or the server restarts for a deploy, the half-done clone is simply abandoned and nobody knows.
 
 So the work has to happen somewhere else, later, in a separate process. That raises the real question of this lesson: **how do you hand work to another process without ever losing it?**
 
@@ -58,14 +58,14 @@ The job wasn't deleted when it was received, only moved to an "in flight" list w
 
 A **queue** is a list of messages waiting to be processed, held by a separate service so that it outlives any one process. The process that adds messages is the **producer** (the API, and later the scheduler). The process that takes and handles them is the **consumer**, usually called a **worker**. They never talk to each other directly, which is the point: the API can answer in milliseconds, and workers can be slow, restarted, or scaled to ten copies without the API noticing.
 
-Atlas's messages are tiny: just a **job id**, a number. Everything about the job (what kind, which repository, how many attempts, the last error) lives in a Postgres table, `jobs`. Two reasons. Postgres is where Atlas keeps state it can't afford to lose, with transactions and backups (lesson 7.9). And a message that is only an id can be delivered twice, or late, without carrying stale instructions: the worker always reads the job's current state.
+Atlas's messages are tiny: just a **job id**, a number. Everything about the job (what kind, which repository, how many attempts, the last error) lives in a Postgres table, `jobs`. Two reasons. Postgres is where Atlas keeps state it can't afford to lose, with transactions and backups (lesson 7.6). And a message that is only an id can be delivered twice, or late, without carrying stale instructions: the worker always reads the job's current state.
 
 ### Delivery guarantees
 
 What can a queue promise about each message? There are three possible answers, and only two are achievable:
 
 - **At most once**: each message is delivered once or not at all. The plain list above: popping removes it, so a crash loses it.
-- **At least once**: each message is delivered until someone confirms it's done, so it's never lost, but it may be delivered *more than once*. The `RedisQueue` above, and Amazon SQS, which Atlas uses in production (Part 7).
+- **At least once**: each message is delivered until someone confirms it's done, so it's never lost, but it may be delivered *more than once*. The `RedisQueue` above, and cloud queues such as Amazon SQS.
 - **Exactly once**: impossible over an unreliable network, in general. A worker can finish the work and then die a microsecond before saying so; the queue can't tell that apart from dying a microsecond after starting. It must either redeliver (risking a duplicate) or not (risking a loss).
 
 Atlas chooses at least once, and then makes duplicates harmless. That second half is what makes the system correct, and it's the part people forget.
@@ -180,11 +180,11 @@ for job_id in self._due(self.deadlines, now):
 
 `ack` deletes the id from `in-flight` and `deadlines`. `send` pushes onto `ready`, or, with a delay, adds to `delayed` scored by when it's due.
 
-Part 7 adds an SQS version of the queue with the same three methods, and API tests use a stand-in that only records what was sent. To let type checking accept any of them, `queue.py` declares a **protocol**: a class from Python's `typing` module that lists method signatures and nothing else.
+Another queue, an SQS one for example, could offer the same three methods, and API tests use a stand-in that only records what was sent. To let type checking accept any of them, `queue.py` declares a **protocol**: a class from Python's `typing` module that lists method signatures and nothing else.
 
 ```python
 class JobQueue(Protocol):
-    """What Atlas needs from a queue. RedisQueue provides it locally; Part 7 adds SQS."""
+    """What Atlas needs from a queue. RedisQueue provides it; API tests use a recorder."""
 
     def send(self, job_id: int, delay_seconds: float = 0) -> None: ...
     def receive(self, wait_seconds: int = WAIT_SECONDS) -> int | None: ...
@@ -405,7 +405,7 @@ def work(ctx, stop, wait_seconds=WAIT_SECONDS, stop_when_idle=False) -> int:
     return handled
 ```
 
-`stop` is a `threading.Event`, a flag that is safe to set from a signal handler. `stop_on_signals()` sets it on Ctrl+C or `SIGTERM`, the signal Docker and ECS send before killing a container, so a job that has started gets to finish (lesson 2.1's graceful stop, now for real). The real signature has type hints; they're trimmed here.
+`stop` is a `threading.Event`, a flag that is safe to set from a signal handler. `stop_on_signals()` sets it on Ctrl+C or `SIGTERM`, the signal Docker and container platforms send before killing a container, so a job that has started gets to finish (lesson 2.1's graceful stop, now for real). The real signature has type hints; they're trimmed here.
 
 The command line gains `atlas worker`, `atlas sync <repo>` (queue a sync now) and `atlas jobs` (recent jobs). A real session against the development database:
 
@@ -429,7 +429,7 @@ The issues sync failed for a real reason: the machine this lesson was written on
 ## Trade-offs: which queue? *(deep dive)*
 
 - **A Redis list with in-flight bookkeeping** (Atlas locally). Fast, already needed for caching (lesson 5.5), and small enough to read in full. The cost: the visibility timeout is Atlas's own code, and Redis keeps data in memory, so a Redis restart without persistence loses queued messages. Atlas covers that from the other side: the job rows are in Postgres, and lesson 5.2's scheduler re-sends jobs that never started.
-- **Amazon SQS** (Atlas on AWS, Part 7). Visibility timeouts, delays and dead-letter queues are built in, it's durable, and there's nothing to run. It can't be run locally exactly, which is why Atlas has the small `JobQueue` protocol.
+- **Amazon SQS**, AWS's managed queue. Visibility timeouts, delays and dead-letter queues are built in, it's durable, and there's nothing to run. It can't be run locally exactly; Atlas's small `JobQueue` protocol is what would let it swap one in later.
 - **Postgres only** (`SELECT ... FOR UPDATE SKIP LOCKED`). The jobs table *is* the queue; workers poll it. One fewer service, and job state and queue can't disagree. It costs database load and polling latency, and it's a fine choice for small systems. Atlas uses a separate queue because SQS is what the AWS part teaches.
 - **Celery, RQ, Dramatiq, arq.** Libraries that bundle a queue protocol, workers, retries and scheduling. They save code, and hide exactly the mechanisms this lesson is about. After this lesson you can read their documentation and know what each setting means; their defaults are not always at least once (Celery acknowledges *before* running a task unless `acks_late` is set).
 

@@ -58,7 +58,7 @@ Sometimes one job, sometimes six. Each handler checked, saw no pending job (the 
 
 ### Scheduling
 
-A **scheduler** starts work at set times. The classic tool is **cron**, a Unix service that runs commands on a timetable written as five fields (minute, hour, day of month, month, weekday): `*/15 * * * *` means every 15 minutes. Cloud platforms have their own, such as Amazon EventBridge Scheduler. Atlas's scheduler is a small loop instead, `atlas scheduler`, because it then runs the same way on a laptop, in Docker and in ECS, and its "time" is a single setting, `SYNC_INTERVAL_MINUTES`.
+A **scheduler** starts work at set times. The classic tool is **cron**, a Unix service that runs commands on a timetable written as five fields (minute, hour, day of month, month, weekday): `*/15 * * * *` means every 15 minutes. Cloud platforms have their own, such as Amazon EventBridge Scheduler. Atlas's scheduler is a small loop instead, `atlas scheduler`, because it then runs the same way on a laptop, in Docker and on any hosting platform, and its "time" is a single setting, `SYNC_INTERVAL_MINUTES`.
 
 A scheduler that only *queues* jobs is cheap and safe: it does no work itself, so it can't fall behind or be slowed by a large repository. The workers do the work.
 
@@ -399,7 +399,7 @@ All twenty were accepted, and all twenty answers named the same job. Redis held 
 
 **Replayed webhooks.** A signature proves a body came from GitHub, not that it's fresh. Someone who captures a real delivery (from a log, a proxy, a misconfigured debug tool) can send it again, and the signature still matches. For Atlas the damage is small: a replayed push queues a sync that the one-pending-job rule merges with any other, and the sync converges anyway. A system where a webhook *moves money* would record each `X-GitHub-Delivery` id and refuse repeats. Know which kind of system you're building.
 
-**Cron vs an in-process loop.** Cron (or EventBridge) starts a fresh process each time, so a crash never stops future runs, but the schedule lives outside the code. A loop is one more long-running process to keep alive. Atlas uses the loop for simplicity locally; Part 7 can run `atlas scheduler` as an ECS service, or replace it with a scheduled task calling the same `schedule_once`.
+**Cron vs an in-process loop.** Cron (or EventBridge) starts a fresh process each time, so a crash never stops future runs, but the schedule lives outside the code. A loop is one more long-running process to keep alive. Atlas uses the loop for simplicity locally; Part 7 runs `atlas scheduler` as a compose service; a hosting platform could replace it with a scheduled task calling the same `schedule_once`.
 
 **Two schedulers.** If two run by mistake, nothing breaks: the second one's jobs merge into the first's by the unique index. The design is **safe to duplicate**, which is worth more than making sure there's exactly one.
 

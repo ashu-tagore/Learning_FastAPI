@@ -6,7 +6,7 @@ keyed by commit, so a snapshot is written once and never changes:
 
     snapshots/<owner>/<name>/<commit>.tar.gz
 
-Locally the S3 API is served by SeaweedFS; on AWS by S3 itself. This module is the only
+Locally the S3 API is served by SeaweedFS; in the cloud, by S3 itself. This module is the only
 code that knows that object storage exists.
 """
 
@@ -35,8 +35,8 @@ S3_CONFIG = Config(signature_version="s3v4")
 
 
 def make_s3_client(settings: Settings) -> "S3Client":
-    # Credentials are not passed: boto3 finds them in the environment, or on AWS from the
-    # task's IAM role. Code that never handles a key can't leak one.
+    # Credentials are not passed: boto3 finds them in the environment, or from the platform
+    # Atlas runs on. Code that never handles a key can't leak one.
     return boto3.client(
         "s3",
         endpoint_url=settings.s3_endpoint_url,

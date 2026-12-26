@@ -317,7 +317,7 @@ No. The old commit still contains it, and anyone can read history. Change the pa
 cd ~/code/hello-git
 git switch -c add-goals
 echo "- Build Atlas" > goals.md
-echo "- Deploy to AWS" >> goals.md
+echo "- Deploy to production" >> goals.md
 echo "- Contribute to PyTorch-Ignite" >> goals.md
 git add goals.md
 git commit -m "docs: Added my course goals"

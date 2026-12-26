@@ -13,7 +13,7 @@ A server is an office building shared by many people and programs. Each person h
 
 ## Why this lesson
 
-In Part 7 your code runs on servers in a data centre: machines with no screen, that you reach over the network and control with the same terminal commands from lesson 0.2. Even with managed platforms, sooner or later you'll log in to a Linux machine to read a log or check why a process died. This lesson gives you the minimum to be safe and effective there. Practise on your own machine (Linux, WSL or macOS); you'll use a real cloud server in Part 7.
+In production your code runs on servers in a data centre: machines with no screen, that you reach over the network and control with the same terminal commands from lesson 0.2. Even with managed platforms, sooner or later you'll log in to a Linux machine to read a log or check why a process died. This lesson gives you the minimum to be safe and effective there. Practise on your own machine (Linux, WSL or macOS); lesson 7.14 puts Atlas on a real hosting platform.
 
 ## Users and groups
 
@@ -93,7 +93,7 @@ sudo apt install htop     # install one
 sudo apt upgrade          # install security updates for everything
 ```
 
-Keeping servers updated is a security duty, not a chore: most break-ins use known holes that updates already fixed. In Part 7 you'll mostly avoid hand-managed servers by using containers and managed services, partly for this reason.
+Keeping servers updated is a security duty, not a chore: most break-ins use known holes that updates already fixed. Part 7 runs Atlas in containers rebuilt from an updated base image, partly for this reason.
 
 ## Services and logs
 
@@ -107,7 +107,7 @@ A server runs long-lived programs called **services** (or **daemons**): a web se
 | `journalctl -u ssh --since "1 hour ago"` | its logs |
 | `journalctl -u ssh -f` | follow new log lines live (Ctrl + C to stop) |
 
-Older or simpler programs write logs as files under `/var/log`. `tail -f /var/log/syslog` follows one live. (WSL and containers often don't run systemd, so these commands may not work there; you'll use a real server in Part 7.)
+Older or simpler programs write logs as files under `/var/log`. `tail -f /var/log/syslog` follows one live. (WSL and containers often don't run systemd, so these commands may not work there; a real Linux server will have them.)
 
 When something is wrong on a server, the order of investigation is nearly always: **is the process running** (`systemctl status`, `ps aux`), **what do the logs say** (`journalctl`), **is it listening on the expected port** (`ss -ltnp`, lesson 2.2), **is there disk space and memory** (`df -h`, `free -h`).
 
@@ -137,7 +137,7 @@ sequenceDiagram
 
 The private key never leaves your laptop, and no password crosses the network.
 
-- To allow a key on a server, its public key is appended to `~/.ssh/authorized_keys` on the server. Cloud providers do this for you when you create a machine (Part 7).
+- To allow a key on a server, its public key is appended to `~/.ssh/authorized_keys` on the server. Cloud providers do this for you when you create a machine.
 - The first time you connect, SSH shows the server's fingerprint and asks whether to trust it. It remembers the answer in `~/.ssh/known_hosts`. If the fingerprint later changes unexpectedly, SSH warns loudly: someone may be impersonating the server.
 - `scp file.txt ada@203.0.113.10:/tmp/` copies a file over SSH.
 - A `~/.ssh/config` file saves typing:
@@ -160,7 +160,7 @@ On any server reachable from the internet, bots try to log in within minutes of 
 - a firewall allowing only the ports you need (22, 80, 443)
 - automatic security updates
 
-Part 7 mostly avoids open SSH entirely, using managed containers and AWS's own access tools, but these rules apply to every server you do manage.
+Managed platforms (lesson 7.14) mostly avoid open SSH entirely, with their own access tools, but these rules apply to every server you do manage.
 
 ## Common mistakes
 
@@ -168,7 +168,7 @@ Part 7 mostly avoids open SSH entirely, using managed containers and AWS's own a
 - **Private key files readable by others.** Keep `~/.ssh/id_ed25519` at `600`; SSH refuses keys that aren't.
 - **Working as root** for everyday tasks.
 - **Ignoring host-key warnings.** Investigate before typing `yes`.
-- **Editing a server by hand and forgetting what you changed.** Part 7 replaces hand-editing with Terraform and Dockerfiles, so every change is recorded in code.
+- **Editing a server by hand and forgetting what you changed.** Part 7 replaces hand-editing with Dockerfiles and compose files, so every change is recorded in code.
 
 ## Check yourself
 
@@ -238,4 +238,4 @@ Host me
 
 ## What changed in the project
 
-No code changes. You can now operate on a Linux server safely; you'll need it in Part 7.
+No code changes. You can now operate on a Linux server safely; you'll need it whenever Atlas runs somewhere other than your laptop.

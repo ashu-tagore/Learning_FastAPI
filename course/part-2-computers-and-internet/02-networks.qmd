@@ -20,7 +20,7 @@ Some addresses are special:
 | Address | Meaning |
 |---|---|
 | `127.0.0.1` (name: `localhost`) | "this same computer". Traffic never leaves the machine. |
-| `10.x.x.x`, `172.16-31.x.x`, `192.168.x.x` | **private** addresses, used inside home and company networks and cloud VPCs (Part 7). Not reachable from the internet directly. |
+| `10.x.x.x`, `172.16-31.x.x`, `192.168.x.x` | **private** addresses, used inside home and company networks and cloud providers' private networks. Not reachable from the internet directly. |
 | `0.0.0.0` | when a server listens on it: "accept connections on every network interface" |
 
 A server bound to `127.0.0.1` is reachable only from the same machine; bound to `0.0.0.0`, it's reachable from outside too. That one detail causes many "my server works locally but nobody else can reach it" problems, including inside Docker containers (lesson 7.1).
@@ -140,7 +140,7 @@ print(socket.gethostbyname("api.github.com"))
 
 (Big services have many addresses; you may get a different one.) `dig github.com` or `nslookup github.com` show more detail if they're installed.
 
-When "the site is down" for you but not for others, DNS is a frequent suspect. In Part 7, you'll point your own domain name at your AWS deployment with DNS records.
+When "the site is down" for you but not for others, DNS is a frequent suspect. Pointing your own domain name at a deployment is done the same way, with DNS records.
 
 ```{mermaid}
 flowchart LR

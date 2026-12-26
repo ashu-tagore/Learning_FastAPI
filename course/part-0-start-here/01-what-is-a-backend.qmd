@@ -70,7 +70,7 @@ A program that works on your laptop is a **prototype**. A **production** system 
 | What if someone tries to see another user's data? | Probably works | Blocked and tested (Part 4) |
 | What if the server crashes at 3 a.m.? | You notice next week | An alert fires and it restarts itself (Part 7) |
 | What if ten thousand people arrive at once? | It falls over | It was load-tested (Part 7) |
-| How much does it cost to run? | Unknown | Measured, with a budget alarm (Part 7) |
+| How much does it cost to run? | Unknown | Measured, with an LLM cost dashboard (Part 7) |
 
 ## Where AI engineering fits
 
@@ -85,7 +85,7 @@ One project, growing through the whole course:
 
 ```{mermaid}
 flowchart LR
-  P1[Part 1<br/>search files<br/>on your laptop] --> P3[Part 3<br/>data in a<br/>database] --> P4[Part 4<br/>a web API<br/>with logins] --> P6[Part 6<br/>AI answers<br/>with citations] --> P7[Part 7<br/>live on AWS] --> P8[Part 8<br/>agents that<br/>prepare Issue Briefs]
+  P1[Part 1<br/>search files<br/>on your laptop] --> P3[Part 3<br/>data in a<br/>database] --> P4[Part 4<br/>a web API<br/>with logins] --> P6[Part 6<br/>AI answers<br/>with citations] --> P7[Part 7<br/>production-ready] --> P8[Part 8<br/>agents that<br/>prepare Issue Briefs]
 ```
 
 Atlas never posts anything to GitHub and never writes your fix. Open-source maintainers want to work with people who understand their code, so the tool helps you understand; it does not pretend to be you.

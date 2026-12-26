@@ -470,7 +470,7 @@ Of 82 changed files, 66 had wanted extensions. The incremental sync took half th
 
 **Rewritten history.** If upstream force-pushes, the old `indexed_commit` may still be in the worker's clone (Git keeps unreachable commits until it cleans up), in which case the diff still works: `git diff` compares two snapshots, not the path between them. Only when the clone truly doesn't know the commit, for example on a fresh worker disk, does Atlas fall back to a full index.
 
-**What the fake can't tell you.** The fake encodes the documentation. When the course's Part 7 deployment runs against the real API, the first real `304`s and rate-limit headers in the logs are the check that the docs and the fake agree.
+**What the fake can't tell you.** The fake encodes the documentation. When Atlas runs against the real API, the first real `304`s and rate-limit headers in the logs are the check that the docs and the fake agree.
 
 ## Common mistakes
 

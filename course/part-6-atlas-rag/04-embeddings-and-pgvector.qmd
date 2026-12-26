@@ -131,7 +131,7 @@ ALTER DATABASE atlas REFRESH COLLATION VERSION;
 NOTICE:  changing version from 2.41 to 2.36
 ```
 
-On a fresh volume none of this happens. The lesson stands for production, though: changing a database's base image can change its sorting rules, and Part 7's upgrade plans check for it.
+On a fresh volume none of this happens. The lesson stands for production, though: changing a database's base image can change its sorting rules, and an upgrade plan must check for it.
 
 ### The column, the index and the migration
 

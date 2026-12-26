@@ -1,6 +1,6 @@
 # 04. Curriculum
 
-103 lessons in 10 parts. Each part ends at a **checkpoint**: a git tag where the reference implementation works and its tests pass. "Builds" says what the lesson adds to the project.
+101 lessons in 10 parts. Each part ends at a **checkpoint**: a git tag where the reference implementation works and its tests pass. "Builds" says what the lesson adds to the project.
 
 Lesson ids are `P.N` (part, number). Lesson files live at `course/part-P-<slug>/NN-<slug>.qmd`.
 
@@ -125,29 +125,29 @@ This part absorbs the original 17-chapter FastAPI tutorial (tag `posts-api-v1`),
 
 **Checkpoint 6:** Atlas answers questions about PyTorch-Ignite with `file:line` citations, and its quality is measured.
 
-## Part 7: Production on AWS (17)
+## Part 7: Production essentials (15)
+
+Everything runs locally in Docker (D35): no cloud account and no cost.
 
 | Id | Lesson | Builds |
 |---|---|---|
 | 7.1 | Production containers: multi-stage Dockerfiles, a non-root user, the full compose stack | Production images |
 | 7.2 | Continuous integration: required checks, dependency audit, image builds | `ci.yml` |
-| 7.3 | AWS from zero: creating a Free plan account, the console, the root user and MFA, IAM users and roles, regions, the AWS CLI, budgets and billing alarms | AWS account, budget |
-| 7.4 | Infrastructure as code with Terraform | `infra/` |
-| 7.5 | The network and the data: VPC, subnets, RDS, S3, SQS | Private network, database |
-| 7.6 | Running Atlas: ECR, ECS Fargate, load balancer, health checks, Secrets Manager | Live services |
-| 7.7 | The front door: CloudFront, HTTPS, caching | Public URL |
-| 7.8 | Continuous delivery: deploy pipeline, migrations on deploy, rollbacks | `deploy.yml` |
-| 7.9 | Backups and a restore drill: point-in-time recovery, RPO and RTO | Backup policy, measured restore |
-| 7.10 | Databases under load: connection pooling, zero-downtime schema changes | Pooler, safe migrations |
-| 7.11 | Observability in production: metrics, traces, LLM cost dashboards, alerts | Dashboards, alarms |
-| 7.12 | Reliability: timeouts, retries, circuit breakers, graceful shutdown | Hardening |
-| 7.13 | Security across the system: threat modelling, OWASP Top 10, secrets, supply-chain security | Threat model, scans |
-| 7.14 | Privacy and personal data: what to store, retention, deletion | Data retention job |
-| 7.15 | Performance: load testing, profiling, capacity planning | Load test script |
-| 7.16 | Incident response: on-call, runbooks, blameless postmortems | Runbooks |
-| 7.17 | Review and practice | Unguided: a game-day failure drill |
+| 7.3 | Postgres under the hood: MVCC, VACUUM and bloat, finding slow queries with `pg_stat_statements` | Query statistics, a measured fix |
+| 7.4 | Locks in production: lock queues, `lock_timeout` and `statement_timeout`, watching `pg_locks` | Timeouts on every connection |
+| 7.5 | Replication: a read replica in Docker, replication lag, routing reads | Replica in compose |
+| 7.6 | Backups and a restore drill: `pg_dump`, WAL archiving, point-in-time recovery, RPO and RTO | Backup job, measured restore |
+| 7.7 | Databases under load: connection pooling with PgBouncer, zero-downtime schema changes | Pooler, safe migrations |
+| 7.8 | Observability: metrics, traces, LLM cost dashboards, alerts | Dashboards, alerts in compose |
+| 7.9 | Reliability: timeouts, retries, circuit breakers, graceful shutdown | Hardening |
+| 7.10 | Security across the system: threat modelling, OWASP Top 10, secrets, supply-chain security | Threat model, scans |
+| 7.11 | Privacy and personal data: what to store, retention, deletion | Data retention job |
+| 7.12 | Performance: load testing, profiling, capacity planning | Load test script |
+| 7.13 | Incident response: on-call, runbooks, blameless postmortems | Runbooks |
+| 7.14 | Shipping it (optional): the same image on a free host with Postgres, chosen and price-checked at the time | A public URL |
+| 7.15 | Review and practice | Unguided: a game-day failure drill |
 
-**Checkpoint 7:** Atlas runs on AWS, deployed by CI/CD, observable, secure and within budget.
+**Checkpoint 7:** Atlas runs from its production image with Postgres that is measured, backed up, replicated and pooled; it is observable, hardened and load-tested.
 
 ## Part 8: AI engineering: Atlas Agents (10)
 
@@ -164,7 +164,7 @@ This part absorbs the original 17-chapter FastAPI tutorial (tag `posts-api-v1`),
 | 8.9 | Evaluating agents: replaying closed issues, file-overlap score, cost and latency budgets | Agent evals |
 | 8.10 | Review and practice | Unguided: a new read-only agent tool |
 
-**Checkpoint 8:** Atlas Agents produces verified Issue Briefs on AWS.
+**Checkpoint 8:** Atlas Agents produces verified Issue Briefs.
 
 ## Part 9: Scale and career (6)
 

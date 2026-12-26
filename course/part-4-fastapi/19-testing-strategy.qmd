@@ -45,7 +45,7 @@ So the questions for a test suite aren't "how many?" or "is it green?". They are
 |---|---|---|---|---|
 | **Unit** | one function or type, no database, no HTTP | microseconds | logic and parsing mistakes | `test_schemas.py`, `test_config.py`, `test_search.py`, `test_stats.py` |
 | **In-process integration** | the real app over in-memory HTTP, with a real Postgres | milliseconds | wiring, SQL, validation, errors, security rules | `test_api_*.py`, `test_storage.py` |
-| **End-to-end** | a deployed system over the network, with a browser | seconds | configuration, networking, the front end | lesson 4.16's browser check; Part 7 checks the deployed site |
+| **End-to-end** | a deployed system over the network, with a browser | seconds | configuration, networking, the front end | lesson 4.16's browser check; lesson 7.14 checks the deployed site |
 
 The usual advice, the **test pyramid**, is "many unit tests, fewer integration tests, very few end-to-end". For an API whose logic lives mostly in its database queries and wiring, that advice bends: Atlas's middle layer is fast (the whole suite runs in seconds against a real Postgres) and catches what matters, so most of Atlas's tests live there. Unit tests are for code that stands alone, like domain types and settings.
 
@@ -75,7 +75,7 @@ Some breakage no behaviour test notices: renaming `/users/me/saved-issues` to `/
 flowchart TB
   U["unit tests<br/>types, settings, pure functions"] --> I["in-process integration tests<br/>real app + real Postgres + fake GitHub"]
   I --> C["contract test<br/>paths, methods, status codes"]
-  I --> E["end-to-end checks<br/>browser, deployed system (Part 7)"]
+  I --> E["end-to-end checks<br/>browser, deployed system (lesson 7.14)"]
   COV["coverage: what does no test run?"] -.-> I
   MUT["break it on purpose:<br/>does a test fail?"] -.-> U & I
 ```

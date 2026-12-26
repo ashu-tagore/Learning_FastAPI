@@ -227,7 +227,7 @@ Lesson 7.1 found a crash that only existed inside the image. A new job builds th
 ```
 
 - `uses:` runs an **action**, a reusable step published by someone else, pinned to a major version. `docker/setup-buildx-action` and `docker/build-push-action` are Docker's own.
-- `load: true` keeps the image in the runner's Docker for the checks below; pushing it to a registry is lesson 7.8's.
+- `load: true` keeps the image in the runner's Docker for the checks below; pushing it to a registry is lesson 7.14's.
 - `cache-from` and `cache-to` with `type=gha` store layers in GitHub's Actions cache, so an unchanged `uv.lock` reuses the dependency layer here exactly as it does on a laptop.
 - `test "$(...)" = atlas` fails the step unless the container's user is `atlas`.
 - The scan fails only on high or critical vulnerabilities **that have a fix** (`--ignore-unfixed`): those are the ones a pull request can do something about.
@@ -372,7 +372,7 @@ These steps describe GitHub's settings pages as this lesson was written; they we
 
 **Fail on what, exactly.** Failing the image scan on every high finding would fail every build (121 have no fix). Failing on nothing makes the scan decoration. "Fixable, high or critical" is a line a pull request can act on. The rest is reported, and reviewed periodically.
 
-**Seed data or production data.** One seeded row per table catches `NOT NULL` without a default, broken downgrades and foreign keys to missing rows. It won't catch a migration that's too *slow* on 10 million rows, or data that breaks a new constraint (a duplicate email under a new unique index). Testing migrations on a recent, anonymised copy of production data catches those (lesson 7.9 makes such copies from backups), at the cost of handling real data carefully (lesson 7.14).
+**Seed data or production data.** One seeded row per table catches `NOT NULL` without a default, broken downgrades and foreign keys to missing rows. It won't catch a migration that's too *slow* on 10 million rows, or data that breaks a new constraint (a duplicate email under a new unique index). Testing migrations on a recent, anonymised copy of production data catches those (lesson 7.6 makes such copies from backups), at the cost of handling real data carefully (lesson 7.11).
 
 **CI time.** Every minute of CI is a minute someone waits. Caching (layers, packages) and running jobs in parallel keep it short; jobs that aren't required can be slow.
 

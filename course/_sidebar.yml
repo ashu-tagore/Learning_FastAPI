@@ -97,11 +97,11 @@ website:
           - part-6-atlas-rag/07-rag-answers.qmd
           - part-6-atlas-rag/08-evaluating-rag.qmd
           - part-6-atlas-rag/09-review-and-practice.qmd
-      - section: "Part 7: Production on AWS"
-        href: part-7-production-aws/index.qmd
+      - section: "Part 7: Production essentials"
+        href: part-7-production/index.qmd
         contents:
-          - part-7-production-aws/01-production-containers.qmd
-          - part-7-production-aws/02-continuous-integration.qmd
+          - part-7-production/01-production-containers.qmd
+          - part-7-production/02-continuous-integration.qmd
       - section: "Part 8: AI engineering: Atlas Agents"
         href: part-8-atlas-agents/index.qmd
         contents:
