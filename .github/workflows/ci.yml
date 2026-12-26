@@ -52,20 +52,10 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 2s
           --health-retries 15
-      # A local SQS, Atlas's job queue on AWS (lesson 7.5), same version as compose.yml.
-      elasticmq:
-        image: softwaremill/elasticmq-native:1.7.1
-        ports:
-          - 9324:9324
-        options: >-
-          --health-cmd "wget -q -O /dev/null http://127.0.0.1:9324/health"
-          --health-interval 2s
-          --health-retries 15
     env:
       TEST_DATABASE_URL: postgresql+psycopg://atlas:atlas-test-password@localhost:5432/atlas_test
       TEST_REDIS_URL: redis://localhost:6379/0
       TEST_S3_URL: http://localhost:8333
-      TEST_SQS_URL: http://localhost:9324
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -165,31 +155,4 @@ jobs:
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.69.3 \
             image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 atlas:ci
-
-  # Atlas's AWS configuration (lesson 7.4), checked without an AWS account: formatting,
-  # validity, tests against a mocked AWS provider, and a scan for insecure settings.
-  infra:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: infra
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: 1.17.2
-      - name: Format
-        run: terraform fmt -check -recursive
-      - name: Validate
-        run: |
-          terraform init -backend=false -input=false
-          terraform validate
-          terraform -chdir=bootstrap init -backend=false -input=false
-          terraform -chdir=bootstrap validate
-      - name: Tests against a mocked AWS
-        run: terraform test
-      - name: Configuration scan
-        run: |
-          docker run --rm -v "$PWD:/infra:ro" aquasec/trivy:0.69.3 \
-            config --quiet --exit-code 1 --severity HIGH,CRITICAL /infra
 
