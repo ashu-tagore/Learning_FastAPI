@@ -15,7 +15,7 @@ Everything runs locally in Docker (D35): no cloud account and no cost.
 | 7.3 | [Postgres under the hood: MVCC, VACUUM and bloat, finding slow queries with `pg_stat_statements`](03-postgres-under-the-hood.qmd) | Query statistics, a measured fix |
 | 7.4 | [Locks in production: lock queues, `lock_timeout` and `statement_timeout`, watching `pg_locks`](04-locks-in-production.qmd) | Timeouts on every connection |
 | 7.5 | [Replication: a read replica in Docker, replication lag, routing reads](05-replication.qmd) | Replica in compose |
-| 7.6 | Backups and a restore drill: `pg_dump`, WAL archiving, point-in-time recovery, RPO and RTO *(coming soon)* | Backup job, measured restore |
+| 7.6 | [Backups and a restore drill: `pg_dump`, WAL archiving, point-in-time recovery, RPO and RTO](06-backups-and-restore.qmd) | Backup job, measured restore |
 | 7.7 | Databases under load: connection pooling with PgBouncer, zero-downtime schema changes *(coming soon)* | Pooler, safe migrations |
 | 7.8 | Observability: metrics, traces, LLM cost dashboards, alerts *(coming soon)* | Dashboards, alerts in compose |
 | 7.9 | Reliability: timeouts, retries, circuit breakers, graceful shutdown *(coming soon)* | Hardening |

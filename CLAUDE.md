@@ -26,6 +26,8 @@ Follow the template in `docs/context/06-conventions.md`: analogy, theory, diagra
 ```bash
 cd atlas && docker compose up -d                           # local Postgres (Part 3 onward)
 cd atlas && docker compose --profile replica up -d         # plus a read replica on port 5433 (7.5)
+cd atlas && docker compose run --rm backup                 # base backup; WAL is archived continuously (7.6)
+cd atlas && RESTORE_TO="2026-12-26 14:30:00+00" docker compose up -d --wait --force-recreate --renew-anon-volumes db-restored  # restore next to the original, port 5434 (7.6)
 cd atlas && docker compose --profile app up -d --build     # the whole system from the production image (7.1)
 cd atlas && docker build -t atlas .                        # the production image alone (7.1)
 export TEST_DATABASE_URL=postgresql+psycopg://atlas:atlas-dev-password@localhost:5432/atlas_test

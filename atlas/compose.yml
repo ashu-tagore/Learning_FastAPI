@@ -8,6 +8,7 @@ services:
   db:
     # Postgres 17 with the pgvector extension (lesson 6.4); same major version as before.
     image: pgvector/pgvector:pg17
+    entrypoint: ["/etc/atlas/start-db.sh"]
     # pg_stat_statements records every query's count and timing; it has to be loaded at
     # server start (lesson 7.3). A transaction left open and idle for 15 minutes is ended:
     # longer than any healthy job (their lease is 10), and short enough that a forgotten
@@ -25,6 +26,15 @@ services:
       # up on the replica (it must be copied again) rather than fill the disk.
       - -c
       - max_slot_wal_keep_size=2GB
+      # Copies every finished WAL file to the backups volume (lesson 7.6). A file is
+      # finished when it is full, or after a minute: at most about a minute of changes
+      # exists only on this server's disk.
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=/etc/atlas/archive-wal.sh %p %f
+      - -c
+      - archive_timeout=60s
     environment:
       POSTGRES_USER: atlas
       # A throwaway password for a database that only listens on your own machine.
@@ -35,6 +45,7 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - atlas-db:/var/lib/postgresql/data
+      - atlas-backups:/backups
       - ./postgres:/etc/atlas:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U atlas -d atlas"]
@@ -67,6 +78,46 @@ services:
       test: ["CMD-SHELL", "pg_isready -U atlas -d atlas"]
       interval: 2s
       retries: 30
+
+  # Takes a base backup and exits (lesson 7.6). Run it once a day:
+  #   docker compose run --rm backup
+  backup:
+    profiles: ["backup"]
+    image: pgvector/pgvector:pg17
+    entrypoint: ["/etc/atlas/backup.sh"]
+    environment:
+      PRIMARY_HOST: db
+      PRIMARY_USER: atlas
+      PRIMARY_PASSWORD: atlas-dev-password
+    # Not root, so the files belong to the user that archives and restores them.
+    user: postgres
+    volumes:
+      - atlas-backups:/backups
+      - ./postgres:/etc/atlas:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # A second server made from the backups, next to the first, on port 5434 (lesson 7.6).
+  # Its data lives with the container; --renew-anon-volumes starts again from the backups:
+  #   RESTORE_TO="2026-12-26 14:30:00+00" docker compose up -d --wait --renew-anon-volumes --force-recreate db-restored
+  db-restored:
+    profiles: ["restore"]
+    image: pgvector/pgvector:pg17
+    entrypoint: ["/etc/atlas/start-restored.sh"]
+    command: ["postgres"]
+    environment:
+      RESTORE_TO: ${RESTORE_TO:-}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - atlas-backups:/backups:ro
+      - ./postgres:/etc/atlas:ro
+    healthcheck:
+      # Healthy means finished: while it replays WAL, it is still in recovery.
+      test: ["CMD-SHELL", "psql -U atlas -At -c 'SELECT pg_is_in_recovery()' | grep -q f"]
+      interval: 1s
+      retries: 600
 
   # The job queue (lesson 5.1); also the cache and rate limiter in lesson 5.5.
   redis:
@@ -184,5 +235,6 @@ volumes:
   atlas-repos:
   atlas-db:
   atlas-replica:
+  atlas-backups:
   atlas-objects:
   atlas-models:

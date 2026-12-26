@@ -1,0 +1,381 @@
+---
+title: "7.6 Backups and a restore drill"
+description: "Find out why a nightly backup that reports success can be 20 bytes of nothing, then build backups you can trust: base backups, continuous WAL archiving, recovery to the second before a mistake, and a drill in CI that restores them on every change."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 6 · About 2.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers dumps against base backups, where to keep them, and tools that do this for you.
+:::
+
+::: {.callout-note title="Analogy: a saved game and a recording"}
+You're playing a long game. You saved at nine o'clock, and a camera has recorded every button you pressed since. At half past ten you sell your best sword by accident.
+
+With only the saved game, you're back at nine o'clock and lose an hour and a half. With only the recording, you'd have to replay from the very first day. With both, you load the nine o'clock save and play the recording forward, stopping one second before you sold the sword.
+
+A **base backup** is the saved game. The archived WAL is the recording. And you only know the save file works if you've tried to load it.
+:::
+
+## The problem
+
+Someone added a nightly backup to Atlas. `pg_dump` writes the whole database out as SQL, `gzip` compresses it, and the job reports its exit code:
+
+```bash
+docker compose exec -T db pg_dump -U atlas atlas_prod | gzip > atlas.sql.gz
+echo "exit code: $?"
+```
+
+It has run every night for months, and every night it said this:
+
+```text
+exit code: 0
+```
+
+Today somebody runs `DELETE FROM issue_notes` and forgets the `WHERE`. 2,000 notes are gone. No problem, there's a backup:
+
+```text
+-rw-r--r-- 1 root root 20 Dec 26 14:17 atlas.sql.gz
+```
+
+Twenty bytes: an empty file, compressed. The job had also printed a line that nobody read, because the exit code was 0:
+
+```text
+pg_dump: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: FATAL:  database "atlas_prod" does not exist
+```
+
+The database's name is `atlas`. In a pipeline, the shell reports the exit code of the *last* command, and `gzip` had compressed nothing perfectly. With `set -o pipefail`, the pipeline fails when any part of it fails, and the same script ends with `exit code: 1`.
+
+That's one bug, and there are many like it: a full disk, a changed password, a table added after the script was written. They have one thing in common. **You find out on the day you restore.** So the work isn't done when a backup exists. It's done when a restore has worked, recently, and somebody measured it.
+
+There's a second problem, even with a perfect nightly dump. It runs at three in the morning. If the accident happens at five in the afternoon, the best you can do is go back fourteen hours.
+
+## Theory
+
+### Two numbers to agree on first
+
+- **RPO**, recovery point objective: how much recent data you may lose. With a nightly dump, up to 24 hours.
+- **RTO**, recovery time objective: how long you may be down while restoring.
+
+They're decisions about the product, not about Postgres. Losing a day of Atlas's search index costs nothing, since the worker rebuilds it from GitHub. Losing a day of someone's notes can't be repaired. The numbers decide what to build, and a drill tells you whether you meet them.
+
+### Two kinds of backup
+
+| | Logical: `pg_dump` | Physical: `pg_basebackup` |
+|---|---|---|
+| Contains | SQL that rebuilds the data | a copy of the server's files |
+| Restores | one database, or one table of it | the whole server |
+| Into | the same or a newer Postgres version | the same major version only |
+| Goes back to | the moment the dump started | **any moment after the backup**, if WAL is archived |
+
+The last row matters most. Lesson 7.5 used the WAL as a stream of every change, sent to a replica at once. The same WAL can be *kept*. A base backup plus all WAL since then can produce the database at any moment in between. That's **point-in-time recovery** (**PITR**):
+
+```{mermaid}
+flowchart LR
+    B[Base backup<br>14:18:11] --> W1[WAL] --> W2[WAL] --> T((stop here<br>14:18:44))
+    T -.-> X[DELETE<br>14:18:45]
+    X -.-> W3[WAL]
+```
+
+### WAL archiving
+
+Postgres writes WAL into files of 16 MB. With `archive_mode=on`, it runs your `archive_command` for each finished file, and keeps the file until the command returns success. If it fails, Postgres tries again, for as long as it takes.
+
+A quiet database may take hours to fill 16 MB, and an unfinished file isn't archived. `archive_timeout=60s` finishes the current file after a minute if anything was written. That setting is Atlas's RPO: about one minute.
+
+## In the project
+
+### Keeping every WAL file
+
+`compose.yml` gives the `db` service a new volume, `atlas-backups`, and three settings:
+
+```yaml
+      # Copies every finished WAL file to the backups volume (lesson 7.6). A file is
+      # finished when it is full, or after a minute: at most about a minute of changes
+      # exists only on this server's disk.
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=/etc/atlas/archive-wal.sh %p %f
+      - -c
+      - archive_timeout=60s
+```
+
+Postgres replaces `%p` with the file's path and `%f` with its name. The script in `atlas/postgres` is short, and each part prevents a particular accident:
+
+```bash
+set -euo pipefail
+
+wal_file="$1"
+archived="/backups/wal/$2.gz"
+
+if [ -f "$archived" ]; then
+    # After a crash Postgres may offer a file again. The same contents are fine; different
+    # contents mean two servers share this archive, and overwriting would ruin one of them.
+    gzip --decompress --stdout "$archived" | cmp --quiet - "$wal_file"
+    exit
+fi
+
+# Under another name until it is complete and on disk: a restore must never find half a file.
+gzip --stdout "$wal_file" > "$archived.unfinished"
+sync "$archived.unfinished"
+mv "$archived.unfinished" "$archived"
+```
+
+The first line is the lesson from "The problem". `-e` stops at the first error, `-u` treats a misspelled variable as an error, and `pipefail` covers pipelines. `sync` waits until the data is on the disk and not only in memory, because Postgres may recycle its own copy as soon as this script succeeds.
+
+Compression matters more than usual here. A file finished early by the timeout is still 16 MB, mostly zeros. Compressed, one of them was 16 kB.
+
+### Taking a base backup
+
+```bash
+docker compose up -d
+```
+
+```bash
+docker compose run --rm backup
+```
+
+```text
+backup 20261226T141811Z: 100M
+```
+
+`backup` is a service that runs once and exits. The main part of `backup.sh`:
+
+```bash
+unfinished=$(mktemp --directory /backups/base/unfinished-XXXXXX)
+pg_basebackup --host="$PRIMARY_HOST" --username="$PRIMARY_USER" --pgdata="$unfinished" --checkpoint=fast
+# Compares every file with the checksums the server sent along with the backup.
+pg_verifybackup --quiet "$unfinished"
+
+# Named by when it finished: a backup can restore any moment after that, and none before.
+backup=$(date --utc +%Y%m%dT%H%M%SZ)
+mv "$unfinished" "/backups/base/$backup"
+```
+
+Run it daily, from `cron` or your platform's scheduler. The WAL archive makes the backups exact; the daily backup keeps restores *fast*, because less WAL has to be replayed.
+
+The script never deletes. It prints the backups older than the newest seven, and leaves removing them to a person. A bug in code that copies costs disk space. A bug in code that deletes backups costs the backups. The WAL archive grows as well: the stretch asks you to clean up both.
+
+### Undoing an accident
+
+`db-restored` is a second server, on port 5434, that starts from the backups. It never touches the main one: during a real incident you want the damaged database kept, both as evidence and because it holds everything written since.
+
+Its start script picks the newest backup that finished before the moment you ask for, copies it, and adds three settings:
+
+```bash
+    {
+        echo "restore_command = 'gzip --decompress --stdout /backups/wal/%f.gz > %p'"
+        echo "recovery_target_time = '$RESTORE_TO'"
+        # At the target, stop replaying and become an ordinary server that accepts writes.
+        echo "recovery_target_action = 'promote'"
+    } >> "$PGDATA/postgresql.auto.conf"
+    # This empty file tells Postgres to recover from the archive before it opens.
+    touch "$PGDATA/recovery.signal"
+```
+
+`restore_command` is `archive_command` in reverse: Postgres calls it for each WAL file it wants.
+
+Now the accident. The `DELETE` ran at 14:18:45, and a new user signed up a moment later. Restore to one second before it. Always give the time zone (`+00` is UTC), or you may recover the wrong hour:
+
+```bash
+RESTORE_TO="2026-12-26 14:18:44+00" docker compose up -d --wait --force-recreate --renew-anon-volumes db-restored
+```
+
+(`--force-recreate --renew-anon-volumes` gives it a new, empty disk each time.) The first attempt failed:
+
+```text
+LOG:  restored log file "000000010000000000000013" from archive
+gzip: /backups/wal/000000010000000000000014.gz: No such file or directory
+LOG:  last completed transaction was at log time 2026-12-26 14:18:34.498625+00
+FATAL:  recovery ended before configured recovery target was reached
+```
+
+The archive ended at 14:18:34. The accident was seconds ago, and the WAL file containing it wasn't finished yet. Postgres stops here instead of quietly giving you an older database, which is exactly what you want. Wait a minute for `archive_timeout`, or finish the file yourself:
+
+```bash
+docker compose exec db psql -U atlas -c "SELECT pg_switch_wal()"
+```
+
+The same restore command again:
+
+```text
+restoring backup 20261226T141811Z, then WAL up to 2026-12-26 14:18:44+00
+LOG:  starting point-in-time recovery to 2026-12-26 14:18:44+00
+LOG:  restored log file "000000010000000000000014" from archive
+LOG:  recovery stopping before commit of transaction 1184, time 2026-12-26 14:18:45.929752+00
+LOG:  selected new timeline ID: 2
+LOG:  database system is ready to accept connections
+
+real	0m2.828s
+```
+
+Transaction 1184 is the `DELETE`. The restored server has 2,000 notes and 500 users.
+
+(The log also contains lines like `gzip: ... 00000002.history.gz: No such file or directory`. That's normal: Postgres asks whether a file exists by trying to fetch it. A **timeline** is a branch of history. The restored server starts number 2, so that its WAL can't be confused with the original's.)
+
+### Putting it back
+
+The main database has 0 notes and 501 users. Switching everyone to the restored server would bring back the notes and lose the new user. Here only one table is damaged, so copy that one:
+
+```bash
+docker compose exec -T db-restored pg_dump -U atlas --data-only --table=issue_notes atlas \
+  | docker compose exec -T db psql -U atlas --quiet --single-transaction -v ON_ERROR_STOP=1
+```
+
+```text
+ notes | users
+-------+-------
+  2000 |   501
+```
+
+`ON_ERROR_STOP` and `--single-transaction` make it all or nothing. If users had written new notes since the accident, some ids would clash and the copy would fail without changing anything; then you'd load the old rows into a separate table first, and merge them.
+
+### Losing the whole server
+
+The other disaster is that the machine is gone, along with any WAL it hadn't archived. To measure how much that is, write one row every second and kill the server after about 80 seconds:
+
+```bash
+docker compose exec db psql -U atlas -c "CREATE TABLE heartbeat (written timestamptz DEFAULT now())"
+```
+
+```bash
+docker compose exec -T db bash -c 'while psql -U atlas -qc "INSERT INTO heartbeat DEFAULT VALUES"; do sleep 1; done' &
+sleep 82; docker compose kill db
+```
+
+Now restore without a target, so that recovery runs to the end of the archive. `--no-deps` makes sure compose starts nothing else:
+
+```bash
+docker compose up -d --wait --no-deps --force-recreate --renew-anon-volumes db-restored
+```
+
+What the restored server has, and then the original, whose disk survived in this experiment, so we can look:
+
+```text
+ rows |            newest
+------+-------------------------------
+   43 | 2026-12-26 14:19:49.019597+00
+
+ rows |            newest
+------+-------------------------------
+   80 | 2026-12-26 14:20:27.039927+00
+```
+
+37 seconds of writes lost, and 3 seconds to restore. Those are measured numbers for a small database, and the RPO should stay under about a minute at any size. The restore time won't: it grows with the backup's size and with the WAL since. Drop the `heartbeat` table when you're done.
+
+### A drill on every change
+
+These scripts will be edited, and an edit that breaks them won't show until the day they're needed. So CI does a restore. The new `restore-drill` job starts the real compose services, takes a backup, changes a note, deletes it, and restores to the moment in between:
+
+```yaml
+          docker compose run --rm backup
+          # Written after the backup, so only the archived WAL can bring it back.
+          main "UPDATE issue_notes SET body = 'Written after the backup'"
+          sleep 2
+          RESTORE_TO=$(main "SELECT now()")
+          export RESTORE_TO
+          sleep 2
+          main "DELETE FROM issue_notes"
+```
+
+```text
+restored note: Written after the backup
+```
+
+It takes 17 seconds. The changed note is the important detail: a drill that checks only data from the base backup passes even when the WAL archive is empty. I tested the drill the way every test in this course is tested, by breaking what it checks. With `archive-wal.sh` replaced by a script that does nothing and returns success, the job fails:
+
+```text
+FATAL:  recovery ended before configured recovery target was reached
+```
+
+CI proves that the *scripts* work. It says nothing about last night's real backup. For that, restore the real one on a schedule, monthly for example, and write down how long it took.
+
+## Trade-offs *(deep dive)*
+
+**Is `pg_dump` obsolete, then?** No. On the same database, with vectors in every chunk:
+
+| | Size | Restore |
+|---|---|---|
+| `pg_dump --format=custom` | 18 MB | 3.8 s |
+| base backup | 100 MB | 2.8 s, WAL included |
+
+The dump is small, because indexes are stored as one `CREATE INDEX` line each, and for the same reason restoring it is slower: they're all built again. On a large database that difference becomes hours. But a dump can restore a single table, moves to a new major version, and is a good last thing to do before a risky migration. Many teams have both.
+
+**Where to keep them.** The `atlas-backups` volume is on the same disk as the database. That protects against a wrong `DELETE`, not against a broken disk or a stolen account. The usual rule is **3-2-1**: three copies, on two kinds of storage, one of them somewhere else. For a real deployment, send both folders to object storage in another location, with credentials that can add files but not delete them, so an attacker who takes over the database server can't remove its backups.
+
+**Backups contain everything.** Password hashes, email addresses, private notes: a backup needs the same protection as the database. It also remembers what users asked you to delete; lesson 7.11 deals with that.
+
+**Use a tool.** pgBackRest and WAL-G do all of this with incremental backups, encryption, parallel restore, retention and object storage. Managed Postgres services have it built in. Use one of them in production. You now know what it does for you, and which question to ask it: when did you last restore?
+
+**A smaller RPO.** `archive_timeout=10s` loses less and makes six times as many files. For less than that, stream the WAL instead of archiving files: `pg_receivewal`, or lesson 7.5's replica. Neither replaces the archive, because a replica repeats your `DELETE` immediately.
+
+## Common mistakes
+
+- **Trusting the exit code of a pipeline.** Use `set -o pipefail`, and check the size and contents of the result.
+- **Never restoring.** An untested backup is a guess about the future.
+- **Restoring over the damaged database.** You destroy what was written since the accident, and your second chance. Restore next to it.
+- **A recovery target without a time zone.** The server's zone may not be yours.
+- **An `archive_command` that always succeeds.** `cp ... || true` tells Postgres it may delete WAL that was never saved.
+- **Ignoring a failing `archive_command`.** Postgres keeps every file until it succeeds, and the disk fills. Watch `failed_count` in `pg_stat_archiver` (lesson 7.8).
+- **Only backing up Postgres.** Snapshots live in object storage (lesson 5.4). Atlas can rebuild them from GitHub; make sure that's true of everything you leave out.
+
+## Check yourself
+
+**1.** Atlas takes a base backup at 03:00 and archives WAL with `archive_timeout=60s`. The disk dies at 17:00. How much is lost? And if someone deletes a table at 17:00 and tells you at 18:00?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Disk: about a minute at most, the WAL that wasn't archived yet (as long as the backups aren't on the same disk). Deleted table: nothing. Recover a second server to just before 17:00 and copy the table back; everything written between 17:00 and 18:00 is still in the main database.
+:::
+
+**2.** Why isn't the replica from lesson 7.5 a backup?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It applies every change, wrong ones included, usually within a millisecond. It has only the present. A backup with archived WAL has every moment since it was taken. The replica protects against losing the *machine*, the backup against losing the *data*.
+:::
+
+**3.** You ask for `RESTORE_TO` 14:18:44 and Postgres answers "recovery ended before configured recovery target was reached". What does it mean, and what would be worse?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The archived WAL ends earlier than 14:18:44, so it can't be sure it has everything up to then. Wait for the next file to be archived, or run `pg_switch_wal()` if the main server is still running. Worse would be a server that starts normally with older data and says nothing.
+:::
+
+## Exercise
+
+You're on call. Write a query for the main database that answers "is archiving working?": how many files were archived, how many attempts failed, how long ago the last success was, and whether the most recent attempt failed. Then break archiving on purpose and watch it: run `docker compose exec db chown root /backups/wal`, write something, and call `pg_switch_wal()`.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT archived_count,
+       failed_count,
+       date_trunc('second', now() - last_archived_time) AS last_success_ago,
+       coalesce(last_failed_time > last_archived_time, last_failed_time IS NOT NULL) AS failing_now
+FROM pg_stat_archiver;
+```
+
+Working, broken, and a minute after the repair:
+
+```text
+ archived_count | failed_count | last_success_ago | failing_now
+----------------+--------------+------------------+-------------
+              5 |            0 | 00:00:02         | f
+              5 |            3 | 00:00:08         | t
+              6 |            3 | 00:00:06         | f
+```
+
+`failed_count` alone isn't enough, since it never goes back down after a problem is solved. `failing_now` compares the two times. The `coalesce` covers a server that has never archived anything, where the comparison with `NULL` gives `NULL`.
+
+Nothing was lost while it was broken: Postgres kept the files, and archived them after `docker compose exec db chown postgres /backups/wal`.
+:::
+
+## Stretch
+
+- Clean up safely. Remove base backups older than the newest seven, then the WAL that none of the remaining ones needs: `pg_archivecleanup -x .gz /backups/wal <file>`, where the file's name is in the oldest backup's `backup_label`. Before you run it for real, run it with `-n`, which only prints. What would happen if you removed the WAL first?
+- Copy each finished backup and WAL file to the SeaweedFS bucket with a separate process, and restore from there. Why is it better not to upload inside `archive_command` itself?
+- Measure how restore time grows: re-index Ignite 50 times after a backup and restore to the end. How often would you take a base backup to stay under an RTO of one minute?
+
+## What changed in the project
+
+`compose.yml`: `db` archives WAL to a new `atlas-backups` volume; new services `backup` (run once a day) and `db-restored` (a second server made from the backups, on port 5434). `postgres/`: `start-db.sh`, `archive-wal.sh`, `backup.sh`, `start-restored.sh`. CI: a `restore-drill` job that recovers a deleted note on every change. Commit: `feat: Added backups, point-in-time recovery and a restore drill`.

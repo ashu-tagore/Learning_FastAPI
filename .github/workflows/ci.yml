@@ -109,6 +109,42 @@ jobs:
           uv run alembic downgrade -1
           uv run alembic upgrade head
 
+  # A backup nobody has restored is only a hope (lesson 7.6). Delete data by mistake, then
+  # get it back with the same scripts and compose services as a real restore.
+  restore-drill:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: atlas
+    env:
+      DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@localhost:5432/atlas
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Start the database and fill it
+        run: |
+          docker compose up -d --wait db
+          uv run --locked atlas init-db
+          uv run --locked python -m tests.seed
+      - name: Back up, write a note, delete every note, restore to just before
+        run: |
+          main() { docker compose exec -T db psql -U atlas -At -c "$1"; }
+          docker compose run --rm backup
+          # Written after the backup, so only the archived WAL can bring it back.
+          main "UPDATE issue_notes SET body = 'Written after the backup'"
+          sleep 2
+          RESTORE_TO=$(main "SELECT now()")
+          export RESTORE_TO
+          sleep 2
+          main "DELETE FROM issue_notes"
+          # Archive the current WAL file now instead of within a minute.
+          main "SELECT pg_switch_wal()"
+          sleep 5
+          docker compose up -d --wait db-restored || { docker compose logs db-restored; exit 1; }
+          restored=$(docker compose exec -T db-restored psql -U atlas -At -c "SELECT body FROM issue_notes")
+          echo "restored note: $restored"
+          test "$restored" = "Written after the backup"
+
   # The production image (lesson 7.1): built, started and scanned on every change, because
   # some failures only exist inside it (a development-only import crashed it once).
   image:

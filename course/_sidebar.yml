@@ -105,6 +105,7 @@ website:
           - part-7-production/03-postgres-under-the-hood.qmd
           - part-7-production/04-locks-in-production.qmd
           - part-7-production/05-replication.qmd
+          - part-7-production/06-backups-and-restore.qmd
       - section: "Part 8: AI engineering: Atlas Agents"
         href: part-8-atlas-agents/index.qmd
         contents:
