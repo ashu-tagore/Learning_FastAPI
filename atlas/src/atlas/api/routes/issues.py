@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import selectinload
 
-from atlas.api.deps import CurrentUser, SessionDep
+from atlas.api.deps import CurrentUser, ReplicaSessionDep, SessionDep
 from atlas.api.errors import ApiError
 from atlas.api.schemas import (
     IssueCursor,
@@ -37,7 +37,7 @@ def issue_out(issue: Issue) -> IssueOut:
 
 @router.get("", response_model=IssuePage)
 async def list_issues(
-    session: SessionDep,
+    session: ReplicaSessionDep,
     repo: Annotated[RepoFullName, Query()] = "pytorch/ignite",
     label: str | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,

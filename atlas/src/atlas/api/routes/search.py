@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from atlas.api.deps import EmbedderDep, SessionDep
+from atlas.api.deps import EmbedderDep, ReplicaSessionDep
 from atlas.api.limits import ResponseCache, get_cache, limit_per_client
 from atlas.api.schemas import RepoFullName, SearchHit, SearchPage
 from atlas.llm import LLMError
@@ -31,7 +31,7 @@ SEARCH_REQUESTS_PER_MINUTE = 60
     dependencies=[Depends(limit_per_client("search", SEARCH_REQUESTS_PER_MINUTE))],
 )
 async def search(
-    session: SessionDep,
+    session: ReplicaSessionDep,
     cache: Annotated[ResponseCache, Depends(get_cache)],
     embedder: EmbedderDep,
     response: Response,

@@ -6,11 +6,13 @@ FastAPI sees CurrentUser, runs get_current_user (which itself needs a session an
 settings), and passes the result in. Tests replace any of these with app.dependency_overrides.
 """
 
+import logging
 from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import Depends, Request, status
 from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from atlas.api.errors import ApiError
@@ -20,6 +22,8 @@ from atlas.models import User
 from atlas.queue import JobQueue
 from atlas.security import InvalidToken, decode_access_token
 from atlas.snapshots import SnapshotStore
+
+logger = logging.getLogger("atlas.api")
 
 # tokenUrl tells the interactive docs where to send the login form.
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
@@ -32,6 +36,28 @@ def get_settings(request: Request) -> ApiSettings:
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
     """One database session per request, always closed, even if the route raises."""
+    async with request.app.state.session_factory() as session:
+        yield session
+
+
+async def get_replica_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """A session for reads that may be slightly late, on the replica (lesson 7.5).
+
+    Only for data the user asking didn't just change: a write reaches the replica a moment
+    after it is committed. If the replica can't be reached, the main database answers.
+    """
+    replica_factory = request.app.state.replica_session_factory
+    if replica_factory is not None:
+        async with replica_factory() as session:
+            try:
+                await session.connection()
+                # Only a check: a route may do slow work before its first query (lesson 7.4).
+                await session.rollback()
+            except OperationalError:
+                logger.warning("replica unreachable; reading from the main database")
+            else:
+                yield session
+                return
     async with request.app.state.session_factory() as session:
         yield session
 
@@ -58,6 +84,7 @@ def get_snapshots(request: Request) -> SnapshotStore:
 
 SettingsDep = Annotated[ApiSettings, Depends(get_settings)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+ReplicaSessionDep = Annotated[AsyncSession, Depends(get_replica_session)]
 QueueDep = Annotated[JobQueue, Depends(get_queue)]
 SnapshotsDep = Annotated[SnapshotStore, Depends(get_snapshots)]
 EmbedderDep = Annotated[EmbeddingProvider, Depends(get_embedder)]

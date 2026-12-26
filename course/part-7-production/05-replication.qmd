@@ -1,0 +1,433 @@
+---
+title: "7.5 Replication"
+description: "Run a second, read-only copy of the database that follows the first: how streaming replication works, why a note saved a moment ago is missing from the replica, how a copy under a millisecond behind can fall 30 seconds behind, and which of Atlas's reads may go there."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 5 · About 2.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers synchronous replication, long queries on a replica, and when a replica is worth having.
+:::
+
+::: {.callout-note title="Analogy: the branch library"}
+A town's main library is crowded, so a branch opens across town. The main library writes every change to its catalogue in a logbook, and a courier carries each new page to the branch, where a clerk makes the same changes in the same order. Anyone may look things up at the branch. Changes are made only at the main library.
+
+Usually the courier is quick and nobody notices a difference. But if you donate a book at the main library and run straight to the branch, you may arrive before the courier. The branch says your book doesn't exist. Nothing is lost and nobody made a mistake: you asked the copy too early.
+:::
+
+## The problem
+
+Every read and write in Atlas goes to one Postgres server. Search is the heaviest read, and it competes with the worker's writes for the same processor, memory and disk. The usual next step is a **replica**: a second server holding the same data, kept up to date by the first, that answers reads.
+
+It's tempting to send *all* reads there: every `GET` to the replica, every write to the main server. Before changing Atlas, test that idea with the smallest possible user: someone who saves a note and immediately looks at their notes. "In the project" below sets up the replica on port 5433; this script, `stale_reads.py`, then saves 500 notes on the main server and reads each one back from the replica:
+
+```python
+"""Save a note on the main database, read it back from the replica at once, and count misses."""
+
+import statistics
+import time
+
+import psycopg
+
+MAIN = "postgresql://atlas:atlas-dev-password@localhost:5432/atlas"
+REPLICA = "postgresql://atlas:atlas-dev-password@localhost:5433/atlas"
+NOTES = 500
+
+main = psycopg.connect(MAIN, autocommit=True)
+replica = psycopg.connect(REPLICA, autocommit=True)
+main.execute("DROP TABLE IF EXISTS demo_notes")
+main.execute("CREATE TABLE demo_notes (id int PRIMARY KEY, body text)")
+time.sleep(1)  # let the new table reach the replica
+
+delays = []
+missing_at_first = 0
+for note in range(NOTES):
+    main.execute("INSERT INTO demo_notes VALUES (%s, 'Try the small fix first')", (note,))
+    saved = time.perf_counter()
+    looks = 0
+    while replica.execute("SELECT 1 FROM demo_notes WHERE id = %s", (note,)).fetchone() is None:
+        looks += 1
+    delays.append((time.perf_counter() - saved) * 1000)
+    if looks > 0:
+        missing_at_first += 1
+    time.sleep(0.02)
+
+print(f"missing when read straight back: {missing_at_first} of {NOTES}")
+print(f"visible after: median {statistics.median(delays):.1f} ms, longest {max(delays):.1f} ms")
+main.execute("DROP TABLE demo_notes")
+```
+
+```text
+missing when read straight back: 366 of 500
+visible after: median 0.7 ms, longest 4.4 ms
+```
+
+Both servers run on the same machine, with nothing else to do, and the copy is less than a millisecond behind. Still, 73% of the notes were missing when their author looked for them. To that user, Atlas lost their note.
+
+Being fast isn't the same as being up to date. This lesson adds the replica, and decides which reads may use it.
+
+## Theory
+
+### The logbook: WAL
+
+Before Postgres changes a table's pages, it writes a description of the change to a file, the **write-ahead log** (**WAL**). `COMMIT` returns once that description is safely on disk; the table's own pages are written later. If the server loses power, it replays the WAL from the last checkpoint and arrives at the same state.
+
+So the WAL is a complete, ordered list of every change. Send it to another server that started from the same copy, let it replay the list, and it stays the same. That is **streaming replication**: the **primary** (Atlas's main database) sends WAL as it is written, and the **replica**, also called a **standby**, applies it. A position in the WAL is an **LSN** (log sequence number), written like `0/3006B98`.
+
+```{mermaid}
+flowchart LR
+    W[Writes] --> P[(Primary)]
+    F[Fresh reads:<br>my notes, sign-in] --> P
+    P -->|WAL, continuously| R[(Replica)]
+    L[Reads that may be late:<br>search, issue list] --> R
+```
+
+It copies the whole server: every database, table, index and user. The replica answers `SELECT` and refuses everything else:
+
+```text
+ERROR:  cannot execute CREATE TABLE in a read-only transaction
+```
+
+### Replication lag
+
+By default replication is **asynchronous**: `COMMIT` on the primary doesn't wait for the replica. The time between a change committing on the primary and becoming visible on the replica is **replication lag**. It has no upper limit. It grows when the network is slow, when the primary writes faster than the replica can apply, or, as you'll see, when a query on the replica is in the way.
+
+A read that returns data the primary has already changed is a **stale read**. Whether one matters depends on who changed the data:
+
+- **Someone's own change.** A user who saves something and doesn't see it thinks it failed, and does it again. These reads need **read-your-own-writes** consistency: they go to the primary.
+- **Somebody else's change.** Atlas copies GitHub's issues every 15 minutes (lesson 5.2). If the list is a second later than that, nobody can tell.
+
+### The slot: remembering how far the replica got
+
+The primary normally deletes WAL it no longer needs for itself. A replica that was off for an hour would come back and ask for pages that are gone. A **replication slot** prevents that: a named bookmark on the primary, "this replica has received everything up to here". WAL after the bookmark is kept.
+
+The danger is the reverse case. If the replica never comes back, the bookmark never moves, and the primary keeps WAL until its disk is full and *it* stops. `max_slot_wal_keep_size` sets a limit.
+
+## In the project
+
+### A replica in compose
+
+Three things are needed: permission for the replica to connect, a copy to start from, and a server that keeps following.
+
+**Permission.** Postgres decides who may connect using a file, `pg_hba.conf` (host-based authentication). Copying the whole server is listed separately from ordinary access: a rule for `all` databases doesn't include it. The image's default file allows replication only from inside the container, so Atlas brings its own, `atlas/postgres/pg_hba.conf`:
+
+```text
+# TYPE  DATABASE     USER  ADDRESS  METHOD
+# Commands run inside the container, such as `docker compose exec db psql`.
+local   all          all            trust
+# Every other connection needs a password.
+host    all          all   all      scram-sha-256
+# "all" above doesn't include replication: copying the whole server is allowed separately.
+host    replication  all   all      scram-sha-256
+```
+
+`compose.yml` mounts the `postgres` folder and points the `db` service at the file, and limits what a slot may keep. Your existing database volume carries on working:
+
+```yaml
+      # Lets the replica connect (lesson 7.5).
+      - -c
+      - hba_file=/etc/atlas/pg_hba.conf
+      # A replica that is switched off makes this server keep WAL for it. Past 2 GB, give
+      # up on the replica (it must be copied again) rather than fill the disk.
+      - -c
+      - max_slot_wal_keep_size=2GB
+```
+
+**The copy.** `pg_basebackup` copies a running server's files. The replica's start script runs it once, the first time, then starts Postgres as usual:
+
+```bash
+if [ ! -d "$PGDATA" ]; then
+    echo "no copy yet: copying the primary"
+    primary=(--host="$PRIMARY_HOST" --username="$PRIMARY_USER")
+    export PGPASSWORD="$PRIMARY_PASSWORD"
+
+    # A slot makes the primary keep the WAL this replica hasn't received yet. It outlives
+    # the replica's volume, so it may already exist when the copy is made again.
+    psql "${primary[@]}" --quiet --output=/dev/null -c "SELECT pg_create_physical_replication_slot('atlas_replica')
+        WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = 'atlas_replica')"
+
+    # Copied under another name and renamed when complete, so an interrupted copy is never
+    # mistaken for a database.
+    unfinished="$PGDATA.unfinished"
+    rm -rf "$unfinished"
+    # --write-recovery-conf records how to reach the primary, and marks the copy a standby.
+    pg_basebackup "${primary[@]}" --pgdata="$unfinished" --slot=atlas_replica \
+        --write-recovery-conf --checkpoint=fast
+    chown -R postgres:postgres "$unfinished"
+    mv "$unfinished" "$PGDATA"
+fi
+```
+
+The names `PRIMARY_HOST` and so on are Atlas's own, for a reason. The first version set `PGHOST: db` for the whole service, which `psql` and `pg_basebackup` read by themselves. It worked, and then `docker compose exec db-replica psql` quietly connected to the *primary*, because `psql` read `PGHOST` too. It showed up only because this check answered `f`:
+
+```bash
+docker compose --profile replica up -d
+```
+
+```bash
+docker compose exec db-replica psql -U atlas -c "SELECT pg_is_in_recovery()"
+```
+
+`pg_is_in_recovery()` is true on a server that is following another. With the names fixed it prints `t`. When you think you're looking at a replica, ask it.
+
+**Following.** The replica's log, shortened:
+
+```text
+no copy yet: copying the primary
+LOG:  entering standby mode
+LOG:  consistent recovery state reached at 0/2000120
+LOG:  database system is ready to accept read-only connections
+LOG:  started streaming WAL from primary at 0/3000000 on timeline 1
+```
+
+And the primary's view, `pg_stat_replication`, with one row per connected replica:
+
+```text
+ application_name |   state   | sync_state | sent_lsn  | replay_lsn |   replay_lag
+------------------+-----------+------------+-----------+------------+-----------------
+ walreceiver      | streaming | async      | 0/3006B98 | 0/3000000  | 00:00:00.000193
+```
+
+Now run `stale_reads.py` from "The problem". Your numbers will differ. With `atlas index` rewriting Ignite's 4,635 chunks at the same time, mine were 357 of 500 missing, and the longest wait grew from 4.4 to 19.4 ms.
+
+### Which reads may be late
+
+Go through the `GET` routes and ask one question of each: *could the person asking have just changed this?*
+
+| Read | Who changes the data | Goes to |
+|---|---|---|
+| `GET /search` | the worker, after a sync | replica |
+| `GET /issues` | the worker, after a sync | replica |
+| notes, saved issues, conversations, profile | the user, a moment ago | primary |
+| checking who is signed in | the user: they may have just registered | primary |
+| `GET /jobs/{id}` | an admin who just queued it | primary |
+| `GET /repos` | an admin who just added one | primary |
+
+`GET /repos` looks like shared data that could be late, but an admin adds a repository and then looks at the list. It's also a tiny query, so moving it would gain nothing.
+
+The two that move are also the expensive ones. That's typical: heavy reads tend to cover shared data, and personal reads are small lookups by an indexed id.
+
+A route chooses by asking for a different dependency (lesson 4.4). The new one, in `deps.py`:
+
+```python
+async def get_replica_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """A session for reads that may be slightly late, on the replica (lesson 7.5).
+
+    Only for data the user asking didn't just change: a write reaches the replica a moment
+    after it is committed. If the replica can't be reached, the main database answers.
+    """
+    replica_factory = request.app.state.replica_session_factory
+    if replica_factory is not None:
+        async with replica_factory() as session:
+            try:
+                await session.connection()
+                # Only a check: a route may do slow work before its first query (lesson 7.4).
+                await session.rollback()
+            except OperationalError:
+                logger.warning("replica unreachable; reading from the main database")
+            else:
+                yield session
+                return
+    async with request.app.state.session_factory() as session:
+        yield session
+```
+
+In `issues.py`, the whole change is one word, `SessionDep` to `ReplicaSessionDep`. Everything else keeps its fresh reads without being touched, which is the safe default: a new route reads from the primary unless someone decides otherwise.
+
+The replica's address is a new optional setting, `REPLICA_DATABASE_URL`. Without it, Atlas behaves as before.
+
+The search cache (lesson 5.5) needs no change. Its key contains the time the repository was last indexed, read through the *same session* as the results. A late replica gives an old time and old results, stored together under the old key.
+
+### Testing it with one database
+
+The tests have one Postgres, not two. They don't need a second to check *which address* a session used: the "replica" is the same database, connected to under another name.
+
+```python
+@pytest.mark.anyio
+async def test_replica_reads_use_the_replica(api_settings: ApiSettings, engine: Engine) -> None:
+    replica = f"{api_settings.database_url}?application_name=replica"
+    settings = api_settings.model_copy(update={"replica_database_url": replica})
+
+    assert await name_seen_by_replica_reads(settings) == "replica"
+```
+
+`name_seen_by_replica_reads` starts the app, opens a session with `get_replica_session` and runs `SHOW application_name`. Another test points the replica at a port where nothing listens and expects the main database, plus a warning in the log.
+
+The most useful test guards the decision itself. It walks through every route's dependencies and compares the ones that use the replica with a fixed list:
+
+```python
+def test_only_routes_that_may_be_late_read_from_the_replica(api_settings: ApiSettings) -> None:
+    """A list to change on purpose: a route added here shows users data that can be late."""
+    app = create_app(api_settings)
+
+    late = {route.path for route in api_routes(app.routes) if uses_replica(route.dependant)}
+
+    assert late == {"/issues", "/search"}
+```
+
+If someone moves the notes to the replica to make them faster, all the notes tests still pass, because they run on one database. This one fails.
+
+### When the replica stops
+
+With the API running and both addresses set, stop the replica and search:
+
+```bash
+docker compose stop db-replica
+```
+
+```text
+200 in 0.022444 s
+{"level": "WARNING", "logger": "atlas.api", "message": "replica unreachable; reading from the main database", ...}
+```
+
+The user notices nothing. Re-index Ignite three times while it's off, then ask the primary about its slot:
+
+```sql
+SELECT slot_name, active, wal_status,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS kept,
+       pg_size_pretty(safe_wal_size) AS room_left
+FROM pg_replication_slots;
+```
+
+```text
+   slot_name   | active | wal_status | kept  | room_left
+---------------+--------+------------+-------+-----------
+ atlas_replica | f      | reserved   | 29 MB | 2028 MB
+```
+
+`active` is false, and the primary has kept 29 MB of WAL for the missing replica. `room_left` is what remains before `max_slot_wal_keep_size` makes it give up. Start the replica again:
+
+```bash
+docker compose start db-replica
+```
+
+One second later it was streaming, 0 bytes behind. If you decide you no longer want a replica, remove its slot too, or the primary goes on keeping WAL for it, up to the limit:
+
+```bash
+docker compose exec db psql -U atlas -c "SELECT pg_drop_replication_slot('atlas_replica')"
+```
+
+### Thirty seconds late
+
+So far the replica was milliseconds behind. Now run one slow query *on the replica*, a report on `chunks`:
+
+```bash
+docker compose exec db-replica psql -U atlas -c "SELECT count(*), pg_sleep(50) FROM (SELECT * FROM chunks LIMIT 1) c"
+```
+
+While it runs, re-index Ignite on the primary and `VACUUM chunks`, as autovacuum would (lesson 7.3). Then change a row in `repos`, a different table, and read it on both servers every five seconds:
+
+```text
+ seconds | on the primary | on the replica |  replay_lag
+---------+----------------+----------------+--------------
+       0 | newest         | (older)        | 00:00:00.186
+       5 | newest         | (older)        | 00:00:00.186
+      10 | newest         | (older)        | 00:00:10.195
+      20 | newest         | (older)        | 00:00:20.109
+      25 | newest         | (older)        | 00:00:20.109
+      30 | newest         | newest         | 00:00:02.07
+```
+
+The replica stopped applying *everything* for half a minute, and any read from it was that old. VACUUM's record in the WAL says "remove these dead row versions". The report's snapshot might still need them. The replica can't skip a record, because the WAL is applied strictly in order, so it pauses. After `max_standby_streaming_delay`, 30 seconds by default, it stops waiting and cancels the query instead:
+
+```text
+ERROR:  canceling statement due to conflict with recovery
+DETAIL:  User query might have needed to see row versions that must be removed.
+```
+
+Two of Atlas's choices matter here:
+
+- The API's `statement_timeout` of 10 seconds (lesson 7.4) applies on the replica too, so no single request can cause a pause of 30 seconds. A person with `psql` still can.
+- A short query can be cancelled this way as well, if the replica is already behind. The driver reports it as `SerializationFailure`. Trying again will probably work, so it gets the 503 `database_busy` from lesson 7.4. The function that decides, `hit_time_limit`, is now called `is_worth_retrying`, because that's the question it answers.
+
+Notice also what `replay_lag` showed at 5 seconds: 0.186, while the data was already 5 seconds old. The primary only knows what the replica last reported.
+
+## Trade-offs *(deep dive)*
+
+**Why not make COMMIT wait?** `synchronous_commit = remote_apply`, with the replica listed in `synchronous_standby_names`, makes every commit wait until the replica has applied it. Then the stale read is gone. In exchange, every write is slower, and if the only replica stops, every write waits until it returns. It's normally used with two or more replicas, where any one of them is enough. Atlas's writes matter more than fresh reads from a copy.
+
+**Long queries on a replica.** You choose who loses:
+
+| Setting | Who loses |
+|---|---|
+| default (30 s) | the replica falls up to 30 s behind, then the query is cancelled |
+| higher `max_standby_streaming_delay` | everyone reading from the replica: it falls further behind |
+| `hot_standby_feedback = on` | the primary: the replica reports its oldest snapshot, and VACUUM keeps those row versions, so tables bloat (lesson 7.3's horizon, now held from another server) |
+
+A common answer is two replicas: one for the application, with short timeouts, and one for reports, allowed to lag.
+
+**Falling back has a cost.** When the replica is down, its reads land on the primary. If you added the replica because the primary couldn't carry the load, the fallback can bring down both. Atlas's primary can carry it. A larger system would rather refuse some searches (lesson 7.9).
+
+**A replica isn't a backup.** It repeats every change, including `DELETE FROM users` typed by mistake, within a millisecond. Lesson 7.6 covers backups.
+
+**Do you need one?** Usually later than you think. An index took lesson 7.3's digest from 109,888 blocks to 2,226; a replica would have run the slow query somewhere else. Fix the queries, then buy a bigger server, then add a replica. The other reason to have one is **failover**: if the primary's machine dies, the replica can be promoted to primary. That's a topic of its own (the stretch tries the first step).
+
+## Common mistakes
+
+- **Sending every read to the replica.** Users can't see what they just saved. Decide per route.
+- **Fixing it with a delay.** "Wait 100 ms after saving" works until the lag is 200 ms. Lag has no upper limit.
+- **Checking sign-in on the replica.** Someone registers and is told a second later that they don't exist.
+- **Testing on one database and calling it safe.** A test with one database can't show a stale read. Test the routing decision itself.
+- **Forgetting the slot.** An unused slot without `max_slot_wal_keep_size` fills the primary's disk.
+- **Reading "no rows" as "no lag".** When the replica is disconnected, `pg_stat_replication` is empty. An alert on `replay_lag > 10 s` stays quiet in the worst case; alert on the missing row too (lesson 7.8).
+
+## Check yourself
+
+**1.** The replica was only 0.7 ms behind. Why were 73% of the notes missing?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Because the script asked sooner than that. `COMMIT` returns when the change is on the *primary's* disk; sending and applying it on the replica happens afterwards. A read that follows immediately arrives first most of the time. A small lag makes stale reads shorter, not impossible.
+:::
+
+**2.** A teammate wants `GET /me/saved-issues` on the replica: "it's read ten times more often than it's written". What do you answer?
+
+::: {.callout-tip collapse="true" title="Answer"}
+How often it's written isn't the question. The question is whether the reader just wrote it, and here they did: they press "save" and the list reloads. It would sometimes come back without the issue. It's also a small lookup by user id, so the primary hardly notices it.
+:::
+
+**3.** The replica's machine is switched off for good, and nobody tells the primary. What happens over the next weeks, with and without `max_slot_wal_keep_size`?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Its slot stays, inactive, and the primary keeps all WAL written since. Without a limit, the disk eventually fills and the primary stops accepting writes: a missing copy takes down the original. With the limit, the primary drops the WAL past 2 GB and marks the slot `lost`. The replica could then only return as a fresh copy.
+:::
+
+## Exercise
+
+Write one query for the primary that answers "is my replica healthy?" with one row, always, even when the replica is disconnected: the slot's name, whether it's connected, how many bytes of WAL it still has to apply (or `NULL` when disconnected), and how much WAL is being kept for it. Run it with the replica on, and again with it stopped.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT slot.slot_name,
+       slot.active AS connected,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), replica.replay_lsn)) AS behind,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), slot.restart_lsn)) AS wal_kept
+FROM pg_replication_slots AS slot
+LEFT JOIN pg_stat_replication AS replica ON replica.pid = slot.active_pid;
+```
+
+```text
+   slot_name   | connected | behind  | wal_kept
+---------------+-----------+---------+----------
+ atlas_replica | t         | 0 bytes | 0 bytes
+```
+
+```text
+   slot_name   | connected | behind | wal_kept
+---------------+-----------+--------+----------
+ atlas_replica | f         |        | 1259 kB
+```
+
+Starting from the slot is what keeps the row there: a slot exists whether or not anyone is connected to it. The `LEFT JOIN` (lesson 3.3) adds the live numbers when there are any. Bytes are a more honest measure than time here: they compare the two positions now, without waiting for the replica's next report.
+:::
+
+## Stretch
+
+- Make "how late is too late" a setting: before using the replica, ask it `SELECT now() - pg_last_xact_replay_timestamp()` and fall back to the primary above 5 seconds. Then leave Atlas idle for a minute and search. Why does the check now reject a perfectly up-to-date replica, and how would you fix it?
+- Read-your-own-writes *with* a replica: after a write, keep `pg_current_wal_lsn()` for that user in Redis, and use the replica only once its `pg_last_wal_replay_lsn()` has passed it. Which routes could then move?
+- Stop `db`, then run `SELECT pg_promote()` on the replica and write to it. Now start `db` again. You have two servers that both believe they are the primary. What would you need, before a real failover, to make that impossible? (Afterwards, start over: remove both containers and the `atlas-replica` volume, drop the slot, and copy again.)
+
+## What changed in the project
+
+`compose.yml`: a `db-replica` service (profiles `replica` and `app`), and `db` accepts replication and limits kept WAL. New `postgres/` folder: `pg_hba.conf` and `start-replica.sh`. `config.py`: `REPLICA_DATABASE_URL`, optional. `deps.py`: `get_replica_session`, which falls back to the main database; `GET /search` and `GET /issues` use it. `timeouts.py`: `REPLICA_LIMITS`, and `is_worth_retrying` (was `hit_time_limit`) also covers queries cancelled by replication. The suite has 282 tests. Commit: `feat: Added a read replica for search and the issue list`.

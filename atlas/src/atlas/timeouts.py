@@ -8,11 +8,14 @@ Each constant is passed to create_engine as connect_args, so every connection st
 its limits already set.
 """
 
-from psycopg.errors import LockNotAvailable, QueryCanceled
+from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
 from sqlalchemy.exc import OperationalError
 
 # A person is waiting: better a quick "try again" than a page that hangs.
 API_LIMITS = {"options": "-c lock_timeout=3s -c statement_timeout=10s"}
+# connect_timeout is in seconds, for a replica that is gone without refusing connections:
+# the main database is there to answer instead (lesson 7.5).
+REPLICA_LIMITS = {**API_LIMITS, "connect_timeout": "2"}
 # Nobody is waiting, and re-indexing a large repository takes a while.
 WORKER_LIMITS = {"options": "-c lock_timeout=10s -c statement_timeout=5min"}
 # A waiting migration blocks every query that arrives after it, so it must give up sooner
@@ -25,6 +28,10 @@ def hit_lock_timeout(error: OperationalError) -> bool:
     return isinstance(error.orig, LockNotAvailable)
 
 
-def hit_time_limit(error: OperationalError) -> bool:
-    """Did Postgres stop the statement because of one of the limits above?"""
-    return isinstance(error.orig, LockNotAvailable | QueryCanceled)
+def is_worth_retrying(error: OperationalError) -> bool:
+    """Did Postgres stop a statement that would probably work if tried again?
+
+    One of the limits above, or SerializationFailure: on a replica, a query that stood in
+    the way of applying the main database's changes for too long (lesson 7.5).
+    """
+    return isinstance(error.orig, LockNotAvailable | QueryCanceled | SerializationFailure)

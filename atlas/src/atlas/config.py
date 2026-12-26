@@ -54,6 +54,9 @@ class ApiSettings(Settings):
     """Settings the web API needs on top. Secrets have no defaults: a missing one stops startup."""
 
     database_url: str
+    # A read-only copy of the database for reads that may be slightly late (lesson 7.5).
+    # Unset or empty: every read uses database_url.
+    replica_database_url: str | None = None
     # At least 32 characters (256 bits for HS256 keys, RFC 7518): a short key can be
     # guessed, and whoever knows it can sign tokens for any user (lesson 4.8).
     secret_key: SecretStr = Field(min_length=32)

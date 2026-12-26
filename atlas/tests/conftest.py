@@ -85,7 +85,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E4
 from sqlalchemy.pool import NullPool  # noqa: E402
 
 from atlas.api.app import create_app  # noqa: E402
-from atlas.api.deps import get_chat, get_embedder, get_queue, get_session  # noqa: E402
+from atlas.api.deps import (  # noqa: E402
+    get_chat,
+    get_embedder,
+    get_queue,
+    get_replica_session,
+    get_session,
+)
 from atlas.api.limits import RateLimiter, ResponseCache, get_cache, get_limiter  # noqa: E402
 from atlas.config import ApiSettings  # noqa: E402
 from atlas.llm.ollama import OllamaChat  # noqa: E402
@@ -226,6 +232,7 @@ def api_app(
 
     # Every route that asks for a database session gets the test's rolled-back one.
     app.dependency_overrides[get_session] = test_session
+    app.dependency_overrides[get_replica_session] = test_session
     app.dependency_overrides[get_queue] = lambda: sent_jobs
     limiter, cache = api_redis
     app.dependency_overrides[get_limiter] = lambda: limiter

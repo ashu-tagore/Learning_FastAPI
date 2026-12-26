@@ -47,7 +47,7 @@ from atlas.llm.calls import make_chat, make_embeddings
 from atlas.logs import configure_logging, current_request_id
 from atlas.queue import RedisQueue
 from atlas.snapshots import SnapshotStore, make_s3_client
-from atlas.timeouts import API_LIMITS, hit_time_limit
+from atlas.timeouts import API_LIMITS, REPLICA_LIMITS, is_worth_retrying
 
 logger = logging.getLogger("atlas.api")
 
@@ -88,6 +88,16 @@ def create_app(
         # expire_on_commit=False: objects stay readable after commit without a surprise reload,
         # which in async code would be an implicit (and forbidden) database call.
         app.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
+        # Without a replica, reads that could use one go to the main database (lesson 7.5).
+        app.state.replica_session_factory = None
+        replica_engine = None
+        if settings.replica_database_url:
+            replica_engine = create_async_engine(
+                settings.replica_database_url, pool_pre_ping=True, connect_args=REPLICA_LIMITS
+            )
+            app.state.replica_session_factory = async_sessionmaker(
+                replica_engine, expire_on_commit=False
+            )
         # Connects lazily, on the first send: the API starts even while Redis is down.
         redis_client = redis.Redis.from_url(settings.redis_url)
         app.state.queue = RedisQueue(redis_client)
@@ -105,6 +115,8 @@ def create_app(
         yield
         # Runs once at shutdown: close pooled connections cleanly (lesson 2.1's graceful stop).
         await engine.dispose()
+        if replica_engine is not None:
+            await replica_engine.dispose()
         redis_client.close()
         await async_redis.aclose()
 
@@ -177,10 +189,10 @@ def create_app(
 
     @app.exception_handler(OperationalError)
     async def database_error(request: Request, error: OperationalError) -> JSONResponse:
-        """A statement stopped by a time limit: the database is busy, not broken (lesson 7.4)."""
-        if not hit_time_limit(error):
+        """A statement Postgres gave up on: the database is busy, not broken (lesson 7.4)."""
+        if not is_worth_retrying(error):
             raise error  # anything else is unexpected, and handled below
-        logger.warning("statement stopped by a time limit", extra={"reason": str(error.orig)})
+        logger.warning("statement stopped by the database", extra={"reason": str(error.orig)})
         body = error_body("database_busy", "The database is busy. Try again shortly.", request)
         return JSONResponse(body, status_code=503, headers={"Retry-After": "1"})
 

@@ -18,6 +18,13 @@ services:
       - shared_preload_libraries=pg_stat_statements
       - -c
       - idle_in_transaction_session_timeout=15min
+      # Lets the replica connect (lesson 7.5).
+      - -c
+      - hba_file=/etc/atlas/pg_hba.conf
+      # A replica that is switched off makes this server keep WAL for it. Past 2 GB, give
+      # up on the replica (it must be copied again) rather than fill the disk.
+      - -c
+      - max_slot_wal_keep_size=2GB
     environment:
       POSTGRES_USER: atlas
       # A throwaway password for a database that only listens on your own machine.
@@ -28,10 +35,38 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - atlas-db:/var/lib/postgresql/data
+      - ./postgres:/etc/atlas:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U atlas -d atlas"]
       interval: 2s
       retries: 15
+
+  # A read-only copy of db that follows it continuously (lesson 7.5):
+  #   docker compose --profile replica up -d
+  db-replica:
+    profiles: ["app", "replica"]
+    image: pgvector/pgvector:pg17
+    entrypoint: ["/etc/atlas/start-replica.sh"]
+    command: ["postgres", "-c", "idle_in_transaction_session_timeout=15min"]
+    environment:
+      # Where the copy is made from. The atlas user may replicate because this image makes
+      # it a superuser; a real deployment gives replication a role of its own.
+      PRIMARY_HOST: db
+      PRIMARY_USER: atlas
+      PRIMARY_PASSWORD: atlas-dev-password
+      PGDATA: /var/lib/postgresql/data/replica
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - atlas-replica:/var/lib/postgresql/data
+      - ./postgres:/etc/atlas:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atlas -d atlas"]
+      interval: 2s
+      retries: 30
 
   # The job queue (lesson 5.1); also the cache and rate limiter in lesson 5.5.
   redis:
@@ -99,6 +134,8 @@ services:
     image: atlas:local
     environment:
       <<: *atlas-environment
+      # If the replica isn't running, the API reads from db instead (lesson 7.5).
+      REPLICA_DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@db-replica:5432/atlas
       # The web UI is mounted from the repository here, so edits show without a rebuild.
       WEB_DIR: /web
     volumes:
@@ -146,5 +183,6 @@ services:
 volumes:
   atlas-repos:
   atlas-db:
+  atlas-replica:
   atlas-objects:
   atlas-models:
