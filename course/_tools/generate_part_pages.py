@@ -25,7 +25,7 @@ PART_FOLDERS = {
     4: "part-4-fastapi",
     5: "part-5-background-work",
     6: "part-6-atlas-rag",
-    7: "part-7-production-aws",
+    7: "part-7-production",
     8: "part-8-atlas-agents",
     9: "part-9-scale-and-career",
 }

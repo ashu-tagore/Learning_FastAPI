@@ -1,0 +1,588 @@
+---
+title: "7.3 Postgres under the hood"
+description: "Why Atlas's chunks table grows to five times its size while its row count stays the same: row versions (MVCC), VACUUM and autovacuum, the forgotten transaction that stops cleanup, and finding the query that costs the most with pg_stat_statements, then fixing it with an index."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 3 · About 2.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers `VACUUM FULL`, tuning autovacuum, and what an index costs.
+:::
+
+::: {.callout-note title="Analogy: a library that never erases"}
+Picture a library where nobody erases a catalogue card. To change a book's shelf, the librarian writes a new card and stamps the old one "replaced on Tuesday". Readers who started before Tuesday keep reading the old card, so nobody ever sees a half-changed catalogue. Once the last of those readers has left, a cleaner throws the stamped cards away, and the drawer space is reused.
+
+That's how Postgres changes rows. It writes new versions instead of overwriting, and a cleaner called **VACUUM** removes the old ones. Two things go wrong. If the cards are replaced faster than the cleaner comes, the drawers fill up. And if one reader sits in the library all day, the cleaner can't throw away anything stamped after that reader arrived.
+:::
+
+## The problem
+
+`atlas index` stores Ignite in the `chunks` table: 4,635 chunks in 8.9 MB. Run it ten more times on the same code, a script that indexes on every push for example, and look at the table after each run. `pg_stat_user_tables` is Postgres's per-table statistics view:
+
+```bash
+for run in $(seq 1 10); do
+  uv run atlas index --path ~/code/ignite --repo pytorch/ignite > /dev/null
+  docker compose exec -T db psql -U atlas -At -F ' ' -c "SELECT '$run', n_live_tup, n_dead_tup,
+    pg_size_pretty(pg_total_relation_size(relid)), coalesce(to_char(last_autovacuum, 'HH24:MI:SS'), '-')
+    FROM pg_stat_user_tables WHERE relname = 'chunks'"
+done
+```
+ The columns are: run, live rows, dead rows, total size, and the time autovacuum (explained below) last ran:
+
+```text
+run live dead size last_autovacuum
+1 4635 4635 16 MB -
+2 4635 9270 21 MB -
+3 4635 13905 27 MB -
+4 4635 18540 33 MB -
+5 4635 9270 33 MB 12:28:08
+6 4635 13905 33 MB 12:28:08
+7 4635 18540 34 MB 12:28:08
+8 4635 23175 38 MB 12:28:08
+9 4635 27810 43 MB 12:28:08
+10 4635 32445 48 MB 12:28:08
+```
+
+The number of chunks never changes, but the table grows from 8.9 MB to 48 MB. "Dead" rows climb by 4,635 per run, exactly one re-index. Something cleaned up once, between runs 4 and 5, and then fell behind.
+
+It gets worse. Leave one Python script open with an uncommitted transaction, the kind a paused debugger or a forgotten notebook cell leaves behind, and run five more re-indexes. Then ask Postgres to clean up by hand:
+
+```text
+tuples: 0 removed, 28582 remain, 23175 are dead but not yet removable
+```
+
+It found 23,175 dead rows and removed none of them. This lesson explains both results, and then uses the same tools to find the query that costs Atlas the most.
+
+## Theory
+
+### Row versions (MVCC)
+
+Lesson 3.7 showed that two transactions can work at once without seeing each other's unfinished changes. Postgres does it with **MVCC** (multi-version concurrency control): an `UPDATE` never changes a row in place. It writes a new copy of the row, called a **row version** or **tuple**, and marks the old one as replaced. A `DELETE` writes nothing new; it only marks the row.
+
+Each tuple carries two hidden columns:
+
+- `xmin`: the **transaction ID** (a number Postgres gives each transaction that writes) that created this version.
+- `xmax`: the transaction that replaced or deleted it, or 0 if nobody has.
+
+A transaction decides which versions it can see by comparing these numbers with its **snapshot**, the list of transactions that had committed when it looked. That's how a reader sees the old version while a writer is creating the new one, with neither waiting for the other.
+
+The cost: every update and delete leaves a **dead tuple**, an old version that no transaction will ever need again. Dead tuples still take up space in the table's 8 kB **pages** (Postgres stores tables in fixed-size blocks; "page" and "block" mean the same thing) and in every index that points at them.
+
+### VACUUM and autovacuum
+
+**VACUUM** finds dead tuples and marks their space as free, so new rows can reuse it. Plain `VACUUM` doesn't give space back to the operating system and doesn't block reads or writes. **Autovacuum** is a background process that runs `VACUUM` for you. Every `autovacuum_naptime` (60 seconds by default) it checks each table, and vacuums the ones with more dead tuples than
+
+```text
+autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor × live rows
+            50              +            0.2                × 4,635      = 977
+```
+
+for `chunks`. **Bloat** is the space a table takes beyond what its live rows need: dead tuples not cleaned yet, plus free space that is reused but never returned.
+
+### The cleanup horizon
+
+VACUUM can only remove a dead tuple once *every* transaction that might still see it has finished. Postgres tracks the oldest such transaction, the **horizon** (VACUUM's output calls it the "removable cutoff"). One transaction left open holds the horizon back for the whole database, in every table, however unrelated: no dead tuple created after it started can be removed.
+
+```{mermaid}
+flowchart LR
+  A["tx 772 opens<br/>and goes quiet"] --> B["re-index: 23,175<br/>tuples die"]
+  B --> C["VACUUM: they died after 772,<br/>which might still see them"]
+  C --> D["nothing removed;<br/>table keeps growing"]
+  A -. "ends (commit, rollback<br/>or timeout)" .-> E["next VACUUM<br/>removes them all"]
+```
+
+A session in this state shows up in `pg_stat_activity` (lesson 4.4) as **idle in transaction**: connected, in a transaction, and doing nothing.
+
+### Measuring the workload: `pg_stat_statements`
+
+`EXPLAIN` (lesson 3.6) explains one query you already suspect. To find the suspect, you need numbers for every query the application runs. **`pg_stat_statements`** is an extension that ships with Postgres and keeps them: for each distinct statement (with its values replaced by `$1`, `$2`), the number of calls, the total and mean time, the rows returned, and the **blocks** it touched. Blocks matter as much as time. A block comes either from **shared buffers**, Postgres's in-memory cache of pages (128 MB here), or from outside it, which can mean waiting for the disk. And a query whose block count grows with the table gets slower every month, however fast it is today.
+
+It records queries only if it's loaded when the server starts, with the `shared_preload_libraries` setting.
+
+## In the project
+
+### Watching a row version die
+
+A throwaway table, one row, two updates. `ctid` is a tuple's physical address, (page, slot). The `pageinspect` extension, which ships with Postgres, can read a page directly, dead tuples included. In `docker compose exec db psql -U atlas`:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pageinspect;
+CREATE TABLE stars (repo text PRIMARY KEY, count int);
+INSERT INTO stars VALUES ('pytorch/ignite', 4500);
+UPDATE stars SET count = 4501;
+UPDATE stars SET count = 4502;
+SELECT ctid, xmin, xmax, * FROM stars;
+```
+
+```text
+ctid  | xmin | xmax |      repo      | count
+-------+------+------+----------------+-------
+ (0,3) |  834 |    0 | pytorch/ignite |  4502
+```
+
+One row, at slot 3 of page 0. Inside the page (`flags` says what a slot is: 1 is a tuple, 2 a redirect, 0 unused):
+
+```sql
+SELECT lp AS slot, lp_flags AS flags, lp_off AS "offset",
+       t_xmin AS xmin, t_xmax AS xmax, t_ctid AS newer_version
+FROM heap_page_items(get_raw_page('stars', 0));
+```
+
+```text
+ slot | flags | offset | xmin | xmax | newer_version
+------+-------+--------+------+------+---------------
+    1 |     1 |   8144 |  832 |  833 | (0,2)
+    2 |     1 |   8096 |  833 |  834 | (0,3)
+    3 |     1 |   8048 |  834 |    0 | (0,3)
+```
+
+Three tuples for one row. Transaction 832 wrote the first, 833 replaced it with slot 2, and 834 replaced that with slot 3. After `VACUUM stars`:
+
+```text
+ slot | flags | offset | xmin | xmax | newer_version
+------+-------+--------+------+------+---------------
+    1 |     2 |      3 |      |      |
+    2 |     0 |      0 |      |      |
+    3 |     1 |   8144 |  834 |    0 | (0,3)
+```
+
+Both dead tuples are gone and their space is free, but the two slots end up different. Slot 2 is unused, ready for the next insert. Slot 1 is now a **redirect** to slot 3 (for a redirect, `offset` holds the slot it points at). The primary key's index still says "slot 1": `count` isn't in any index, so the updates left the index alone, which Postgres calls a **HOT** (heap-only tuple) update. The redirect lets that old index entry find the current version. An update that changes an indexed column can't do this, and adds an entry to every index instead.
+
+The page itself stays: VACUUM frees space *inside* the table, it doesn't shrink it.
+
+Remove the demo before you go on. Alembic's autogenerate compares the whole database with the models, so a leftover `stars` table would put a `drop_table('stars')` into this lesson's migration:
+
+```sql
+DROP TABLE stars;
+DROP EXTENSION pageinspect;
+```
+
+### Why re-indexing bloats `chunks`
+
+`index_folder` (lesson 3.8) replaces a repository's documents by deleting them and inserting the new ones, and the delete cascades to their chunks. So each `atlas index` kills 4,635 tuples and writes 4,635 new ones. That's the table above, run by run:
+
+- **Runs 1 to 4:** each re-index adds 4,635 dead tuples. Autovacuum hasn't looked yet: the runs took about two seconds each, and autovacuum checks once a minute. The table grows by 5 to 6 MB a run.
+- **Run 5:** autovacuum has run (12:28:08) and freed the dead tuples, so the table stays at 33 MB for two runs while new rows fill the freed space.
+- **Runs 8 to 10:** the freed space is used up. Autovacuum hasn't come back yet, so the table grows again.
+
+Over time this settles. Autovacuum frees space about as fast as re-indexing uses it, and the table stays at a few times its live size. That's normal and harmless. Atlas's scheduled syncs (lesson 5.3) re-index only changed files, so they kill far fewer tuples than this loop.
+
+### The transaction that stops cleanup
+
+This script opens a transaction, does one thing and sleeps, like a debugger stopped at a breakpoint. It has three variants: a plain read; a "report", a read in `REPEATABLE READ` (lesson 3.7: every query in the transaction sees the database as of its first one); and a write. Save it as `forgot_to_commit.py`, outside the `atlas` package:
+
+```python
+"""A script that does one thing in a transaction and then never commits (a paused debugger,
+a notebook cell, a report waiting on input). Run with: read, report or write."""
+
+import sys
+import time
+
+import psycopg
+
+URL = "postgresql://atlas:atlas-dev-password@localhost:5432/atlas"
+kind = sys.argv[1]
+
+with psycopg.connect(URL) as conn:
+    if kind == "report":
+        # A consistent report: every query in it sees the database as of its first one.
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    if kind == "write":
+        conn.execute(
+            "INSERT INTO llm_calls (provider, model, purpose, input_tokens, output_tokens,"
+            " latency_ms, stop_reason) VALUES ('demo', 'demo', 'demo', 0, 0, 0, 'demo')"
+        )
+    else:
+        conn.execute("SELECT count(*) FROM repos").fetchone()
+    print(kind, "done, not committed", flush=True)
+    time.sleep(900)
+```
+
+Start all three, each in the background, from the `atlas` folder:
+
+```bash
+for kind in read report write; do uv run python forgot_to_commit.py $kind & done
+```
+
+With all three running, `pg_stat_activity` shows what each one holds. `backend_xid` is the transaction ID it was given for writing; `backend_xmin` is the oldest transaction its snapshot needs:
+
+```text
+ pid |        state        | backend_xid | backend_xmin |                     query
+-----+---------------------+-------------+--------------+-----------------------------------------------
+ 667 | idle in transaction |         772 |              | INSERT INTO llm_calls (provider, model, purpo
+ 666 | idle in transaction |             |              | SELECT count(*) FROM repos
+ 668 | idle in transaction |             |          772 | SELECT count(*) FROM repos
+```
+
+- **The write (667)** holds transaction 772 open. Until 772 commits or rolls back, Postgres can't know whether its changes will count.
+- **The report (668)** holds a snapshot taken while 772 was running, and keeps it for as long as the transaction stays open.
+- **The plain read (666)** holds nothing. In `READ COMMITTED`, the default and what Atlas uses, each statement takes a fresh snapshot and releases it when it finishes, so an idle reader pins no old versions. It still holds a connection, though.
+
+Either of the first two pins the horizon at 772. Five re-indexes later, the manual `VACUUM (VERBOSE) chunks`:
+
+```text
+tuples: 0 removed, 28582 remain, 23175 are dead but not yet removable
+removable cutoff: 772, which was 6 XIDs old when operation ended
+```
+
+Five more, and `chunks` reaches 69 MB, nearly eight times its live size. Then end the three sessions (`pg_terminate_backend(pid)`), and run `VACUUM` again:
+
+```text
+tuples: 46350 removed, 4635 remain, 0 are dead but not yet removable
+removable cutoff: 785, which was 0 XIDs old when operation ended
+```
+
+Everything goes in one pass. The table is still 69 MB, though: the space is free for reuse, but it isn't returned to the operating system.
+
+### A timeout for forgotten transactions
+
+Nothing in Atlas leaves transactions open on purpose, but people do: a `psql` session left open over lunch, a debugger, a notebook. Postgres can end them with `idle_in_transaction_session_timeout`: a session idle inside a transaction for longer than this is disconnected, and its transaction rolled back. Here it is with five seconds, set for one connection:
+
+```python
+with psycopg.connect(URL, options="-c idle_in_transaction_session_timeout=5s") as conn:
+    conn.execute(
+        "INSERT INTO llm_calls (provider, model, purpose, input_tokens, output_tokens,"
+        " latency_ms, stop_reason) VALUES ('demo', 'demo', 'demo', 0, 0, 0, 'demo')"
+    )
+    print("inserted; now idle for 8 seconds", flush=True)
+    time.sleep(8)
+    conn.commit()
+```
+
+```text
+psycopg.errors.IdleInTransactionSessionTimeout: terminating connection due to idle-in-transaction timeout
+```
+
+The database log says the same:
+
+```text
+FATAL:  terminating connection due to idle-in-transaction timeout
+```
+
+Atlas's `compose.yml` now sets it for the whole server, along with loading `pg_stat_statements`:
+
+```yaml
+  db:
+    image: pgvector/pgvector:pg17
+    # pg_stat_statements records every query's count and timing; it has to be loaded at
+    # server start (lesson 7.3). A transaction left open and idle for 15 minutes is ended:
+    # longer than any healthy job (their lease is 10), and short enough that a forgotten
+    # session can't stop VACUUM for a day (lesson 7.3).
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - idle_in_transaction_session_timeout=15min
+```
+
+Why 15 minutes: a worker's job holds its transaction while it works, and a job's lease is 10 minutes (lesson 5.1), so a healthy job never goes near the limit. One real risk remains. `sync_repo` opens its transaction, reads the repository's row, and only then runs `git fetch`. While git talks to the network, the session is idle in transaction. For Ignite that's a few seconds. A repository whose first clone took over 15 minutes would lose its connection, and its job would fail and be retried. Lesson 7.4 moves that network call out of the transaction.
+
+`atlas fit` (lesson 6.3) had the same problem, worse: it scored every issue inside one transaction, and each model call can take minutes on a slow CPU. A few bad replies in a row could pass the limit, and the lost connection would undo every score of the run. It now commits before the first call and after each issue, so no transaction is open while the model works:
+
+```python
+    for issue_id, issue in to_score:
+        try:
+            fit, calls = score_issue(chat, profile, issue)
+        except FitError as error:
+            ...
+            session.commit()
+            failed += 1
+            continue
+        ...
+        session.commit()
+        scored += 1
+```
+
+The general rule: do the slow outside work first, then open a transaction for the writes.
+
+Apply it with `docker compose up -d db`, which recreates the container and keeps the data volume, then check:
+
+```text
+ shared_preload_libraries
+--------------------------
+ pg_stat_statements
+
+ idle_in_transaction_session_timeout
+-------------------------------------
+ 15min
+```
+
+### Finding the query that costs the most
+
+`pg_stat_statements` needs its view created once in the database you want to read it from. It's monitoring, not part of Atlas's schema, so it isn't a migration:
+
+```bash
+docker compose exec db psql -U atlas -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
+```
+
+To see what a busy Atlas costs, give the local database a realistic history. Nothing in Atlas deletes jobs or notifications, so this is where those tables are heading. `generate_series` (lesson 3.6) makes the rows. Save this as `seed_job_history.sql`:
+
+```sql
+-- Six months of finished jobs for 20 repositories: one sync of each kind every 15 minutes,
+-- which is what the scheduler (lesson 5.2) leaves behind when every job succeeds.
+INSERT INTO repos (full_name)
+SELECT 'demo/repo-' || n FROM generate_series(1, 20) AS n
+ON CONFLICT (full_name) DO NOTHING;
+
+INSERT INTO jobs (kind, repo_id, status, attempts, created_at, started_at, finished_at)
+SELECT kind, repos.id, 'succeeded', 1, tick, tick + interval '2 seconds', tick + interval '30 seconds'
+FROM generate_series(now() - interval '182 days', now() - interval '1 hour', interval '15 minutes') AS tick
+CROSS JOIN (VALUES ('sync_repo'), ('sync_issues'), ('snapshot_repo'), ('embed_repo')) AS kinds (kind)
+CROSS JOIN repos
+WHERE repos.full_name LIKE 'demo/%';
+```
+
+and this as `seed_notifications.sql` (`users_can_sign_in`, lesson 4.7, requires a password hash or a GitHub account, so the demo users get a placeholder that no password matches):
+
+```sql
+-- A year of notifications for 2,000 users: each gets about 10 a day, spread over the day.
+-- Nothing deletes notifications, so this is what the table holds after Atlas's first year.
+INSERT INTO users (email, password_hash, role)
+SELECT 'demo-user-' || n || '@example.com', 'not-a-real-hash', 'user' FROM generate_series(1, 2000) AS n
+ON CONFLICT (email) DO NOTHING;
+
+INSERT INTO notifications (user_id, repo_full_name, issue_number, title, change, labels, event_key, created_at)
+SELECT users.id, 'pytorch/ignite', (n % 3000) + 1, 'Demo issue ' || n, 'relabelled', '["bug"]',
+       'demo-' || users.id || '-' || n,
+       now() - interval '365 days' + (n * interval '365 days' / 3650) + (users.id % 97) * interval '1 minute'
+FROM users CROSS JOIN generate_series(1, 3650) AS n
+WHERE users.email LIKE 'demo-user-%';
+```
+
+Load them, then refresh the planner's statistics:
+
+```bash
+docker compose exec -T db psql -U atlas -q -f - < seed_job_history.sql
+docker compose exec -T db psql -U atlas -q -f - < seed_notifications.sql
+docker compose exec db psql -U atlas -c "ANALYZE"
+```
+
+That's 1,397,520 jobs (165 MB) and 7,300,000 notifications (1.7 GB); the second takes about a minute. A script at the end of this section removes them again. Don't use `docker compose down -v` for that: it deletes every volume in `compose.yml`, including your own data and the downloaded models.
+
+Reset the statistics with `SELECT pg_stat_statements_reset()`, then run the scheduler's work ten times (`worker.schedule_once`, lesson 5.2) with this script, `ten_ticks.py`:
+
+```python
+"""Run the scheduler's work ten times in a row, as ten 15-minute ticks would, and time each."""
+
+import time
+
+from atlas import worker
+from atlas.cli import worker_context
+
+ctx = worker_context()
+assert ctx is not None
+for tick in range(10):
+    started = time.perf_counter()
+    queued, resent = worker.schedule_once(ctx)
+    print(f"tick {tick}: queued {queued}, resent {resent}, {1000 * (time.perf_counter() - started):.0f} ms")
+```
+
+Each tick took 50 to 83 ms. Then list statements by total time:
+
+```sql
+SELECT calls, round(total_exec_time::numeric) AS total_ms,
+       round(mean_exec_time::numeric, 1) AS mean_ms, rows,
+       shared_blks_hit + shared_blks_read AS blocks,
+       left(regexp_replace(query, '\s+', ' ', 'g'), 90) AS query
+FROM pg_stat_statements
+WHERE dbid = (SELECT oid FROM pg_database WHERE datname = 'atlas')
+ORDER BY total_exec_time DESC LIMIT 5;
+```
+
+```text
+ calls | total_ms | mean_ms | rows | blocks |                                           query
+-------+----------+---------+------+--------+--------------------------------------------------------------------------------------------
+   840 |       27 |     0.0 |   84 |   3149 | INSERT INTO jobs (kind, repo_id, status, attempts) VALUES ($1::VARCHAR, $2::INTEGER, $3::V
+   756 |        4 |     0.0 |  756 |   1512 | SELECT jobs.id FROM jobs WHERE jobs.kind = $1::VARCHAR AND jobs.repo_id = $2::INTEGER AND
+    10 |        0 |     0.0 |    0 |     90 | SELECT jobs.id FROM jobs WHERE jobs.status = $1::VARCHAR AND jobs.started_at IS NULL AND j
+    10 |        0 |     0.0 |  210 |     10 | SELECT repos.id FROM repos
+```
+
+A guess worth checking was the stuck-jobs query, the third row: it filters 1.4 million jobs by status and age, with no index on either. It touched 9 blocks per call. `EXPLAIN` says why:
+
+```text
+ Index Scan using ix_jobs_one_pending on jobs (actual time=0.024..0.025 rows=0 loops=1)
+   Filter: ((started_at IS NULL) AND ((status)::text = 'queued'::text) AND (created_at < (now() - '00:05:00'::interval)))
+   Rows Removed by Filter: 84
+   Buffers: shared hit=9
+```
+
+`ix_jobs_one_pending` is lesson 5.1's partial index, the one that allows at most one pending job per kind and repository. It holds only jobs that are queued or running, and Postgres can tell that `status = 'queued'` falls inside that condition. So the 1.4 million finished jobs are never read. The guess was wrong, and measuring showed it before anyone spent time "fixing" it.
+
+Now the daily digest (lesson 5.7), `atlas digest`:
+
+```text
+ calls | total_ms | mean_ms | rows | blocks |                                           query
+-------+----------+---------+------+--------+--------------------------------------------------------------------------------------------
+     1 |      164 |   164.2 | 2000 | 109888 | SELECT notifications.user_id, count(*) AS count_1 FROM notifications WHERE notifications.c
+     1 |       13 |    13.0 | 2000 |  26844 | INSERT INTO digests (user_id, day, issues, notification_count) VALUES ($1::INTEGER, $2::DA
+     1 |        1 |     0.5 | 2000 |     23 | SELECT users.id FROM users
+```
+
+Counting each user's notifications for one day took 164 ms and touched 109,888 blocks, about 860 MB. The plan:
+
+```text
+ ->  Parallel Seq Scan on notifications (actual time=4.038..151.550 rows=6667 loops=3)
+       Filter: ((created_at >= '2026-12-25 00:00:00+00'::timestamp with time zone) AND (created_at < '2026-12-26 00:00:00+00'::timestamp with time zone))
+       Rows Removed by Filter: 2426667
+       Buffers: shared hit=15942 read=93874
+```
+
+A sequential scan of all 7.3 million rows to keep 20,000. The table already has an index with `created_at` in it, `ix_notifications_user_created`, but its first column is `user_id`. It serves "my newest notifications", which names one user. The digest counts every user at once, filtered by time alone, and an index sorted by user first can't jump to a time range.
+
+It runs once a day, so 164 ms is not the problem. The problem is the `read=93874`: about 730 MB fetched from outside shared buffers to count 20,000 rows. Here the operating system still had most of the file in memory. On a server where it doesn't, those reads go to the disk, competing with every other query that needs it. And since nothing deletes notifications, the scan grows with every day Atlas runs.
+
+One thing it does *not* do is push the API's pages out of the cache, a common guess. Postgres reads any table larger than a quarter of shared buffers through a **ring buffer**, a small set of pages (256 kB per process in Postgres 17) that it reuses for the whole scan. The `pg_buffercache` extension lists what's cached, so it can be checked. With the 30 MB index `jobs_pkey` loaded, the pages cached before and after the full scan:
+
+```text
+    relname    | before | after
+---------------+--------+-------
+ jobs_pkey     |   3834 |  3834
+ notifications |  11823 | 11860
+```
+
+The scan read 98,082 blocks, and `jobs_pkey` didn't lose one.
+
+### The fix: an index on time
+
+The model gains a second index, with the reason next to it:
+
+```python
+        Index("ix_notifications_user_created", "user_id", "created_at"),
+        # The daily digest counts one day's notifications for every user at once, a filter
+        # on created_at alone, which the index above (user first) can't serve: without this
+        # one, each digest read the whole table, which only grows (lesson 7.3).
+        Index("ix_notifications_created", "created_at"),
+```
+
+and Alembic's autogenerate (lesson 4.13) writes migration `0013`:
+
+```python
+def upgrade() -> None:
+    op.create_index("ix_notifications_created", "notifications", ["created_at"], unique=False)
+
+
+def downgrade() -> None:
+    op.drop_index("ix_notifications_created", table_name="notifications")
+```
+
+`atlas init-db` built it over the 7.3 million rows in about three seconds; it takes 55 MB. The digest again:
+
+```text
+ calls | total_ms | mean_ms | rows | blocks |                                           query
+-------+----------+---------+------+--------+--------------------------------------------------------------------------------------------
+     1 |       14 |    14.0 | 2000 |  30927 | INSERT INTO digests (user_id, day, issues, notification_count) VALUES ($1::INTEGER, $2::DA
+     1 |       14 |    13.8 | 2000 |   2226 | SELECT notifications.user_id, count(*) AS count_1 FROM notifications WHERE notifications.c
+```
+
+```text
+ ->  Bitmap Heap Scan on notifications (actual time=0.975..6.739 rows=20000 loops=1)
+       Heap Blocks: exact=2204
+       Buffers: shared hit=2226
+       ->  Bitmap Index Scan on ix_notifications_created (actual time=0.682..0.683 rows=20000 loops=1)
+             Buffers: shared hit=22
+```
+
+From 109,888 blocks to 2,226, and from 164 ms to 14 ms. It also stays flat: the work now depends on one day's notifications, not on how many years Atlas has kept. (A **bitmap scan** first collects every matching row's address from the index, then reads those pages in physical order. Postgres picks it when many rows match, so it can read each page once.)
+
+When you've finished measuring, remove the demo data. Save this as `remove_demo_data.sql`:
+
+```sql
+-- Remove only the demo rows. Foreign keys (lesson 3.4) cascade: deleting the demo users
+-- deletes their notifications and digests, and the demo repositories take their jobs.
+DELETE FROM users WHERE email LIKE 'demo-user-%';
+DELETE FROM repos WHERE full_name LIKE 'demo/%';
+-- 8.7 million dead tuples are left behind. This is the one-off mass delete that
+-- VACUUM FULL is for: it gives the space back to the operating system.
+VACUUM FULL notifications;
+VACUUM FULL jobs;
+```
+
+```bash
+docker compose exec -T db psql -U atlas -f - < remove_demo_data.sql
+```
+
+It takes about nine seconds, and the database goes from 1.9 GB back to 10 MB (yours keeps its own data on top).
+
+All 263 tests pass against Postgres, Redis and SeaweedFS, and CI's migration check (`upgrade`, `downgrade base`, `upgrade`, `alembic check`) is clean.
+
+## Trade-offs *(deep dive)*
+
+**`VACUUM FULL`.** It rewrites the table with only live tuples and gives the rest back. `chunks` went from 69 MB to 6.4 MB in 0.2 seconds. But it locks the table against every read and write while it runs (lesson 7.4 covers lock modes). On a large table that's an outage, and the table regrows to its working size anyway. Reach for it after a one-off mass delete, during a maintenance window, not as routine.
+
+**Tuning autovacuum.** For a table that churns quickly, autovacuum can be told to run sooner, per table: `ALTER TABLE chunks SET (autovacuum_vacuum_scale_factor = 0.05)`. Atlas doesn't need it: steady-state bloat on `chunks` is a few times 9 MB. Change it when measurements show a table staying bloated, not by default.
+
+**What an index costs.** Every insert into `notifications` now updates one more index, and the index uses 55 MB. The notifier writes about 20,000 rows a day here, so the extra write is small, and one fewer 860 MB scan a day is worth far more. On a table with heavy writes and rare reads, the same index could be the wrong choice. `pg_stat_statements` shows both sides: the digest's blocks fell, and the notifier's insert would show any rise.
+
+**Total time or mean time.** Sorting by `total_exec_time` finds what costs the most overall, which is usually a fast query called very often. Sorting by `mean_exec_time` finds the slowest single queries. Look at both, and at blocks. The digest query ranked first by total time even with a single call.
+
+**The timeout's value.** Shorter catches forgotten sessions sooner but risks ending a legitimate long transaction, such as a slow migration or a report. Longer is safer for those and lets bloat build. Set it above the longest transaction Atlas runs on purpose. A migration that needs longer can raise it for its own session with `SET idle_in_transaction_session_timeout = 0`.
+
+## Common mistakes
+
+- **Reading "table size didn't shrink after VACUUM" as failure.** Plain VACUUM frees space for reuse inside the table; the file stays the same size. Check `n_dead_tup` and VACUUM's "removed" count, not the file size.
+- **Leaving a transaction open in a console or notebook.** It pins the horizon for every table in the database. Commit or roll back, and keep the idle timeout on.
+- **Turning autovacuum off "for speed".** Dead tuples pile up, every scan reads through them, and eventually the transaction ID counter needs a vacuum it can't skip (Postgres will stop accepting writes to force one).
+- **Adding indexes on a guess.** The stuck-jobs query looked like it needed one and didn't. Measure with `pg_stat_statements`, confirm with `EXPLAIN (ANALYZE, BUFFERS)`, then index.
+- **Assuming a composite index helps any query on its columns.** `(user_id, created_at)` serves filters that start with `user_id`. A filter on `created_at` alone needs its own index, or one that starts with `created_at`.
+- **Forgetting the preload.** `CREATE EXTENSION pg_stat_statements` succeeds without `shared_preload_libraries`, but reading the view then fails: `ERROR:  pg_stat_statements must be loaded via "shared_preload_libraries"`.
+
+## Check yourself
+
+**1.** A table has 1,000 live rows. You update every row once and immediately count dead tuples. About how many are there, and why doesn't the update overwrite the rows?
+
+::: {.callout-tip collapse="true" title="Answer"}
+About 1,000. Under MVCC an update writes a new version and marks the old one replaced, so transactions that started earlier can still see the old values without waiting. The old versions stay as dead tuples until VACUUM removes them, once no transaction can still need them.
+:::
+
+**2.** VACUUM reports "23175 are dead but not yet removable". What do you look for, and where?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A transaction holding the horizon back: in `pg_stat_activity`, sessions with an old `xact_start`, often `idle in transaction`, and a `backend_xid` or `backend_xmin` at or below the "removable cutoff". End it (commit, roll back, or `pg_terminate_backend`) and VACUUM again. Other things can hold the horizon too (a replication slot or a standby, lesson 7.5), but a forgotten session is the usual one.
+:::
+
+**3.** `pg_stat_statements` shows query A: 1 call, 164 ms, 109,888 blocks; and query B: 840 calls, 27 ms total, 3,149 blocks. Which is worth fixing first, and why isn't the answer always "the slowest"?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A, here: it costs more time in total, and it touches 35 times as many blocks, a number that grows with the table. But a query like B, fast on each call and called a lot, often wins on total time in a real workload. Compare total time, calls and blocks together, and ask what each query costs everything else, not only itself.
+:::
+
+## Exercise
+
+Write one SQL query for a weekly health check: every table where autovacuum *should* already have run (dead tuples above `50 + 0.2 × live`), with live and dead counts, dead as a percentage of live, total size, and when it was last vacuumed (manually or by autovacuum). Run it after two re-indexes.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT relname AS table_name,
+       n_live_tup AS live,
+       n_dead_tup AS dead,
+       round(100.0 * n_dead_tup / greatest(n_live_tup, 1)) AS dead_pct,
+       pg_size_pretty(pg_total_relation_size(relid)) AS size,
+       coalesce(to_char(greatest(last_vacuum, last_autovacuum), 'YYYY-MM-DD HH24:MI'), 'never') AS last_vacuumed
+FROM pg_stat_user_tables
+WHERE n_dead_tup > 50 + 0.2 * n_live_tup
+ORDER BY n_dead_tup DESC;
+```
+
+```text
+ table_name | live | dead | dead_pct |  size   |  last_vacuumed
+------------+------+------+----------+---------+------------------
+ chunks     | 4635 | 9270 |      200 | 21 MB   | 2026-12-26 12:30
+ documents  |  403 |  806 |      200 | 1000 kB | 2026-12-26 12:31
+```
+
+`greatest(n_live_tup, 1)` avoids dividing by zero for an empty table, and `greatest` of the two timestamps ignores whichever is null. A table that shows up here once, between autovacuum runs, is normal. One that shows up every week, with an old `last_vacuumed`, has a held-back horizon or an autovacuum that can't keep up.
+:::
+
+## Stretch
+
+- Notifications are inserted in time order, so `created_at` rises with the table's physical order. A **BRIN** index stores only each range of pages' minimum and maximum, instead of one entry per row. Re-seed the notifications in time order, create `USING brin (created_at)` in place of the B-tree, and compare its size with the B-tree's 55 MB and the digest's blocks with 2,226.
+- Turn on `track_io_timing` (it measures time spent reading from disk; check its cost first with the `pg_test_timing` tool) and see how much of the old digest's 164 ms was spent waiting for the disk.
+- Nothing ever deletes notifications. Design a retention job that deletes those older than 90 days in batches of 10,000, and measure the dead tuples it leaves and how long autovacuum takes to clear them.
+
+## What changed in the project
+
+`compose.yml`: the database loads `pg_stat_statements` and ends sessions idle in a transaction for 15 minutes. `fit.py`: `atlas fit` commits after each issue, so no transaction is open during a model call. `models.py`: the `ix_notifications_created` index, and migration `0013_index_notifications_by_time`, which took the daily digest's count from 109,888 blocks to 2,226. Commits: `feat: Added query statistics, an idle-transaction timeout and an index for the daily digest`, `fix: Kept no transaction open while atlas fit waits for the model`.

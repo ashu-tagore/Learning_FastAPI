@@ -6,7 +6,7 @@ These documents are the single source of truth for what this repository is, what
 |---|---|
 | [01-vision.md](01-vision.md) | Why does this repo exist? Who is it for? What does "done" look like? |
 | [02-product.md](02-product.md) | What are Atlas and Atlas Agents, feature by feature? What is an Issue Brief? |
-| [03-architecture.md](03-architecture.md) | How is the system built? Components, data model, local vs AWS. |
+| [03-architecture.md](03-architecture.md) | How is the system built? Components, data model, the local stack and production. |
 | [04-curriculum.md](04-curriculum.md) | Which lessons exist, in what order, and what each one adds to the project? |
 | [05-roadmap.md](05-roadmap.md) | In what order is the work done, and what is the status of each milestone? |
 | [06-conventions.md](06-conventions.md) | How do we write code, lessons, tests and commits? |

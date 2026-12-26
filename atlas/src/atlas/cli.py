@@ -604,7 +604,8 @@ def run_fit(args: argparse.Namespace) -> int:
     if session is None:
         return 1
     chat = make_chat(Settings())
-    with session, session.begin():
+    # No session.begin(): scoring commits after every issue, on its own.
+    with session:
         learner = session.scalar(select(User).where(User.email == args.email.lower()))
         if learner is None:
             print(f"atlas: no user with email {args.email}", file=sys.stderr)

@@ -94,7 +94,7 @@ def limit_per_client(
 
     async def dependency(request: Request, limiter: LimiterDep) -> None:
         # The address the connection came from. Behind a load balancer this is the load
-        # balancer's own address; Part 7 configures the real client's (X-Forwarded-For).
+        # balancer's own address; lesson 7.14 configures the real client's (X-Forwarded-For).
         client = request.client.host if request.client else "unknown"
         retry_after = await limiter.check(f"{name}:ip:{client}", limit, window_seconds)
         if retry_after is not None:

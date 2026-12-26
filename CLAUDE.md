@@ -32,6 +32,7 @@ export TEST_REDIS_URL=redis://localhost:6379/15             # queue, cache, stre
 export TEST_S3_URL=http://localhost:8333                   # object storage tests (lesson 5.4; SeaweedFS from compose)
 cd atlas && uv sync && uv run pytest                       # reference tests (DB, Redis and S3 tests skip without their URLs)
 cd atlas && uv run atlas init-db                           # run migrations (needs DATABASE_URL)
+cd atlas && docker compose exec db psql -U atlas -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"  # once per volume; query statistics (7.3)
 cd atlas && uv run alembic revision --autogenerate -m "..."  # new migration; review it, rename the revision to the next number
 cd atlas && SECRET_KEY=dev-only-key-at-least-32-characters-long WEB_DIR=../web uv run uvicorn atlas.api.app:create_app --factory --reload --no-access-log  # API + web UI at /app; JSON request logs (lesson 4.15)
 cd atlas && S3_ENDPOINT_URL=http://localhost:8333 AWS_ACCESS_KEY_ID=atlas AWS_SECRET_ACCESS_KEY=atlas-dev-secret-key uv run atlas worker  # background jobs (5.1, snapshots 5.4)

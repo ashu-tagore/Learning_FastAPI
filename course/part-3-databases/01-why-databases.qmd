@@ -66,7 +66,7 @@ services:
     environment:
       POSTGRES_USER: atlas
       # A throwaway password for a database that only listens on your own machine.
-      # Real deployments read secrets from a secret store (Part 7), never from this file.
+      # Real deployments read secrets from a secret store, never from this file.
       POSTGRES_PASSWORD: atlas-dev-password
       POSTGRES_DB: atlas
     ports:

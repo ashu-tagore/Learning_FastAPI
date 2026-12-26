@@ -7,7 +7,7 @@ metadata-files:
 
 website:
   title: "Zero to Production in FastAPI"
-  description: "From never having written code to running a production AI backend on AWS."
+  description: "From never having written code to running a production AI backend."
   repo-url: https://github.com/ashu-tagore/Learning_FastAPI
   repo-subdir: course
   repo-actions: [edit, issue]

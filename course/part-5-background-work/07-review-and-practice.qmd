@@ -166,7 +166,7 @@ Learners asked for one message a day instead of checking Atlas: "what's new for 
 - `atlas digest` builds today's digest for every user; `atlas digest --day YYYY-MM-DD` builds a given day's. Running it twice for the same day creates nothing new, and prints how many digests it created.
 - A digest is a snapshot of that day: later changes to an issue don't change an old digest.
 - `GET /digests/latest` returns the signed-in user's newest digest (`day`, `issues`, `notification_count`), or 404 with code `digest_not_found`.
-- No email: sending is Part 7's problem. Storing it is this one's.
+- No email: sending it is outside this course. Storing it is this task's job.
 
 ### Acceptance tests
 

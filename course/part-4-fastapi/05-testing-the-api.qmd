@@ -195,7 +195,7 @@ def ready(session: SessionDep) -> dict[str, str]:
         session.execute(text("SELECT 1"))
     except OperationalError:
         # 503, not 500: nothing is broken in this process, it just can't serve yet.
-        # Load balancers stop sending traffic on 503 and retry later (lesson 7.6).
+        # Load balancers stop sending traffic on 503 and retry later (lesson 7.14).
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "The database is unreachable"
         ) from None
@@ -253,7 +253,7 @@ Every feature from lesson 4.6 onward is built this way: a failing test that stat
 |---|---|---|---|
 | Unit tests of plain functions (`TypeAdapter(Email)`, `hash_password`) | fastest | only one piece | yes, where logic stands alone |
 | In-process HTTP tests (`TestClient`) with a real Postgres | fast | routing, validation, SQL all real | yes, most tests |
-| Tests against a running server over the network | slow | adds the real server and network | no; Part 7 checks a deployed instance instead |
+| Tests against a running server over the network | slow | adds the real server and network | no; lesson 7.14 checks a deployed instance instead |
 | Replacing the database with mocks or SQLite | fast | SQL isn't really tested; Postgres features missing | no |
 
 The in-process tier gives the most confidence per second for an API like Atlas. Lesson 4.19 returns to this with a full suite: where each kind of test earns its place, and what to fake.

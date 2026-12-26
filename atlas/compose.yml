@@ -8,10 +8,20 @@ services:
   db:
     # Postgres 17 with the pgvector extension (lesson 6.4); same major version as before.
     image: pgvector/pgvector:pg17
+    # pg_stat_statements records every query's count and timing; it has to be loaded at
+    # server start (lesson 7.3). A transaction left open and idle for 15 minutes is ended:
+    # longer than any healthy job (their lease is 10), and short enough that a forgotten
+    # session can't stop VACUUM for a day (lesson 7.3).
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - idle_in_transaction_session_timeout=15min
     environment:
       POSTGRES_USER: atlas
       # A throwaway password for a database that only listens on your own machine.
-      # Real deployments read secrets from a secret store (Part 7), never from this file.
+      # Real deployments read secrets from a secret store, never from this file.
       POSTGRES_PASSWORD: atlas-dev-password
       POSTGRES_DB: atlas
     ports:
@@ -33,7 +43,7 @@ services:
       interval: 2s
       retries: 15
 
-  # S3-compatible object storage for repository snapshots (lesson 5.4). On AWS: real S3.
+  # S3-compatible object storage for repository snapshots (lesson 5.4). Amazon S3 speaks the same API.
   # `weed mini` runs every SeaweedFS part in one process, which is plenty for development.
   seaweedfs:
     image: chrislusf/seaweedfs:4.54
@@ -89,7 +99,7 @@ services:
     image: atlas:local
     environment:
       <<: *atlas-environment
-      # The web UI is mounted from the repository here; on AWS, CloudFront serves it (7.7).
+      # The web UI is mounted from the repository here, so edits show without a rebuild.
       WEB_DIR: /web
     volumes:
       - ../web:/web:ro

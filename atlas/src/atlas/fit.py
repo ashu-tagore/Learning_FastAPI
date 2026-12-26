@@ -116,7 +116,11 @@ def score_user_issues(
     repo_full_name: str,
     limit: int | None = None,
 ) -> FitSummary:
-    """Score the repository's open issues for a learner, skipping scores still current."""
+    """Score the repository's open issues for a learner, skipping scores still current.
+
+    Commits after each issue: a run can take an hour, and whatever stops it halfway must
+    not undo the scores it already paid for.
+    """
     profile = learner.skills_profile.strip()
     if not profile:
         return FitSummary(scored=0, failed=0, unchanged=0)
@@ -136,28 +140,38 @@ def score_user_issues(
         .options(selectinload(Issue.labels))
         .order_by(Issue.number.desc())
     ).all()
-    to_score = [issue for issue in issues if issue.id not in up_to_date][:limit]
+    # Plain values, not ORM objects: a commit expires those, and reading one again would
+    # open a new transaction just before a model call.
+    learner_id = learner.id
+    to_score = [
+        (issue.id, as_github_issue(issue)) for issue in issues if issue.id not in up_to_date
+    ][:limit]
+    unchanged = len(issues) - len(to_score)
+    # No transaction stays open while the model works: a call can take minutes, and Postgres
+    # ends sessions that sit idle in a transaction (lesson 7.3).
+    session.commit()
 
     scored = 0
     failed = 0
-    for issue in to_score:
+    for issue_id, issue in to_score:
         try:
-            fit, calls = score_issue(chat, profile, as_github_issue(issue))
+            fit, calls = score_issue(chat, profile, issue)
         except FitError as error:
             logger.warning("fit scoring failed", extra={"issue": issue.number, "error": str(error)})
             for call in error.calls:
                 record(session, call)
+            session.commit()
             failed += 1
             continue
         for call in calls:
             record(session, call)
         session.execute(
-            delete(IssueFit).where(IssueFit.user_id == learner.id, IssueFit.issue_id == issue.id)
+            delete(IssueFit).where(IssueFit.user_id == learner_id, IssueFit.issue_id == issue_id)
         )
         session.add(
             IssueFit(
-                user_id=learner.id,
-                issue_id=issue.id,
+                user_id=learner_id,
+                issue_id=issue_id,
                 score=fit.score,
                 reasons=fit.reasons,
                 first_step=fit.first_step,
@@ -165,9 +179,9 @@ def score_user_issues(
                 profile_hash=current,
             )
         )
+        session.commit()
         scored += 1
-    session.flush()
-    return FitSummary(scored=scored, failed=failed, unchanged=len(issues) - len(to_score))
+    return FitSummary(scored=scored, failed=failed, unchanged=unchanged)
 
 
 def as_github_issue(issue: Issue) -> github.Issue:

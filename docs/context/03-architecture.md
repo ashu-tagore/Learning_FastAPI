@@ -11,11 +11,11 @@ flowchart LR
   GH[GitHub] -->|webhooks| API
   API[API service<br/>FastAPI] --> PG[(Postgres + pgvector)]
   API --> RD[(Redis<br/>cache, rate limits)]
-  API -->|enqueue| Q[[Queue<br/>Redis locally, SQS on AWS]]
+  API -->|enqueue| Q[[Queue<br/>Redis]]
   Q --> W[Worker<br/>sync, ingest, embed]
   Q --> AW[Agent worker<br/>agent runs]
   W --> GHAPI[GitHub REST API<br/>read-only token]
-  W --> OS[(Object storage<br/>SeaweedFS locally, S3 on AWS)]
+  W --> OS[(Object storage<br/>SeaweedFS, S3 API)]
   W --> PG
   W --> LLM[LLM + embedding providers]
   AW --> PG
@@ -126,7 +126,6 @@ There is no tool that writes to GitHub, the network, or the host.
 
 - One image per target repo and commit (`sandbox-images/ignite/Dockerfile`), built by CI on a schedule: Python 3.11 (Ignite's documented dev version), CPU-only PyTorch, Ignite installed editable, and only the dev dependencies needed for core areas (`engine`, `metrics`, `handlers`). The heavy experiment-tracker dependencies in Ignite's `requirements-dev.txt` are left out until a run needs them.
 - Run flags locally: `--network none`, memory and CPU limits, `--pids-limit`, read-only root filesystem with a writable tmpfs, non-root user, wall-clock timeout enforced by the worker.
-- On AWS: one ECS Fargate task per execution in subnets with no internet route; image pulls and logs go through VPC endpoints.
 
 ## Data model
 
@@ -170,27 +169,15 @@ Evaluation data is not in the database: cases, thresholds and hand grades are fi
 
 `docker compose up` starts: `api`, `worker`, `agent-worker`, `postgres` (with pgvector), `redis`, `seaweedfs` (S3-compatible object storage, `weed mini`), and optionally `ollama`. Since lesson 7.1 the Atlas processes run from one image (`atlas/Dockerfile`) as compose services under the `app` profile (`docker compose --profile app up -d --build`): `migrate` runs the migrations and exits, then `api`, `worker`, `scheduler` and `notifier` start. Plain `docker compose up -d` still starts only the backing services, for tests and the command line. Tests run against a real Postgres, not SQLite, because pgvector and full-text search are Postgres features.
 
-## AWS deployment
+## Production (Part 7)
 
-```mermaid
-flowchart LR
-  U[Users] --> CF[CloudFront<br/>web UI from S3]
-  U --> ALB[Application Load Balancer<br/>HTTPS]
-  ALB --> ECSAPI[ECS Fargate: api]
-  ECSAPI --> RDS[(RDS Postgres<br/>pgvector)]
-  ECSAPI --> SQS[[SQS]]
-  SQS --> ECSW[ECS Fargate: worker]
-  SQS --> ECSA[ECS Fargate: agent-worker]
-  ECSA --> SBX[ECS tasks: sandbox<br/>no internet route]
-  ECSW --> S3[(S3)]
-  SM[Secrets Manager] -.-> ECSAPI & ECSW & ECSA
-  CW[CloudWatch logs, metrics, alarms] -.-> ECSAPI & ECSW & ECSA
-  ECR[(ECR images)] -.-> ECSAPI & ECSW & ECSA & SBX
-```
+There is no cloud deployment (D35). "Production" is the same image and compose stack, run and operated locally:
 
-- Everything is Terraform in `infra/`. Nothing is clicked by hand except account creation and the budget alarm.
-- Cost guardrails: an AWS Budgets alarm from day one, no NAT gateway (VPC endpoints instead), smallest instance sizes, and a documented `terraform destroy` for when the learner is not using it. Check current prices with the AWS pricing calculator before each deploy.
-- Secrets (LLM API key, GitHub token, JWT secret) live in Secrets Manager, never in images or Terraform state outputs.
+- One image for every Atlas process (lesson 7.1); CI builds and scans it on every pull request (7.2).
+- Postgres is operated, not just used: query statistics and VACUUM (7.3; compose loads `pg_stat_statements` and ends sessions idle in a transaction after 15 minutes), lock and statement timeouts (7.4), a streaming read replica in compose (7.5), backups with WAL archiving and a timed restore drill (7.6), and PgBouncer in front of it (7.7).
+- Metrics, traces, dashboards and alerts run as compose services (7.8).
+- Secrets (LLM API key, GitHub token, JWT secret) come from environment variables or an untracked `.env`, never from images or git.
+- Lesson 7.14, optional, runs the same image on a free host with a managed Postgres, chosen and price-checked when it's written.
 
 ## Security summary
 

@@ -123,6 +123,45 @@ def test_a_failed_issue_does_not_stop_the_others(
     assert (summary.scored, summary.failed) == (1, 1)
 
 
+def test_no_transaction_is_open_while_the_model_works(session: Session, ollama: FakeOllama) -> None:
+    storage.save_issues(session, "pytorch/ignite", [an_issue(12), an_issue(7), an_issue(3)])
+    user = User(email="learner@example.com", password_hash="x", skills_profile=PROFILE)
+    session.add(user)
+    session.flush()
+    ollama.replies.extend(["nonsense", "more nonsense", GOOD, GOOD])  # issue 12 fails twice
+    open_during_call: list[bool] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        open_during_call.append(session.in_transaction())
+        return ollama.handle(request)
+
+    chat = OllamaChat("qwen3:1.7b", transport=httpx.MockTransport(answer))
+    score_user_issues(session, chat, user, "pytorch/ignite")
+
+    assert open_during_call == [False] * 4
+
+
+def test_a_run_that_stops_halfway_keeps_its_scores(session: Session, ollama: FakeOllama) -> None:
+    storage.save_issues(session, "pytorch/ignite", [an_issue(12), an_issue(7)])
+    user = User(email="learner@example.com", password_hash="x", skills_profile=PROFILE)
+    session.add(user)
+    session.flush()
+    ollama.replies.append(GOOD)
+
+    def answer_once(request: httpx.Request) -> httpx.Response:
+        if not ollama.replies:
+            raise RuntimeError("the computer went to sleep")
+        return ollama.handle(request)
+
+    chat = OllamaChat("qwen3:1.7b", transport=httpx.MockTransport(answer_once))
+    with pytest.raises(RuntimeError):
+        score_user_issues(session, chat, user, "pytorch/ignite")
+    session.rollback()
+
+    assert len(session.scalars(select(IssueFit)).all()) == 1
+    assert len(session.scalars(select(LlmCall)).all()) == 1
+
+
 def test_an_empty_profile_scores_nothing(session: Session, chat: OllamaChat) -> None:
     storage.save_issues(session, "pytorch/ignite", [an_issue(12)])
     user = User(email="learner@example.com", password_hash="x", skills_profile="  ")

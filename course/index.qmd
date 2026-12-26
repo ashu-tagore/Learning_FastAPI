@@ -1,6 +1,6 @@
 ---
 title: "Zero to Production in FastAPI"
-subtitle: "From never having written code to running a production AI backend on AWS."
+subtitle: "From never having written code to running a production AI backend."
 toc: false
 ---
 
@@ -34,11 +34,11 @@ flowchart LR
 | [4](part-4-fastapi/index.qmd) | Building APIs with FastAPI | Atlas API v1 with sign-in and a web interface |
 | [5](part-5-background-work/index.qmd) | Background work | Automatic syncing and indexing |
 | [6](part-6-atlas-rag/index.qmd) | AI engineering: Atlas | Cited answers with measured quality |
-| [7](part-7-production-aws/index.qmd) | Production on AWS | Atlas live, monitored and secure |
+| [7](part-7-production/index.qmd) | Production essentials | Atlas measured, backed up, monitored and secure |
 | [8](part-8-atlas-agents/index.qmd) | AI engineering: Atlas Agents | Verified Issue Briefs |
 | [9](part-9-scale-and-career/index.qmd) | Scale and career | An unguided capstone and a portfolio |
 
-103 lessons in total. Lessons are published as they are written; each part's page shows which are ready.
+101 lessons in total. Lessons are published as they are written; each part's page shows which are ready.
 
 ## How every lesson works
 

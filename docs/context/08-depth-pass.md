@@ -72,29 +72,27 @@ Part 7 can't be written before Parts 5 and 6 exist: its lessons deploy their cod
 |---|---|---|---|---|
 | 7.1 | Production containers | A 1.5 GB image that runs as root and rebuilds on every change | Multi-stage builds, layer caching, non-root user, image scanning | Image sizes and build times, before and after |
 | 7.2 | Continuous integration | A broken migration merged on Friday | Required checks, dependency audit, image build, caching | A red build blocking a bad PR |
-| 7.3 | AWS from zero | An access key committed to a repo; a surprise bill | For a first-time AWS user: creating a Free plan account, the console, the root user and MFA, an everyday IAM user, the AWS CLI; then IAM least privilege, roles not keys, budget alarm first, regions; and checking which services the Free plan allows, with current prices | The budget alarm email; a denied IAM call; the Free plan's eligible services |
-| 7.4 | Infrastructure as code with Terraform | Click-ops drift between two environments | State, plans, modules kept shallow, remote state locking | `terraform plan` diffs |
-| 7.5a | The network and the data: VPC, RDS, S3, SQS | A database reachable from the internet | Subnets, security groups, private RDS, no NAT gateway (cost) | A blocked connection from outside |
-| 7.5b | Running Atlas: ECR, ECS Fargate, ALB, Secrets Manager | A task that starts, fails health checks and loops | Task definitions, health checks from 4.4, secrets injection, autoscaling basics | ECS events of a failing then healthy deploy |
-| 7.5c | The front door: CloudFront, domain, TLS | Mixed content and a stale UI after deploy | Cache behaviours, invalidation, HTTPS everywhere, CORS from 4.16 | Response headers through CloudFront |
-| 7.6 | Continuous delivery | A deploy that ran migrations after the new code | Migrate-then-deploy, expand-and-contract, rollback | A rollback performed for real |
-| 7.7a | Backups and a restore drill | "We have backups" that nobody has restored | Point-in-time recovery, restore into a new instance, RPO and RTO | Measured restore time |
-| 7.7b | Databases under load: pooling and zero-downtime schema changes | Connection exhaustion at 50 tasks; a table lock during deploy | RDS Proxy or pgbouncer, `CREATE INDEX CONCURRENTLY`, lock timeouts | `pg_stat_activity` before and after |
-| 7.8 | Observability in production | An error report with only "it's slow" | Builds on 4.15's logs: metrics, traces (OpenTelemetry), LLM cost dashboard, alerts that page on symptoms | A trace of one slow `/ask` request |
+| 7.3 | Postgres under the hood | A table that keeps growing while its row count doesn't | MVCC row versions, VACUUM and autovacuum, bloat, `pg_stat_statements`, reading Atlas's real workload | Table size and dead tuples before and after; the slowest query found and fixed |
+| 7.4 | Locks in production | A migration waiting on a lock, and every query queued behind it | Lock modes and the lock queue, `lock_timeout`, `statement_timeout`, `pg_locks` and `pg_stat_activity`; no network calls inside a transaction (7.3 found `sync_repo` running `git fetch` in one) | A blocked session found and the outage avoided with a timeout; the sync job's fetch moved before its transaction |
+| 7.5 | Replication | Reads that see data a second old | Streaming replication, a replica in compose, replication lag, which reads may go to a replica | Measured lag; a stale read reproduced |
+| 7.6 | Backups and a restore drill | "We have backups" that nobody has restored | `pg_dump`, base backups and WAL archiving, point-in-time recovery, RPO and RTO | Measured restore time |
+| 7.7 | Databases under load: pooling and zero-downtime schema changes | Connection exhaustion with many workers; a table lock during deploy | PgBouncer, `CREATE INDEX CONCURRENTLY`, expand-and-contract migrations | `pg_stat_activity` before and after |
+| 7.8 | Observability | An error report with only "it's slow" | Builds on 4.15's logs: metrics, traces (OpenTelemetry), LLM cost dashboard, alerts that fire on symptoms, all in compose | A trace of one slow `/ask` request |
 | 7.9 | Reliability | One slow GitHub call taking the API down | Timeouts, retries with jitter, circuit breaker, graceful shutdown | A fault injected and contained |
 | 7.10 | Security across the system | Builds on Part 4's attacks | Threat model of the whole system, OWASP Top 10 mapped to Atlas, supply chain, secrets rotation | A scan report and the fixes it led to |
 | 7.11 | Privacy and personal data | Deleted accounts still in backups and logs | Data inventory, retention job, deletion that reaches logs | The retention job's run |
 | 7.12 | Performance | A guess about the bottleneck that was wrong | Load testing, profiling, capacity planning, cost per request | Load test results and a profile |
-| 7.13 | Incident response | A real outage from the 7.14 drill, replayed | On-call, runbooks, blameless postmortems | A written postmortem |
-| 7.14 | Review and practice | | Game-day failure drill | |
+| 7.13 | Incident response | A real outage from the 7.15 drill, replayed | On-call, runbooks, blameless postmortems | A written postmortem |
+| 7.14 | Shipping it (optional) | Works on my machine, nowhere else | The same image on a free host with managed Postgres; environment config, migrations on deploy | A public URL serving Atlas |
+| 7.15 | Review and practice | | Game-day failure drill | |
 
 Found while building 7.1, for 7.12 (old 7.9, Reliability) to start from: when Redis lost its data (a restarted container, no volume), jobs waiting to retry stayed `queued` forever. Their queue messages were gone, and the scheduler re-sends only jobs that never started (lesson 5.2). Jobs 27, 29 and 31 had to be re-sent by hand.
 
-Part 7 grows from 14 to 17 lessons (7.5 and 7.7 split). Final curriculum: 103 lessons. The split ids (7.5a and so on) became proper numbers when M7 started (D31): 7.5a to 7.5c are 7.5 to 7.7, 7.6 is 7.8, 7.7a and 7.7b are 7.9 and 7.10, and 7.8 to 7.14 are 7.11 to 7.17.
+Part 7 grew from 14 to 17 lessons, then became 15 when AWS was dropped (D35): the six AWS lessons went, three Postgres lessons (7.3 to 7.5) and an optional free-host lesson (7.14) came in. Final curriculum: 101 lessons.
 
 ## Risks
 
 - **Renumbering** touches many files at once. Mitigation: a script, its own commit, and a link check on the rendered site.
 - **Length vs momentum**: a truly-zero learner may stall in longer lessons. Mitigation: each lesson keeps a "minimum path" (sections marked optional) and the 4.20 self-check.
 - **Accuracy at greater length**: more claims to verify. The rule stays: every output is captured from running code.
-- **Cost (Part 7)**: depth means more AWS resources. The budget alarm stays the first step, and each lesson ends with teardown. The database is the largest running cost; the owner asked (2026-11-23) to keep Postgres and keep its cost low, so lesson 7.5 compares Postgres options on AWS (the smallest RDS instance, Aurora Serverless scaling to zero when idle, free-tier credits) with prices checked at the time, and picks the cheapest that still teaches running a database on AWS.
+- **Cost (Part 7)**: none, since everything runs locally (D35). Lesson 7.14's free host is chosen and its limits checked when the lesson is written.

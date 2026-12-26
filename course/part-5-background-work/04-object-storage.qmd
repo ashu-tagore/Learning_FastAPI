@@ -98,7 +98,7 @@ Snapshots pile up: one per indexed commit. Atlas keeps the newest three per repo
 ### SeaweedFS in compose
 
 ```yaml
-  # S3-compatible object storage for repository snapshots (lesson 5.4). On AWS: real S3.
+  # S3-compatible object storage for repository snapshots (lesson 5.4). Amazon S3 speaks the same API.
   # `weed mini` runs every SeaweedFS part in one process, which is plenty for development.
   seaweedfs:
     image: chrislusf/seaweedfs:4.54
@@ -230,8 +230,8 @@ S3_CONFIG = Config(signature_version="s3v4")
 
 
 def make_s3_client(settings: Settings) -> S3Client:
-    # Credentials are not passed: boto3 finds them in the environment, or on AWS from the
-    # task's IAM role. Code that never handles a key can't leak one.
+    # Credentials are not passed: boto3 finds them in the environment, or from the platform
+    # Atlas runs on. Code that never handles a key can't leak one.
     return boto3.client(
         "s3",
         endpoint_url=settings.s3_endpoint_url,
@@ -369,13 +369,13 @@ What the attacker *can* do: download that one snapshot, repeatedly, for up to fi
 
 ## Trade-offs *(deep dive)*
 
-**Postgres instead.** A `bytea` column can hold the archive, with transactions and one fewer service. But large values make the database bigger, its backups slower (lesson 7.9), and every download would pass through the API and a database connection. Databases are for data you query; object storage is for bytes you fetch whole.
+**Postgres instead.** A `bytea` column can hold the archive, with transactions and one fewer service. But large values make the database bigger, its backups slower (lesson 7.6), and every download would pass through the API and a database connection. Databases are for data you query; object storage is for bytes you fetch whole.
 
 **A shared disk.** A network file system mounted on every machine (Amazon EFS, say) looks like local files. It's more expensive per gigabyte, needs mounting everywhere, and can't hand a browser a link. Object storage is reached over HTTP from anywhere, with permissions per request.
 
 **Proxying downloads.** Streaming the file through the API lets Atlas log and authorise every byte. Presigned URLs give that up for five minutes in exchange for an API that never carries the bytes. For private source code you'd shorten the lifetime further, or proxy.
 
-**Local endpoint in links.** The link names the endpoint the API was configured with. Locally that's `localhost:8333`, which works because the browser and SeaweedFS are on the same machine. On AWS it's the S3 address. If the API ran in a container and signed links for `seaweedfs:8333`, a browser outside couldn't resolve that name: the signing endpoint must be the one users can reach.
+**Local endpoint in links.** The link names the endpoint the API was configured with. Locally that's `localhost:8333`, which works because the browser and SeaweedFS are on the same machine. With Amazon S3 it's S3's own address. If the API ran in a container and signed links for `seaweedfs:8333`, a browser outside couldn't resolve that name: the signing endpoint must be the one users can reach.
 
 ## Common mistakes
 
