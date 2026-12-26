@@ -8,6 +8,16 @@ services:
   db:
     # Postgres 17 with the pgvector extension (lesson 6.4); same major version as before.
     image: pgvector/pgvector:pg17
+    # pg_stat_statements records every query's count and timing; it has to be loaded at
+    # server start (lesson 7.3). A transaction left open and idle for 15 minutes is ended:
+    # longer than any healthy job (their lease is 10), and short enough that a forgotten
+    # session can't stop VACUUM for a day (lesson 7.3).
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - idle_in_transaction_session_timeout=15min
     environment:
       POSTGRES_USER: atlas
       # A throwaway password for a database that only listens on your own machine.

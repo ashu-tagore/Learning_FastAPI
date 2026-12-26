@@ -301,6 +301,10 @@ class Notification(Base):
         CheckConstraint("change IN ('relabelled', 'closed')", name="notifications_change_valid"),
         # Serves "my newest notifications", the query behind GET /notifications.
         Index("ix_notifications_user_created", "user_id", "created_at"),
+        # The daily digest counts one day's notifications for every user at once, a filter
+        # on created_at alone, which the index above (user first) can't serve: without this
+        # one, each digest read the whole table, which only grows (lesson 7.3).
+        Index("ix_notifications_created", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
