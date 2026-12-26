@@ -43,7 +43,13 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     engine = create_engine(database_url(), poolclass=pool.NullPool, connect_args=MIGRATION_LIMITS)
     with engine.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            # A migration that builds an index concurrently has to leave its transaction. With
+            # one for all, that would commit the migrations before it, half recorded (7.7).
+            transaction_per_migration=True,
+        )
         with context.begin_transaction():
             context.run_migrations()
 

@@ -174,7 +174,7 @@ Evaluation data is not in the database: cases, thresholds and hand grades are fi
 There is no cloud deployment (D35). "Production" is the same image and compose stack, run and operated locally:
 
 - One image for every Atlas process (lesson 7.1); CI builds and scans it on every pull request (7.2).
-- Postgres is operated, not just used: query statistics and VACUUM (7.3; compose loads `pg_stat_statements` and ends sessions idle in a transaction after 15 minutes), lock and statement timeouts (7.4), a streaming read replica in compose (7.5), backups with WAL archiving, a second server restored from them and a restore drill in CI (7.6), and PgBouncer in front of it (7.7).
+- Postgres is operated, not just used: query statistics and VACUUM (7.3; compose loads `pg_stat_statements` and ends sessions idle in a transaction after 15 minutes), lock and statement timeouts (7.4), a streaming read replica in compose (7.5), backups with WAL archiving, a second server restored from them and a restore drill in CI (7.6), and PgBouncer in front of it for the API only (7.7; the worker, command line and migrations connect directly).
 - Metrics, traces, dashboards and alerts run as compose services (7.8).
 - Secrets (LLM API key, GitHub token, JWT secret) come from environment variables or an untracked `.env`, never from images or git.
 - Lesson 7.14, optional, runs the same image on a free host with a managed Postgres, chosen and price-checked when it's written.

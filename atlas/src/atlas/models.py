@@ -218,6 +218,9 @@ saved_issues = Table(
     Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
     Column("issue_id", ForeignKey("issues.id", ondelete="CASCADE"), primary_key=True),
     Column("saved_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    # "Who saved this issue?", asked for every issue after a sync. The primary key starts with
+    # the user, so it can't answer that without reading the whole table (lesson 7.7).
+    Index("ix_saved_issues_issue", "issue_id"),
 )
 
 

@@ -160,7 +160,7 @@ def test_a_migration_that_never_gets_its_lock_fails_clearly(
 
     assert cli.main(["init-db"]) == 1
     assert len(calls) == cli.MIGRATION_ATTEMPTS
-    assert "nothing was changed" in capsys.readouterr().err
+    assert "run init-db again" in capsys.readouterr().err
 
 
 # ---------- No transaction open during slow outside work ----------

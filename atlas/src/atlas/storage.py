@@ -393,11 +393,13 @@ def apply_issue_changes(
             select(Issue).where(Issue.repo_id == repo.id).options(selectinload(Issue.labels))
         )
     }
+    changed_numbers = {issue.number for issue in open_issues} | set(closed_numbers)
+    changed_ids = [stored_by_number[n].id for n in changed_numbers if n in stored_by_number]
     savers_by_issue_id: dict[int, list[int]] = {}
     for issue_id, user_id in session.execute(
-        select(saved_issues.c.issue_id, saved_issues.c.user_id)
-        .join(Issue, Issue.id == saved_issues.c.issue_id)
-        .where(Issue.repo_id == repo.id)
+        select(saved_issues.c.issue_id, saved_issues.c.user_id).where(
+            saved_issues.c.issue_id.in_(changed_ids)
+        )
     ):
         savers_by_issue_id.setdefault(issue_id, []).append(user_id)
 

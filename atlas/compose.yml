@@ -119,6 +119,25 @@ services:
       interval: 1s
       retries: 600
 
+  # Shares a few database connections among many API processes (lesson 7.7), on port 6432:
+  #   docker compose --profile pooler up -d
+  pgbouncer:
+    profiles: ["app", "pooler"]
+    image: edoburu/pgbouncer:v1.26.2-p0
+    # Atlas's own configuration, not the one this image's start script would generate.
+    entrypoint: ["pgbouncer", "/etc/atlas/pgbouncer.ini"]
+    ports:
+      - "127.0.0.1:6432:6432"
+    volumes:
+      - ./postgres:/etc/atlas:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432"]
+      interval: 2s
+      retries: 15
+
   # The job queue (lesson 5.1); also the cache and rate limiter in lesson 5.5.
   redis:
     image: redis:7.4-alpine
@@ -185,6 +204,8 @@ services:
     image: atlas:local
     environment:
       <<: *atlas-environment
+      # Through the pooler: every API process opens up to 15 connections (lesson 7.7).
+      DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@pgbouncer:6432/atlas
       # If the replica isn't running, the API reads from db instead (lesson 7.5).
       REPLICA_DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@db-replica:5432/atlas
       # The web UI is mounted from the repository here, so edits show without a rebuild.
@@ -193,12 +214,15 @@ services:
       - ../web:/web:ro
     ports:
       - "127.0.0.1:8000:8000"
-    depends_on: &after-migrations
-      migrate:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-      seaweedfs:
+    depends_on:
+      <<: &after-migrations
+        migrate:
+          condition: service_completed_successfully
+        redis:
+          condition: service_healthy
+        seaweedfs:
+          condition: service_healthy
+      pgbouncer:
         condition: service_healthy
     healthcheck:
       # Readiness from lesson 4.4: the API can reach its database. python, because the

@@ -1,0 +1,422 @@
+---
+title: "7.7 Databases under load"
+description: "Run out of database connections with eight API processes, share twenty among all of them with PgBouncer, and change the schema of a busy table without anyone noticing: concurrent indexes, constraints in two steps, and expand and contract."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 7 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers pool sizes, pooling modes and what a pooler costs.
+:::
+
+::: {.callout-note title="Analogy: phones and an operator"}
+An office has 100 outside lines. Every desk that opens reserves 15 of them, in case it gets busy, and most of the time nobody at that desk is calling. When the eighth desk opens, some calls don't go through, although almost all lines are silent.
+
+So the office hires an operator. Desks ring the operator, who has 20 outside lines and connects you to a free one for the length of **one call**. Hundreds of people share 20 lines, because hardly anyone talks all the time.
+
+The operator is a connection pooler. And one new rule comes with it: don't hang up in the middle and expect to get the same line back.
+:::
+
+## The problem
+
+One API process uses one processor core for Python code, so to use more cores you run more processes. Eight of them:
+
+```bash
+uv run uvicorn atlas.api.app:create_app --factory --no-access-log --workers 8
+```
+
+This script plays many clients asking for the issue list. Save it as `load.py`:
+
+```python
+"""Ask for the issue list from many clients at once for ten seconds, and count the answers."""
+
+import asyncio
+import sys
+import time
+from collections import Counter
+
+import httpx
+
+CLIENTS = int(sys.argv[1])
+SECONDS = 10
+
+
+async def client(answers: Counter[str], stop_at: float) -> None:
+    async with httpx.AsyncClient(base_url="http://localhost:8000", timeout=60) as http:
+        while time.monotonic() < stop_at:
+            try:
+                response = await http.get("/issues")
+            except httpx.TransportError:
+                answers["no answer"] += 1
+                continue
+            answers[str(response.status_code)] += 1
+
+
+async def main() -> None:
+    answers: Counter[str] = Counter()
+    stop_at = time.monotonic() + SECONDS
+    await asyncio.gather(*(client(answers, stop_at) for _ in range(CLIENTS)))
+    print(dict(answers))
+
+
+asyncio.run(main())
+```
+
+With 300 clients:
+
+```text
+{'200': 3180, '500': 59, 'no answer': 2}
+```
+
+Sixty-one requests failed. The API's log says why, 236 times:
+
+```text
+FATAL:  sorry, too many clients already
+```
+
+And `pg_stat_activity`, six seconds in:
+
+```text
+ connections | working
+-------------+---------
+          97 |       1
+```
+
+The database was full, with 97 connections, and at that moment **one** of them was running a query.
+
+## Theory
+
+### Why connections are scarce
+
+Postgres starts one operating-system process per connection, with memory of its own. So it sets a limit, `max_connections`, 100 by default, with 3 kept for superusers: 97.
+
+SQLAlchemy keeps a **pool** in each API process (lesson 3.8): 5 connections stay open, and up to 10 more are opened when it's busy. That's right for one process. But the pools don't know about each other: 8 × 15 = 120, and 120 is more than 97. During a deploy the old and new versions run side by side, and the number doubles.
+
+Raising `max_connections` moves the limit and doesn't solve it. Memory use grows with it, and a machine with four cores can't usefully run 500 queries at once.
+
+### A pooler: one pool for everybody
+
+**PgBouncer** is a small program that sits between the API and Postgres. It speaks the Postgres protocol, so to the API it looks like a database. A client connection to PgBouncer costs very little, and PgBouncer has a small number of real connections to Postgres behind it.
+
+```{mermaid}
+flowchart LR
+    A1[API process] -->|up to 15| B
+    A2[API process] -->|up to 15| B
+    A3[... 6 more] -->|up to 90| B
+    B[PgBouncer] -->|20| P[(Postgres)]
+    W[Worker, migrations,<br>command line] -->|direct| P
+```
+
+The question is how long a client keeps a real connection. In **session** mode, until it disconnects, which is no help to an API that never does. In **transaction** mode, until its transaction ends. Then the connection goes to whoever is next.
+
+Transaction mode is what makes 20 enough, and it breaks a promise you may be relying on: two transactions of the same client may run on *different* Postgres connections. Whatever Postgres remembers per connection no longer follows you:
+
+| Per-connection feature | In transaction mode |
+|---|---|
+| `SET lock_timeout = ...` | stays on that connection, for whoever gets it next |
+| `SET LOCAL ...` | safe: it ends with the transaction (search uses this, lesson 6.6) |
+| temporary tables, `LISTEN`, session advisory locks | don't work |
+| prepared statements | work, if PgBouncer tracks them (1.21 and later) |
+
+And lesson 7.4's rule, no slow work inside a transaction, now matters twice. One request that keeps a transaction open while a model writes occupies one of 20 connections that *everyone* shares.
+
+### Changing a table people are using
+
+Lesson 7.4 made migrations polite while they *wait* for a lock. This lesson is about the time they *hold* it. A schema change is safe on a busy table if it holds a strong lock for only an instant. These are the changes people get wrong, measured on a table with 1.2 million rows:
+
+| Change | Time | Blocks |
+|---|---|---|
+| add a column, empty | 1.7 ms | everyone, for an instant |
+| add a column, `NOT NULL DEFAULT 'web'` | 0.7 ms | everyone, for an instant |
+| `CREATE INDEX` | 1.2 s | **writes, all the time** |
+| `CREATE INDEX CONCURRENTLY` | 2.2 s | nobody |
+| `SET NOT NULL` | 62 ms | **everyone, all the time** |
+| change a column's type (`text` to `varchar(5)`) | 795 ms | **everyone, all the time** |
+
+(The index rows were measured with 5.2 million rows.) The times look harmless. They grow with the table: a hundred times the rows is 80 seconds with nobody able to read. The two instant ones don't grow, because Postgres records the default in its catalogue and doesn't touch the rows.
+
+## In the project
+
+### PgBouncer in compose
+
+The new `pgbouncer` service reads `atlas/postgres/pgbouncer.ini`:
+
+```ini
+[databases]
+; connect_query runs once on every new connection to Postgres. These are the API's limits
+; from timeouts.py: PgBouncer can't pass on the ones the API asks for when it connects.
+atlas = host=db port=5432 dbname=atlas connect_query='SET lock_timeout = ''3s''; SET statement_timeout = ''10s'''
+
+[pgbouncer]
+...
+; A connection to Postgres is lent for one transaction, then to whoever needs it next.
+pool_mode = transaction
+default_pool_size = 20
+max_client_conn = 1000
+; Answer with an error rather than keep a request waiting longer than this for its turn.
+query_wait_timeout = 5
+; After failing to reach Postgres, try again this soon (default 15), so a restart of the
+; database isn't an outage of 15 seconds more.
+server_login_retry = 1
+; Without this, PgBouncer refuses the API's connections, because they ask for time limits.
+ignore_startup_parameters = options
+```
+
+Two of these lines come from things that went wrong. The first connection attempt was refused:
+
+```text
+FATAL:  unsupported startup parameter in options: lock_timeout
+```
+
+Those are the limits from lesson 7.4, which Atlas sends with each connection. PgBouncer can't honour them, since its connections to Postgres are already open. Search for that message and you'll find the advice to add `ignore_startup_parameters = options`. It works, and does exactly what it says. A client that asked for a `lock_timeout` of 2 seconds got none, and no error either.
+
+That's why `connect_query` is there: PgBouncer sets the limits itself. (Here `SET` is safe, because every client of this pool wants the same values.) Now the same numbers are in two files, and one day somebody will change one of them. A test compares them:
+
+```python
+def test_the_pooler_sets_the_same_limits_as_the_api() -> None:
+    """PgBouncer ignores the limits the API asks for, so its own must not drift apart."""
+    pooler = ConfigParser(interpolation=None)
+    pooler.read(Path(__file__).parent.parent / "postgres" / "pgbouncer.ini")
+
+    in_pooler = dict(re.findall(r"SET (\w+) = ''(\w+)''", pooler["databases"]["atlas"]))
+    in_api = dict(re.findall(r"-c (\w+)=(\w+)", API_LIMITS["options"]))
+
+    assert in_pooler == in_api
+```
+
+`server_login_retry` came from stopping the database to see what would happen. `/ready` correctly answered 503. But 15 seconds after the database was back, it *still* did, because PgBouncer waits 15 seconds between attempts by default. With 1, a restarted database was reachable again in 0.2 seconds.
+
+Only the API goes through the pooler. The worker and the command line hold few connections and want longer limits, and migrations must not have a 10-second statement limit.
+
+### The same load again
+
+```bash
+docker compose --profile pooler up -d
+```
+
+Start the API with port 6432 in `DATABASE_URL` in place of 5432, and run `load.py 300` again:
+
+| | Answered | Failed | Connections to Postgres |
+|---|---|---|---|
+| direct | 3,180 | 61 | 97 |
+| through PgBouncer | 3,406 | 0 | 20 |
+
+With 160 clients, where the direct version still coped, it answered 4,014 requests direct and 3,871 through the pooler. That's the price: one more step on the way. You don't add a pooler to be faster. You add it so that being busy isn't an outage.
+
+### An index nobody notices
+
+After a sync, Atlas needs to know who saved each changed issue, to notify them (lesson 5.6). The primary key of `saved_issues` is `(user_id, issue_id)`. It answers "what did this user save?", and for "who saved this issue?" Postgres has to read the whole table. The same happens each time a closed issue is deleted, because its saves are deleted with it.
+
+Before adding an index, look at the query. It asked for the savers of *every* issue in the repository, on every sync, and used a handful of them. An index can't help a query that wants everything. So first, `storage.py` asks only for what changed:
+
+```python
+    changed_numbers = {issue.number for issue in open_issues} | set(closed_numbers)
+    changed_ids = [stored_by_number[n].id for n in changed_numbers if n in stored_by_number]
+```
+
+A sync that closes five issues, with 1.2 million saves in the table:
+
+| | Without index | With index |
+|---|---|---|
+| old query | 1,411 ms | 1,135 ms |
+| new query | 295 ms | 62 ms |
+
+With the index alone, almost nothing would have changed.
+
+Now the index itself. This script saves an issue ten times a second and reports the slowest save, while the index is built in another terminal. Save it as `writer.py`:
+
+```python
+"""Save an issue ten times a second for some seconds, and report the slowest save."""
+
+import sys
+import time
+
+import psycopg
+
+SECONDS = int(sys.argv[1])
+times = []
+with psycopg.connect(
+    "postgresql://atlas:atlas-dev-password@localhost:5432/atlas", autocommit=True
+) as connection:
+    for number in range(SECONDS * 10):
+        started = time.perf_counter()
+        connection.execute(
+            "INSERT INTO saved_issues (user_id, issue_id) VALUES (%s, 2000) ON CONFLICT DO NOTHING",
+            (number + 1,),
+        )
+        times.append(time.perf_counter() - started)
+        time.sleep(0.1)
+print(f"{len(times)} saves, slowest {max(times) * 1000:.0f} ms")
+```
+
+```text
+CREATE INDEX:               90 saves, slowest 1200 ms
+CREATE INDEX CONCURRENTLY:  90 saves, slowest 4 ms
+```
+
+`CONCURRENTLY` reads the table twice and waits in between for older transactions to finish. It takes longer and lets everyone work.
+
+It has a condition: it can't run inside a transaction, and Alembic runs migrations in one. Migration `0014` steps out of it:
+
+```python
+def upgrade() -> None:
+    """Upgrade schema."""
+    # CONCURRENTLY lets people save issues while the index is built. Postgres allows it only
+    # outside a transaction, so a failure isn't rolled back: it leaves an unusable index
+    # behind. Dropping that first is what makes this migration safe to run again (7.7).
+    with op.get_context().autocommit_block():
+        op.drop_index(
+            "ix_saved_issues_issue",
+            table_name="saved_issues",
+            postgresql_concurrently=True,
+            if_exists=True,
+        )
+        op.create_index(
+            "ix_saved_issues_issue", "saved_issues", ["issue_id"], postgresql_concurrently=True
+        )
+```
+
+That comment describes something that will happen. Run a slow report in another session, then the migration. `CONCURRENTLY` waits for the report, reaches the `lock_timeout` of 2 seconds, and gives up. At that moment:
+
+```text
+         index         | usable
+-----------------------+--------
+ saved_issues_pkey     | t
+ ix_saved_issues_issue | f
+```
+
+The index exists and isn't usable: no query reads it, and every write still has to maintain it. A second run that only said `CREATE INDEX CONCURRENTLY IF NOT EXISTS` would find the name taken and report success. With the drop first, `atlas init-db` recovers by itself:
+
+```text
+attempt 1 of 10: a table is in use, stepping aside
+database schema is up to date
+
+140 saves, slowest 9 ms
+```
+
+Leaving the transaction changes something else too. Until now one transaction covered *all* pending migrations, so a failure undid everything. Stepping out in the middle would commit the ones before it. So `env.py` now gives each migration its own transaction (`transaction_per_migration=True`), and `init-db`'s final message changed from "nothing was changed", which is no longer always true, to "run init-db again to continue".
+
+### A rule that checks itself
+
+Nobody remembers all this in six months. Alembic can print a migration's SQL without running it, so a test reads the SQL of every migration from `0014` on, and fails if one builds a plain index on a table that already existed:
+
+```python
+def blocking_indexes(sql: str) -> list[str]:
+    """Statements that build an index on an existing table and make its writers wait."""
+    new_tables = set(re.findall(r"CREATE TABLE (\w+)", sql))
+    plain_indexes = re.findall(r"(CREATE (?:UNIQUE )?INDEX (?!CONCURRENTLY)\w+ ON (\w+)[^;]*)", sql)
+    # A table created by the same migration is empty, and nobody uses it yet.
+    return [statement for statement, table in plain_indexes if table not in new_tables]
+```
+
+### Expand and contract
+
+An index is invisible to code. Columns aren't. Lesson 4.13 introduced **expand and contract** for renames: during a deploy, old and new code run together, so every step must work with both. Here it is for a common wish: every saved issue should have a `reason`, and it must never be empty.
+
+The direct version, `ADD COLUMN reason text NOT NULL`, fails on a table with rows. The safe version is several small steps, in this order:
+
+1. **Expand.** Add the column, empty allowed (1.7 ms). Old code ignores it.
+2. **Deploy code that fills it** for every new row.
+3. **Backfill** the old rows, in batches.
+4. **Contract.** Once no row is empty and no old code runs, forbid empty values.
+
+*Backfill in batches*, because one `UPDATE` of 1.2 million rows took 3.9 seconds, held a lock on every row it had changed until the end, and left 1.2 million dead rows at once (lesson 7.3). A batch at a time, each in its own transaction:
+
+```sql
+UPDATE saved_issues SET reason = 'unknown'
+WHERE (user_id, issue_id) IN (
+    SELECT user_id, issue_id FROM saved_issues WHERE reason IS NULL LIMIT 10000
+);
+```
+
+Repeat until it reports `UPDATE 0`.
+
+*Forbid empty values in two steps*, because `SET NOT NULL` alone reads the whole table while everyone waits:
+
+```sql
+ALTER TABLE saved_issues ADD CONSTRAINT reason_set CHECK (reason IS NOT NULL) NOT VALID;  -- 0.9 ms
+ALTER TABLE saved_issues VALIDATE CONSTRAINT reason_set;                                  -- 113 ms
+ALTER TABLE saved_issues ALTER COLUMN reason SET NOT NULL;                                -- 0.6 ms
+ALTER TABLE saved_issues DROP CONSTRAINT reason_set;                                      -- 0.2 ms
+```
+
+`NOT VALID` checks new rows from now on and skips the old ones, so it's instant. `VALIDATE` reads the old rows with a weak lock that lets reads and writes continue (`SHARE UPDATE EXCLUSIVE`, from lesson 7.4's table). Then `SET NOT NULL` sees a valid constraint that already proves it, and skips reading: 0.6 ms in place of 62. Run them as separate migrations: in one transaction, the first statement's strong lock would be held until the last one finished.
+
+These statements were an experiment on a scratch column. Atlas doesn't have a `reason`.
+
+## Trade-offs *(deep dive)*
+
+**How big should the pool be?** Smaller than you'd guess. A query that is computing needs a core; Postgres can't run 100 at once on 4. A common starting point is two to four times the number of cores, then measure. PgBouncer shows who is waiting: connect to its built-in database named `pgbouncer` and run `SHOW POOLS` (`cl_waiting`). If requests wait there while Postgres isn't busy, make it bigger. If Postgres is busy, a bigger pool makes everything slower.
+
+**Can't I just use smaller pools in the API?** Often, yes. With `pool_size=5, max_overflow=5`, eight processes need at most 80 connections, and there's nothing new to run. That's the right first step. A pooler pays off when the number of processes changes by itself (autoscaling), or a deploy doubles it.
+
+**What a pooler costs.** One more thing that can fail, in front of everything. Error messages change: "server login has been failing" now means the database is down. And everyone who works on the code has to know the rules of transaction mode.
+
+**Managed Postgres** often includes a pooler, usually as a second address with its own port. It normally runs in transaction mode, so everything in this lesson applies, including the ignored timeouts. Test what `SHOW lock_timeout` says through it.
+
+**When not to bother.** Four steps to add a column are worth it if people are using the table. For a table with a thousand rows, every change in the table above takes a few milliseconds. Know the size before you choose the method.
+
+## Common mistakes
+
+- **Raising `max_connections` until the errors stop.** Memory runs out later, and all at once.
+- **`ignore_startup_parameters` without replacing what was ignored.** The settings are gone and nothing tells you. Ask through the pooler: `SHOW lock_timeout`.
+- **Using `SET` in transaction mode.** It changes a connection that somebody else gets next. Use `SET LOCAL`.
+- **`CREATE INDEX CONCURRENTLY IF NOT EXISTS`** as the retry plan. It accepts the broken index from the last attempt.
+- **Adding an index without reading the query.** The old saver query got 20% faster from the index, and 96% from fixing both.
+- **Expand and contract in one deploy.** The point is that the old code has *stopped* running before the contract step.
+- **Running migrations through the pooler.** Its statement limit would cancel a long index build.
+
+## Check yourself
+
+**1.** `pg_stat_activity` shows 97 connections and 1 working, and new requests get "too many clients already". A colleague suggests a bigger database server. What do you say?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The server isn't busy: one query is running. What ran out is connections, reserved by API processes that aren't using them. Shrink the pools in the API, or put a pooler in front that shares a few real connections per transaction.
+:::
+
+**2.** Why does a search still work through PgBouncer in transaction mode, although it changes `hnsw.ef_search` for its query?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It uses `SET LOCAL`, inside the same transaction as the query. PgBouncer keeps one connection for the whole transaction, and the setting disappears when it ends. A plain `SET` could affect a stranger's next query.
+:::
+
+**3.** A migration with `CREATE INDEX CONCURRENTLY` failed halfway. Why can't you simply run it again, and how does `0014` deal with that?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It ran outside a transaction, so nothing was rolled back: an index with that name exists, marked as not usable. Creating it again fails because the name is taken (or, with `IF NOT EXISTS`, silently does nothing). `0014` first drops the index if it exists, then builds it.
+:::
+
+## Exercise
+
+Lesson 7.2's story began with a `language` column on `conversations`, `NOT NULL`, that broke on real data. Plan it properly for a table with 50 million rows, where every conversation so far is in English. Write the migrations. How many deploys do you need? Then do the same for a column that needs a different value in each row, computed from the messages.
+
+::: {.callout-tip collapse="true" title="Solution"}
+The first needs **one** migration and one deploy:
+
+```sql
+ALTER TABLE conversations ADD COLUMN language varchar(10) NOT NULL DEFAULT 'en';
+```
+
+Postgres stores the default once, in its catalogue, and gives it to all existing rows without touching them (0.7 ms in this lesson's table, whatever the size). Old code that doesn't know the column can still insert, because the default fills it in. In the model, that's `server_default="en"`, not `default="en"`: lesson 7.2's mistake.
+
+The second needs the full sequence, because no single default is right:
+
+1. Migration: `ADD COLUMN language varchar(10)`, empty allowed. Deploy code that sets it for new conversations.
+2. A background job fills in the old rows in batches, computing each value.
+3. Migration: `ADD CONSTRAINT ... CHECK (language IS NOT NULL) NOT VALID`.
+4. Migration: `VALIDATE CONSTRAINT`, then in the next one `SET NOT NULL` and drop the constraint. Deploy code that relies on it.
+
+Two deploys. The lesson: check first whether a constant default is enough. It often is.
+:::
+
+## Stretch
+
+- Set `default_pool_size` to 2, 5, 20 and 60, and run `load.py 160` with each. Where does it stop getting better? Compare with your number of cores.
+- Break transaction mode on purpose: through port 6432, open two connections with `psql`, run `SET statement_timeout = '1ms'` in one, and queries in the other. Make the damage visible, then explain why Atlas is safe from it.
+- Extend `blocking_indexes` to a second rule: `SET NOT NULL` on an existing table, unless the same SQL validated a constraint for it. What does the test need to know that the SQL alone doesn't say?
+
+## What changed in the project
+
+`compose.yml`: a `pgbouncer` service (profiles `pooler` and `app`), which the `api` service connects through. `postgres/`: `pgbouncer.ini` and `pgbouncer-users.txt`. `storage.py`: a sync asks for the savers of changed issues only. `models.py` and migration `0014_index_saved_issues_by_issue`: an index on `saved_issues.issue_id`, built concurrently. `migrations/env.py`: one transaction per migration. New `tests/test_schema_changes.py`. The suite has 288 tests. Commit: `feat: Added a connection pooler and schema changes that don't block`.

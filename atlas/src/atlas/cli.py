@@ -356,7 +356,9 @@ def run_init_db() -> int:
             continue
         print("database schema is up to date", file=sys.stderr)
         return 0
-    print("atlas: couldn't lock a table to migrate it; nothing was changed", file=sys.stderr)
+    print(
+        "atlas: couldn't lock a table to migrate it; run init-db again to continue", file=sys.stderr
+    )
     return 1
 
 
