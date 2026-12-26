@@ -28,6 +28,7 @@ import json
 import logging
 import re
 import sys
+import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -54,6 +55,7 @@ from atlas.queue import RedisQueue
 from atlas.search import DEFAULT_EXTENSIONS, search
 from atlas.snapshots import SnapshotStore, make_s3_client
 from atlas.stats import collect_stats
+from atlas.timeouts import WORKER_LIMITS, hit_lock_timeout
 
 DEFAULT_REPO = "pytorch/ignite"
 
@@ -186,7 +188,7 @@ def open_database() -> Session | None:
             file=sys.stderr,
         )
         return None
-    return Session(create_engine(url))
+    return Session(create_engine(url, connect_args=WORKER_LIMITS))
 
 
 def folder_error(path: Path) -> int | None:
@@ -324,6 +326,11 @@ def run_commits(args: argparse.Namespace) -> int:
     return 0
 
 
+# About a minute of trying: long enough to outlast a report, short enough for a deploy.
+MIGRATION_ATTEMPTS = 10
+MIGRATION_PAUSE_SECONDS = 5
+
+
 def run_init_db() -> int:
     """Bring the database schema up to date by running every pending migration (lesson 4.13)."""
     url = database_url()
@@ -333,9 +340,24 @@ def run_init_db() -> int:
     config = AlembicConfig()
     config.set_main_option("script_location", str(Path(__file__).parent / "migrations"))
     config.set_main_option("sqlalchemy.url", url)
-    alembic_command.upgrade(config, "head")
-    print("database schema is up to date", file=sys.stderr)
-    return 0
+    for attempt in range(1, MIGRATION_ATTEMPTS + 1):
+        if attempt > 1:
+            # Lets the requests that queued up behind the last attempt go through.
+            time.sleep(MIGRATION_PAUSE_SECONDS)
+        try:
+            alembic_command.upgrade(config, "head")
+        except OperationalError as error:
+            if not hit_lock_timeout(error):
+                raise
+            print(
+                f"attempt {attempt} of {MIGRATION_ATTEMPTS}: a table is in use, stepping aside",
+                file=sys.stderr,
+            )
+            continue
+        print("database schema is up to date", file=sys.stderr)
+        return 0
+    print("atlas: couldn't lock a table to migrate it; nothing was changed", file=sys.stderr)
+    return 1
 
 
 def run_make_admin(args: argparse.Namespace) -> int:
@@ -411,7 +433,7 @@ def worker_context() -> WorkerContext | None:
     if settings.database_url is None:
         open_database()  # prints the explanation
         return None
-    factory = sessionmaker(create_engine(settings.database_url))
+    factory = sessionmaker(create_engine(settings.database_url, connect_args=WORKER_LIMITS))
     redis_client = redis.Redis.from_url(settings.redis_url)
     snapshots = SnapshotStore(make_s3_client(settings), settings.snapshot_bucket)
     events = EventStream(redis_client)
@@ -473,7 +495,8 @@ def run_llm(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     if settings.database_url is not None:
-        with Session(create_engine(settings.database_url)) as session, session.begin():
+        engine = create_engine(settings.database_url, connect_args=WORKER_LIMITS)
+        with Session(engine) as session, session.begin():
             record(session, result)
     return 0
 
@@ -484,7 +507,7 @@ def run_embed(args: argparse.Namespace) -> int:
     if settings.database_url is None:
         open_database()  # prints the explanation
         return 1
-    factory = sessionmaker(create_engine(settings.database_url))
+    factory = sessionmaker(create_engine(settings.database_url, connect_args=WORKER_LIMITS))
     with factory() as session:
         repo_id = session.scalar(select(Repo.id).where(Repo.full_name == args.repo))
     if repo_id is None:
@@ -527,6 +550,7 @@ def run_ask(args: argparse.Namespace) -> int:
         if not sources:
             print(answer.NOT_FOUND)
             return 0
+        session.commit()  # the model can write for minutes: no transaction meanwhile (7.4)
 
         request = answer.answer_request(args.question, sources, history=[])
         try:

@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D36. Lessons go straight to `main` (2026-12-26)
+**Decision:** from lesson 7.4 on, finished lessons and their code are pushed directly to `main`, without a branch or pull request. The local checks (tests, lint, types, page generation) pass before every push, CI runs on `main` after it, and work pauses every two to four lessons for the owner to read and steer.
+**Why:** the owner's call: one person reviews the course, and branches slowed it down.
+**Rejected:** a pull request per block (the previous rule); pushing everything without pauses.
+**Consequence:** CI reports after the change is on `main`, not before, so a red run is fixed before the next lesson. Lesson 7.2 still teaches required checks on pull requests, which is right for a team.
+
 ### D35. No AWS: Part 7 becomes production essentials on a local stack (2026-12-26)
 **Decision:** the owner dropped AWS from the course, for now, to focus on core topics; Atlas stays as the project and Postgres stays its database. Part 7 is renamed "Production essentials" (folder `course/part-7-production`) and has 15 lessons, all run locally in Docker: 7.1 containers and 7.2 CI as written; three new Postgres lessons (7.3 MVCC, VACUUM and `pg_stat_statements`; 7.4 locks and timeouts in production; 7.5 a read replica and replication lag); then backups and a restore drill, pooling and zero-downtime schema changes, observability, reliability, security, privacy, performance and incident response, run against the compose stack; 7.14, optional, deploys the same image to a free host with Postgres, chosen and price-checked when it's written; 7.15 review. The course has 101 lessons. Locally the job queue stays Redis and object storage stays SeaweedFS; the `JobQueue` interface and the S3 API stay, so a cloud can be added later without rewriting Atlas. The AWS work written under D33 and D34 on the working branch (lessons 7.3 to 7.5, Terraform in `infra/`, an SQS queue with ElasticMQ tests) was removed unmerged, in one revert commit.
 **Why:** the owner's call: cost worries about AWS, and the core skills (Postgres, reliability, observability, security) don't need a cloud account. Postgres now gets the depth that operating it on RDS would have hidden.

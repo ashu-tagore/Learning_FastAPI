@@ -164,6 +164,7 @@ def answer_case(
     """Answer one question as POST /ask would, then check the answer."""
     started = time.monotonic()
     sources = answer.find_sources(session, repo, case.question, query_vector, model)
+    session.commit()  # the answer and its judge can take minutes: no transaction meanwhile
     text = answer.NOT_FOUND
     if sources:
         text = chat.complete(answer.answer_request(case.question, sources, history=[])).text

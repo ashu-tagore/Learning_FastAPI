@@ -53,4 +53,4 @@ Never edit `course/part-*/index.qmd` or `course/_sidebar.yml` by hand: they are 
 
 ## Git
 
-Commit messages: `type: Past-tense sentence` (for example `feat: Added hybrid search endpoint`). Feature work merges to `main` through pull requests.
+Commit messages: `type: Past-tense sentence` (for example `feat: Added hybrid search endpoint`). Finished lessons go directly to `main`, with local checks passing first (D36).

@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from atlas import github, gitrepo, storage
 from atlas.config import Settings
-from atlas.embedding import EmbedSummary, embed_pending
+from atlas.embedding import embed_pending
 from atlas.events import EventStream
 from atlas.llm import EmbeddingProvider
 from atlas.models import Job, Repo
@@ -110,19 +110,7 @@ def run_job(ctx: WorkerContext, job_id: int) -> str:
         return "skipped"
 
     try:
-        if job.kind == "embed_repo":
-            # Minutes of work that commits batch by batch: it must not run inside one
-            # long transaction, which would hold a connection idle for minutes and, if
-            # the slice ends early, undo the batches it finished (lesson 6.4).
-            embed_repo(ctx, job.repo_id)
-            with ctx.session_factory() as session, session.begin():
-                session.execute(mark_succeeded(job))
-        else:
-            with ctx.session_factory() as session, session.begin():
-                _run_handler(ctx, session, job)
-                # Same transaction as the handler's writes: either both happen or neither
-                # does. If the worker dies before this commits, the next delivery redoes it.
-                session.execute(mark_succeeded(job))
+        _run_handler(ctx, job)
     except github.RateLimited as error:
         delay = (error.retry_at - datetime.now(UTC)).total_seconds() + 1
         _requeue(ctx, job, str(error), delay, undo_attempt=True)
@@ -198,107 +186,115 @@ def _mark_dead(ctx: WorkerContext, job: Job, error: str) -> None:
         )
 
 
-def _run_handler(ctx: WorkerContext, session: Session, job: Job) -> None:
-    repo = session.get_one(Repo, job.repo_id)
+def _run_handler(ctx: WorkerContext, job: Job) -> None:
+    """Every handler does its slow outside work first, with no transaction open, and then
+    writes its results and "succeeded" in one transaction: either both happen or neither
+    does. If the worker dies in between, the next delivery redoes the job (lesson 7.4)."""
+    # The session closes at once; the repository's values stay readable without it.
+    with ctx.session_factory() as session:
+        repo = session.get_one(Repo, job.repo_id)
+
     if job.kind == "sync_repo":
-        sync_repo(session, repo, ctx.settings)
-        return
-    if job.kind == "snapshot_repo":
-        snapshot_repo(repo, ctx.settings, ctx.snapshots)
-        return
-    sync_issues(session, repo, ctx.settings, ctx.events, ctx.github_transport)
+        sync_repo(ctx, job, repo)
+    elif job.kind == "snapshot_repo":
+        snapshot_repo(ctx, job, repo)
+    elif job.kind == "embed_repo":
+        embed_repo(ctx, job)
+    else:
+        sync_issues(ctx, job, repo)
 
 
 class MoreWorkRemains(Exception):
     """A job made progress and stopped early, on purpose, to stay inside its lease."""
 
 
-def embed_repo(ctx: WorkerContext, repo_id: int) -> EmbedSummary:
+def embed_repo(ctx: WorkerContext, job: Job) -> None:
     """Embed the repository's chunks that need it (lesson 6.4), one time-limited slice.
 
     embed_pending opens its own sessions and commits each batch: a slice can take
     minutes, and the batches it finished should survive whatever happens next.
     """
-    summary = embed_pending(ctx.session_factory, ctx.embedder, repo_id)
+    summary = embed_pending(ctx.session_factory, ctx.embedder, job.repo_id)
     if summary.remaining:
         raise MoreWorkRemains(f"embedded {summary.embedded}; {summary.remaining} chunks remain")
-    return summary
+    with ctx.session_factory() as session, session.begin():
+        session.execute(mark_succeeded(job))
 
 
-def sync_repo(session: Session, repo: Repo, settings: Settings) -> storage.IndexSummary:
+def sync_repo(ctx: WorkerContext, job: Job, repo: Repo) -> None:
     """Bring the clone and the index up to the newest commit, re-indexing only what changed."""
-    path = Path(settings.repos_dir) / repo.full_name
-    url = f"{settings.git_base_url}/{repo.full_name}.git"
+    path = Path(ctx.settings.repos_dir) / repo.full_name
+    url = f"{ctx.settings.git_base_url}/{repo.full_name}.git"
     head = gitrepo.clone_or_update(url, path)
 
-    previous = repo.indexed_commit
-    can_diff = previous is not None and gitrepo.has_commit(path, previous)
-    if previous == head:
-        summary = storage.IndexSummary(documents=0, chunks=0, skipped=0)
-    elif can_diff:
-        assert previous is not None  # can_diff implies it; this tells mypy
-        changes = gitrepo.changes_between(path, previous, head)
-        summary = storage.update_index(
-            session, repo.full_name, path, changed=changes.changed, deleted=changes.deleted
-        )
-    else:
-        # First sync, or history was rewritten upstream: nothing to diff against.
-        summary = storage.index_folder(session, repo.full_name, path)
-    repo.indexed_commit = head
-    return summary
+    with ctx.session_factory() as session, session.begin():
+        # Read again: the fetch may have taken minutes, and the diff must start from the
+        # commit that is indexed now.
+        repo = session.get_one(Repo, repo.id)
+        previous = repo.indexed_commit
+        can_diff = previous is not None and gitrepo.has_commit(path, previous)
+        if can_diff and previous != head:
+            assert previous is not None  # can_diff implies it; this tells mypy
+            changes = gitrepo.changes_between(path, previous, head)
+            storage.update_index(
+                session, repo.full_name, path, changed=changes.changed, deleted=changes.deleted
+            )
+        elif previous != head:
+            # First sync, or history was rewritten upstream: nothing to diff against.
+            storage.index_folder(session, repo.full_name, path)
+        repo.indexed_commit = head
+        session.execute(mark_succeeded(job))
 
 
-def snapshot_repo(repo: Repo, settings: Settings, snapshots: SnapshotStore) -> bool:
+def snapshot_repo(ctx: WorkerContext, job: Job, repo: Repo) -> None:
     """Store a snapshot of the indexed commit, unless it's stored already; prune old ones.
 
     A separate job from sync_repo on purpose: if object storage is down, indexing carries
     on, and only snapshots wait for their retries.
     """
     commit = repo.indexed_commit
-    if commit is None:
-        return False  # never indexed: nothing to snapshot yet
-    path = Path(settings.repos_dir) / repo.full_name
-    url = f"{settings.git_base_url}/{repo.full_name}.git"
-    # This worker may not have the clone (another one did the sync); fetch brings the
-    # indexed commit, unless upstream history was rewritten since.
-    gitrepo.clone_or_update(url, path)
-    uploaded = snapshots.upload(repo.full_name, commit, path)
-    snapshots.prune(repo.full_name, keep=settings.snapshots_kept)
-    return uploaded
+    if commit is not None:  # None: never indexed, so nothing to snapshot yet
+        path = Path(ctx.settings.repos_dir) / repo.full_name
+        url = f"{ctx.settings.git_base_url}/{repo.full_name}.git"
+        # This worker may not have the clone (another one did the sync); fetch brings the
+        # indexed commit, unless upstream history was rewritten since.
+        gitrepo.clone_or_update(url, path)
+        ctx.snapshots.upload(repo.full_name, commit, path)
+        ctx.snapshots.prune(repo.full_name, keep=ctx.settings.snapshots_kept)
+    with ctx.session_factory() as session, session.begin():
+        session.execute(mark_succeeded(job))
 
 
-def sync_issues(
-    session: Session,
-    repo: Repo,
-    settings: Settings,
-    events: EventStream,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> github.IssueChanges:
+def sync_issues(ctx: WorkerContext, job: Job, repo: Repo) -> None:
     """Fetch only the issues that changed since the last poll, apply them, and announce them."""
-    token = settings.github_token.get_secret_value() if settings.github_token else None
+    token = ctx.settings.github_token
     changes = asyncio.run(
         github.fetch_issue_changes(
             repo.full_name,
             since=repo.issues_synced_until,
             etag=repo.issues_etag,
-            token=token,
-            transport=transport,
+            token=token.get_secret_value() if token else None,
+            transport=ctx.github_transport,
         )
     )
-    if changes.not_modified:
-        return changes
 
-    # The poll is named by where it started. A retry of a failed job starts from the same
-    # watermark (the failed attempt's update was rolled back), so its events get the same
-    # keys and consumers ignore the copies.
-    poll = repo.issues_synced_until.isoformat() if repo.issues_synced_until else "first"
-    issue_events = storage.apply_issue_changes(
-        session, repo.full_name, changes.open_issues, changes.closed_numbers, poll=poll
-    )
-    # Published before this job commits: the events describe what happened on GitHub,
-    # which is true whether or not Atlas's own write succeeds. If the commit fails, the
-    # retry publishes them again under the same keys.
-    events.publish(issue_events)
-    repo.issues_etag = changes.etag
-    repo.issues_synced_until = changes.newest_update
-    return changes
+    with ctx.session_factory() as session, session.begin():
+        session.execute(mark_succeeded(job))
+        if changes.not_modified:
+            return
+
+        # The poll is named by where it started. A retry of a failed job starts from the same
+        # watermark (the failed attempt's update was rolled back), so its events get the same
+        # keys and consumers ignore the copies.
+        since = repo.issues_synced_until
+        poll = since.isoformat() if since else "first"
+        issue_events = storage.apply_issue_changes(
+            session, repo.full_name, changes.open_issues, changes.closed_numbers, poll=poll
+        )
+        # Published before this transaction commits: the events describe what happened on
+        # GitHub, which is true whether or not Atlas's own write succeeds. If the commit
+        # fails, the retry publishes them again under the same keys.
+        ctx.events.publish(issue_events)
+        synced = session.get_one(Repo, repo.id)
+        synced.issues_etag = changes.etag
+        synced.issues_synced_until = changes.newest_update

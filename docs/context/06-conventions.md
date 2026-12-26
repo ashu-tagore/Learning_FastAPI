@@ -106,7 +106,7 @@ Writing rules for lessons:
 
 - Commit messages follow the existing history: `type: Past-tense sentence`, for example `feat: Added hybrid search endpoint`, `docs: Added curriculum`, `chore: Removed redundant code`, `fix: ...`, `test: ...`.
 - One logical change per commit.
-- Feature branches merge to `main` through pull requests. Context docs may go to `main` directly with the owner's approval.
+- Finished lessons and their code are pushed directly to `main`, with all local checks passing first (D36). A red CI run on `main` is fixed before the next lesson.
 - Never commit `.env`, keys or tokens. `.env.example` documents every variable with a fake value.
 
 ## Configuration

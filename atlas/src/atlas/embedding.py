@@ -58,21 +58,27 @@ def embed_pending(
         out_of_time = embedded > 0 and clock() - started >= seconds
         if out_of_time:
             break
-        with session_factory() as session, session.begin():
+        with session_factory() as session:
             batch = session.execute(
-                select(Chunk, Document.path)
+                select(Chunk.id, Chunk.symbol, Chunk.text, Document.path)
                 .join(Chunk.document)
                 .where(needs_embedding)
                 .order_by(Chunk.id)
                 .limit(batch_size)
             ).all()
-            if not batch:
-                break
-            texts = [embedding_input(path, chunk.symbol, chunk.text) for chunk, path in batch]
-            vectors = embedder.embed(texts, "document")
-            for (chunk, _), vector in zip(batch, vectors, strict=True):
-                chunk.embedding = vector
-                chunk.embedding_model = embedder.model
+        if not batch:
+            break
+        # Between the two sessions, so no transaction is open while the model works
+        # (lesson 7.4). A chunk re-indexed away meanwhile matches no row below.
+        texts = [embedding_input(row.path, row.symbol, row.text) for row in batch]
+        vectors = embedder.embed(texts, "document")
+        with session_factory() as session, session.begin():
+            for row, vector in zip(batch, vectors, strict=True):
+                session.execute(
+                    update(Chunk)
+                    .where(Chunk.id == row.id)
+                    .values(embedding=vector, embedding_model=embedder.model)
+                )
             session.execute(
                 update(Repo).where(Repo.id == repo_id).values(embedded_at=datetime.now(UTC))
             )

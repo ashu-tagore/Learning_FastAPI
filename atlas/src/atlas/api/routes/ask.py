@@ -129,6 +129,9 @@ async def ask(
 ) -> AsyncIterator[ServerSentEvent]:
     """Answer a question from the indexed code, streaming the answer as it is written."""
     search_text = retrieval_text(body.question, target.history)
+    # A model can take minutes. Commits end the transaction before each call, so an answer
+    # being written never holds up a migration, or a pooled connection (lesson 7.4).
+    await session.commit()
     try:
         # Both model clients are synchronous: threads keep them off the event loop.
         query_vector = (await run_in_threadpool(embedder.embed, [search_text], "query"))[0]
@@ -139,6 +142,7 @@ async def ask(
     sources = await session.run_sync(
         lambda sync: find_sources(sync, target.repo, body.question, query_vector, embedder.model)
     )
+    await session.commit()
     yield ServerSentEvent(
         event="sources", data=[source_out(target.repo, source) for source in sources]
     )
@@ -369,6 +373,7 @@ async def explain(
 ) -> AsyncIterator[ServerSentEvent]:
     """Explain one file from its own chunks, streamed like an answer, with citations."""
     sources = target.sources
+    await session.commit()  # no transaction while the model works, as in ask()
     yield ServerSentEvent(
         event="sources", data=[source_out(body.repo, source) for source in sources]
     )

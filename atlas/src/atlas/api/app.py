@@ -47,6 +47,7 @@ from atlas.llm.calls import make_chat, make_embeddings
 from atlas.logs import configure_logging, current_request_id
 from atlas.queue import RedisQueue
 from atlas.snapshots import SnapshotStore, make_s3_client
+from atlas.timeouts import API_LIMITS, hit_time_limit
 
 logger = logging.getLogger("atlas.api")
 
@@ -81,7 +82,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Runs once at startup: one engine (and its connection pool) for the whole process.
-        engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+        engine = create_async_engine(
+            settings.database_url, pool_pre_ping=True, connect_args=API_LIMITS
+        )
         # expire_on_commit=False: objects stay readable after commit without a surprise reload,
         # which in async code would be an implicit (and forbidden) database call.
         app.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -171,6 +174,15 @@ def create_app(
         ]
         body = error_body("validation_error", "The request is not valid", request, details)
         return JSONResponse(body, status_code=422)
+
+    @app.exception_handler(OperationalError)
+    async def database_error(request: Request, error: OperationalError) -> JSONResponse:
+        """A statement stopped by a time limit: the database is busy, not broken (lesson 7.4)."""
+        if not hit_time_limit(error):
+            raise error  # anything else is unexpected, and handled below
+        logger.warning("statement stopped by a time limit", extra={"reason": str(error.orig)})
+        body = error_body("database_busy", "The database is busy. Try again shortly.", request)
+        return JSONResponse(body, status_code=503, headers={"Retry-After": "1"})
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, error: Exception) -> JSONResponse:

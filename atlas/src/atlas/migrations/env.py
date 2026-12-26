@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, pool
 
 from atlas.config import Settings
 from atlas.models import Base
+from atlas.timeouts import MIGRATION_LIMITS
 
 config = context.config
 if config.config_file_name is not None:
@@ -40,7 +41,7 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(database_url(), poolclass=pool.NullPool)
+    engine = create_engine(database_url(), poolclass=pool.NullPool, connect_args=MIGRATION_LIMITS)
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():

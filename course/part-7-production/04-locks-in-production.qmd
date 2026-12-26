@@ -1,0 +1,506 @@
+---
+title: "7.4 Locks in production"
+description: "How a migration that takes a millisecond can freeze an API for fifteen seconds: lock modes, the lock queue, finding the blocker with pg_stat_activity and pg_locks, then limits on every wait, a migration that steps aside, and no transaction left open during slow outside work."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 4 · About 2.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers how to choose the numbers and where to set them.
+:::
+
+::: {.callout-note title="Analogy: the wide load at the bridge"}
+A bridge has several lanes, and cars cross side by side all day. A lorry arrives with a load so wide that it needs the whole bridge. One slow caravan is still crossing, so the lorry waits at the entrance. The rules say nobody overtakes a waiting vehicle, so every car that arrives after the lorry waits too, although there is plenty of room beside the caravan.
+
+The lorry needs ten seconds on the bridge. The road is closed for as long as the *caravan* takes.
+
+The fix isn't a faster lorry. It's a rule for the lorry: if you can't start crossing within two seconds, pull over, let the cars through, and try again.
+:::
+
+## The problem
+
+Notifications need a new column, `read_at`. Adding a column that may be empty doesn't touch the existing rows, so Postgres finishes in about a millisecond, whatever the table's size. It looks like the safest migration there is.
+
+To see what users experience, this script plays one of them: an open browser tab asking for its notifications once a second. Save it as `probe.py` in the `atlas` folder:
+
+```python
+"""Ask for my notifications once a second, like a user's open browser tab, and time each answer."""
+
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+
+API = "http://localhost:8000"
+SECONDS = int(sys.argv[1])
+login = {"email": "probe@example.com", "password": "a-long-password"}
+
+httpx.post(f"{API}/auth/register", json=login)
+form = {"username": login["email"], "password": login["password"]}
+token = httpx.post(f"{API}/auth/login", data=form).json()["access_token"]
+start = time.perf_counter()
+
+
+def ask(second: int) -> str:
+    time.sleep(max(0, start + second - time.perf_counter()))
+    asked = time.perf_counter()
+    response = httpx.get(
+        f"{API}/notifications", headers={"Authorization": f"Bearer {token}"}, timeout=60
+    )
+    return f"asked at {second:>2} s: {response.status_code} after {time.perf_counter() - asked:4.1f} s"
+
+
+# One thread per request, so a slow answer doesn't delay the next question.
+with ThreadPoolExecutor(SECONDS) as pool:
+    for line in pool.map(ask, range(SECONDS)):
+        print(line, flush=True)
+```
+
+Start the API, then use three terminals. The first runs the probe:
+
+```bash
+uv run python probe.py 24
+```
+
+About a second later, the second terminal runs a slow report. `pg_sleep(18)` stands in for a long calculation; what matters is that the transaction has read `notifications` and hasn't ended:
+
+```bash
+docker compose exec db psql -U atlas -c "BEGIN" -c "SELECT count(*) FROM notifications" -c "SELECT pg_sleep(18)" -c "COMMIT"
+```
+
+Three seconds after that, the third terminal runs the migration, with `\timing` on:
+
+```bash
+docker compose exec db psql -U atlas -c "\timing" -c "ALTER TABLE notifications ADD COLUMN read_at timestamptz"
+```
+
+The probe's output, with the lines before and after the trouble shortened:
+
+```text
+asked at  4 s: 200 after  0.0 s
+asked at  5 s: 200 after 14.3 s
+asked at  6 s: 200 after 13.3 s
+asked at  7 s: 200 after 12.3 s
+asked at  8 s: 200 after 11.3 s
+...
+asked at 18 s: 200 after  1.3 s
+asked at 19 s: 200 after  0.3 s
+asked at 20 s: 200 after  0.0 s
+```
+
+And the migration's:
+
+```text
+ALTER TABLE
+Time: 14984.440 ms (00:14.984)
+```
+
+A one-millisecond change took 15 seconds, and during those 15 seconds nobody could read their notifications. The report alone harmed nobody: the probe's answers at seconds 2, 3 and 4 came back at once while it ran. The migration alone would have harmed nobody either. Together they stopped the feature.
+
+Remove the column again before going on:
+
+```bash
+docker compose exec db psql -U atlas -c "ALTER TABLE notifications DROP COLUMN read_at"
+```
+
+## Theory
+
+### Every statement locks its table
+
+Lesson 3.7 locked *rows*, with `SELECT ... FOR UPDATE`. Postgres also locks *tables*, automatically, on every statement, even a plain `SELECT`. A **table lock** says what the holder is doing with the table, so that nobody does something incompatible at the same time. There are eight **lock modes**; these five cover almost everything Atlas does:
+
+| Lock mode | Taken by | Reads carry on? | Writes carry on? |
+|---|---|---|---|
+| `ACCESS SHARE` | `SELECT` | yes | yes |
+| `ROW EXCLUSIVE` | `INSERT`, `UPDATE`, `DELETE` | yes | yes |
+| `SHARE UPDATE EXCLUSIVE` | `VACUUM`, `VALIDATE CONSTRAINT` | yes | yes |
+| `SHARE` | `CREATE INDEX` | yes | no |
+| `ACCESS EXCLUSIVE` | most `ALTER TABLE`, `DROP TABLE`, `VACUUM FULL` | no | no |
+
+Two modes that can't be held at the same time **conflict**. `ACCESS EXCLUSIVE` conflicts with every mode, including the `ACCESS SHARE` of a plain `SELECT`. That is the wide load.
+
+You don't have to remember which statement takes which lock. Run it inside a transaction, look, and roll back:
+
+```sql
+BEGIN;
+ALTER TABLE notifications ADD COLUMN x int;
+SELECT mode FROM pg_locks
+WHERE relation = 'notifications'::regclass AND pid = pg_backend_pid();
+ROLLBACK;
+```
+
+`pg_locks` is a view with one row per lock, held or waited for. `pg_backend_pid()` is your own session's process ID, and `'notifications'::regclass` turns a table's name into the number Postgres knows it by. This prints `AccessExclusiveLock`, which is how `pg_locks` spells `ACCESS EXCLUSIVE`.
+
+### Locks last until the transaction ends
+
+A table lock isn't released when its statement finishes. It is kept until the **transaction** commits or rolls back. The report's `SELECT count(*)` took a moment, but its `ACCESS SHARE` lock lived for all 18 seconds of the transaction.
+
+This completes a point from lesson 7.3. An idle reader there held nothing back from `VACUUM`, because in `READ COMMITTED` its snapshot goes when the statement ends. Its table lock doesn't go. A transaction that read one row and then went idle still blocks every `ALTER TABLE` on that table.
+
+### Waiting happens in a queue
+
+A lock request that conflicts with a held lock waits. So does a request that conflicts with an **earlier waiting** one. Postgres does this on purpose: if new readers could always overtake, a busy table would never have a moment without readers, and the `ALTER TABLE` would wait forever.
+
+That's how a waiting statement blocks others without having touched anything:
+
+```{mermaid}
+sequenceDiagram
+    participant R as Slow report
+    participant T as notifications table
+    participant M as Migration
+    participant U as Users' requests
+    R->>T: SELECT (ACCESS SHARE): granted
+    U->>T: SELECT: granted, shares with the report
+    M->>T: ALTER TABLE (ACCESS EXCLUSIVE): waits for the report
+    U->>T: SELECT: waits behind the migration
+    U->>T: SELECT: waits behind the migration
+    R->>T: COMMIT, lock released
+    T-->>M: granted, done in a millisecond
+    T-->>U: granted, all at once
+```
+
+By default there's no limit on any of these waits.
+
+### Two limits
+
+- **`lock_timeout`** ends a statement that has waited this long for one lock. It counts only the waiting, and covers row locks as well as table locks.
+- **`statement_timeout`** ends a statement that has taken this long altogether, waiting included.
+
+Lesson 7.3 set a third, `idle_in_transaction_session_timeout`, which ends a session doing nothing inside a transaction. They cover different cases: waiting for a lock, running, and idling. All three default to no limit.
+
+## In the project
+
+### Finding the blocker
+
+Run the failure again, and during the freeze ask who is waiting for whom. `pg_stat_activity` has one row per connection (lesson 7.3), and `pg_blocking_pids(pid)` lists the sessions a waiting one is stuck behind:
+
+```sql
+SELECT pid, pg_blocking_pids(pid) AS blocked_by,
+       date_trunc('second', now() - query_start) AS waiting,
+       left(query, 60) AS query
+FROM pg_stat_activity
+WHERE cardinality(pg_blocking_pids(pid)) > 0 OR query LIKE '%pg_sleep%'
+ORDER BY query_start;
+```
+
+Four seconds in (without the row for this query itself):
+
+```text
+ pid | blocked_by | waiting  |                            query
+-----+------------+----------+--------------------------------------------------------------
+ 100 | {}         | 00:00:07 | SELECT pg_sleep(18)
+ 107 | {100}      | 00:00:03 | ALTER TABLE notifications ADD COLUMN read_at timestamptz
+  93 | {107}      | 00:00:03 | SELECT notifications.id, notifications.user_id, notification
+ 108 | {107}      | 00:00:02 | SELECT notifications.id, notifications.user_id, notification
+ 109 | {107}      | 00:00:01 | SELECT notifications.id, notifications.user_id, notification
+ 110 | {107}      | 00:00:00 | SELECT notifications.id, notifications.user_id, notification
+```
+
+Read it as a chain. The requests wait for 107, the migration. The migration waits for 100, the report, which waits for nobody: it is the start of the queue. `pg_locks` shows the same from the table's side:
+
+```text
+ pid |        mode         | granted
+-----+---------------------+---------
+ 100 | AccessShareLock     | t
+ 107 | AccessExclusiveLock | f
+  93 | AccessShareLock     | f
+ 108 | AccessShareLock     | f
+ 109 | AccessShareLock     | f
+ 110 | AccessShareLock     | f
+```
+
+One lock granted, five waiting. During a real freeze you now have two ways out, and they aren't equal:
+
+- `SELECT pg_cancel_backend(107)` cancels the migration's statement. Everyone behind it goes through at once, the report finishes, and you migrate later. This is usually the right one.
+- `SELECT pg_terminate_backend(100)` ends the report's session. Use it when the start of the queue is idle in transaction: there is no running statement to cancel.
+
+### Limits on every connection
+
+Nobody should have to be awake to type that. The limits go in one small module, `timeouts.py`:
+
+```python
+# A person is waiting: better a quick "try again" than a page that hangs.
+API_LIMITS = {"options": "-c lock_timeout=3s -c statement_timeout=10s"}
+# Nobody is waiting, and re-indexing a large repository takes a while.
+WORKER_LIMITS = {"options": "-c lock_timeout=10s -c statement_timeout=5min"}
+# A waiting migration blocks every query that arrives after it, so it must give up sooner
+# than the API does: requests queued behind it are then late, not refused. No statement
+# limit, because building an index on a large table can rightly take many minutes.
+MIGRATION_LIMITS = {"options": "-c lock_timeout=2s"}
+```
+
+`options` is part of how a Postgres client connects: settings sent with the connection request, in force before the first query. SQLAlchemy passes `connect_args` to the driver, so each `create_engine` gets one more argument:
+
+```python
+engine = create_async_engine(
+    settings.database_url, pool_pre_ping=True, connect_args=API_LIMITS
+)
+```
+
+The worker, the command line and Alembic's `env.py` do the same with their own constants. The test asks Postgres itself, rather than trusting that the option was spelled correctly:
+
+```python
+    with create_engine(url, connect_args=limits, poolclass=NullPool).connect() as connection:
+        assert connection.scalar(text("SHOW lock_timeout")) == lock_timeout
+        assert connection.scalar(text("SHOW statement_timeout")) == statement_timeout
+```
+
+### Telling the client to try again
+
+When a limit is hit, Postgres cancels the statement and SQLAlchemy raises `OperationalError`. Without more code, the user gets a 500, "something went wrong on our side", which is the answer for bugs. This isn't a bug: the same request will probably work in a second. HTTP has a status for that, 503, with a `Retry-After` header saying how many seconds to wait.
+
+The test makes a real wait happen. A fixture holds `ACCESS EXCLUSIVE` on `users` from another connection, and the API gets a session with a 50 ms limit:
+
+```python
+@pytest.fixture
+def locked_users(engine: Engine) -> Iterator[Connection]:
+    """Another session holding the strongest lock on users, like a migration in progress."""
+    with engine.connect() as connection:
+        connection.execute(text("LOCK TABLE users IN ACCESS EXCLUSIVE MODE"))
+        yield connection
+        connection.rollback()
+```
+
+```python
+        response = await client.post("/auth/login", data=login)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "database_busy"
+    assert response.headers["Retry-After"] == "1"
+```
+
+It runs twice, once with a lock limit and once with a statement limit. Both failed first. The handler in `app.py`:
+
+```python
+    @app.exception_handler(OperationalError)
+    async def database_error(request: Request, error: OperationalError) -> JSONResponse:
+        """A statement stopped by a time limit: the database is busy, not broken (lesson 7.4)."""
+        if not hit_time_limit(error):
+            raise error  # anything else is unexpected, and handled below
+        logger.warning("statement stopped by a time limit", extra={"reason": str(error.orig)})
+        body = error_body("database_busy", "The database is busy. Try again shortly.", request)
+        return JSONResponse(body, status_code=503, headers={"Retry-After": "1"})
+```
+
+`OperationalError` covers many failures, including "can't connect at all", so `hit_time_limit` looks at the driver's own exception inside it, `error.orig`: psycopg raises `LockNotAvailable` for a lock timeout and `QueryCanceled` for a statement timeout. A second test connects to a port where nothing listens and checks that the answer is still a 500.
+
+Run the same experiment, typing the `ALTER TABLE` into `psql` again. `psql` has no limits, so the migration still waits, but the API doesn't wait with it:
+
+```text
+asked at  4 s: 200 after  0.0 s
+asked at  5 s: 503 after  3.0 s
+asked at  6 s: 503 after  3.0 s
+...
+asked at 16 s: 503 after  3.0 s
+asked at 17 s: 200 after  2.2 s
+```
+
+Better in one way: each request gives its database connection back after three seconds, so a freeze on one table can't use up the whole pool and take every other page with it. But users still can't see their notifications. The API's limits contain the damage. They don't prevent it.
+
+### A migration that steps aside
+
+Preventing it is the migration's job. With `MIGRATION_LIMITS`, it gives up after two seconds in the queue. `atlas init-db` then waits five seconds, so that the requests behind it get through, and tries again, up to ten times:
+
+```python
+    for attempt in range(1, MIGRATION_ATTEMPTS + 1):
+        if attempt > 1:
+            # Lets the requests that queued up behind the last attempt go through.
+            time.sleep(MIGRATION_PAUSE_SECONDS)
+        try:
+            alembic_command.upgrade(config, "head")
+        except OperationalError as error:
+            if not hit_lock_timeout(error):
+                raise
+            print(
+                f"attempt {attempt} of {MIGRATION_ATTEMPTS}: a table is in use, stepping aside",
+                file=sys.stderr,
+            )
+            continue
+        print("database schema is up to date", file=sys.stderr)
+        return 0
+    print("atlas: couldn't lock a table to migrate it; nothing was changed", file=sys.stderr)
+    return 1
+```
+
+Trying again is safe because Alembic runs the upgrade in one transaction (lesson 7.2 relied on this too): a failed attempt rolls back completely. If all ten fail, the exit code is 1 and a deploy script stops there, with the old schema and the old code still working together.
+
+The same experiment a third time, now with the column in a real migration, run by `atlas init-db`:
+
+```text
+attempt 1 of 10: a table is in use, stepping aside
+attempt 2 of 10: a table is in use, stepping aside
+database schema is up to date
+
+real	0m15.328s
+```
+
+```text
+asked at  4 s: 200 after  0.0 s
+asked at  5 s: 200 after  1.7 s
+asked at  6 s: 200 after  0.7 s
+asked at  7 s: 200 after  0.0 s
+...
+asked at 12 s: 200 after  1.7 s
+asked at 13 s: 200 after  0.7 s
+asked at 14 s: 200 after  0.0 s
+...
+asked at 19 s: 200 after  0.3 s
+asked at 20 s: 200 after  0.0 s
+```
+
+The migration took as long as before, 15 seconds, because the report was no shorter. But the longest any user waited fell from 14.3 seconds to 1.7, and no request was refused. (That migration was only for the demonstration; Atlas doesn't have a `read_at` column.)
+
+### No outside work inside a transaction
+
+The report was a stand-in. Does Atlas itself hold locks for a long time? Lesson 7.3 found the place: `sync_repo` read the repository's row, then ran `git fetch`, all in one transaction. Here is that code during a fetch slowed down to seven seconds, seen by joining `pg_stat_activity` with `pg_locks`:
+
+```text
+ pid |        state        | table_name |      mode
+-----+---------------------+------------+-----------------
+ 263 | idle in transaction | repos      | AccessShareLock
+```
+
+The session does nothing, and any migration that alters `repos` has to wait for GitHub. A first clone of a large repository takes minutes: more than `init-db`'s ten attempts.
+
+The rule from lesson 7.3 was to do the slow outside work first, then open a transaction for the writes. The test records whether any session has a transaction open at the moment git runs:
+
+```python
+    def watched_fetch(repo_url: str, path: Path) -> str:
+        open_sessions.append(sum(session.in_transaction() for session in sessions))
+        return real_fetch(repo_url, path)
+```
+
+```python
+    assert run_job(worker, queue_job(worker, "sync_repo", repo_id)) == "succeeded"
+    assert run_job(worker, queue_job(worker, "snapshot_repo", repo_id)) == "succeeded"
+    assert open_sessions == [0, 0]
+```
+
+It failed on the old code. To pass, each handler now opens its own transaction, after its slow work:
+
+```python
+def sync_repo(ctx: WorkerContext, job: Job, repo: Repo) -> None:
+    """Bring the clone and the index up to the newest commit, re-indexing only what changed."""
+    path = Path(ctx.settings.repos_dir) / repo.full_name
+    url = f"{ctx.settings.git_base_url}/{repo.full_name}.git"
+    head = gitrepo.clone_or_update(url, path)
+
+    with ctx.session_factory() as session, session.begin():
+        # Read again: the fetch may have taken minutes, and the diff must start from the
+        # commit that is indexed now.
+        repo = session.get_one(Repo, repo.id)
+        previous = repo.indexed_commit
+        ...
+        repo.indexed_commit = head
+        session.execute(mark_succeeded(job))
+```
+
+Two details keep lesson 5.1's guarantees. "Succeeded" is still written in the same transaction as the results, so either both happen or neither does. And `repo` is read a second time, because what was read before a slow step may be out of date after it. During the same slow fetch, the new code holds nothing:
+
+```text
+ pid | state | table_name | mode
+-----+-------+------------+------
+(0 rows)
+```
+
+The same question, "is a transaction open while we wait for something else?", found more places, all fixed the same way: `sync_issues` waiting for GitHub's API, `snapshot_repo` uploading to object storage, `embed_pending` waiting for the embedding model, and `POST /ask`, `POST /explain`, `atlas ask` and `atlas eval` waiting for the chat model. The two endpoints matter most. An answer can take a minute to write, and each one held a pooled connection and locks on `users`, `chunks` and `documents` all that time. Now they commit before each model call:
+
+```python
+    # A model can take minutes. Commits end the transaction before each call, so an answer
+    # being written never holds up a migration, or a pooled connection (lesson 7.4).
+    await session.commit()
+```
+
+Ending a transaction also returns the connection to the pool; the session takes one again at its next query.
+
+## Trade-offs *(deep dive)*
+
+**Choosing the numbers.** They aren't independent. The migration's lock limit (2 s) is below the API's (3 s), so requests stuck behind a migration outlast it. The API's statement limit (10 s) is far above any normal query: a limit close to normal running times turns a slow afternoon into an outage. The worker's lock limit is longer, since a job that fails is retried with a delay anyway. Measure first (`pg_stat_statements` has `max_exec_time`), then set limits well above it.
+
+**Where to set them.** There are three places:
+
+| Place | Covers | Watch out for |
+|---|---|---|
+| `postgresql.conf` or the server command | every session | also stops backups and long migrations; the Postgres documentation advises against it for `statement_timeout` and `lock_timeout` |
+| `ALTER ROLE ... SET` | everyone who logs in as that role | needs one role per kind of process; invisible in the code |
+| the connection (`options`) | one engine | `psql` sessions aren't covered; some connection poolers refuse `options` (lesson 7.7) |
+
+Atlas sets them on the connection: each process has different needs, all of them share one role, and the values sit next to the code that depends on them.
+
+**Retrying inside the API.** The API could retry a timed-out query itself instead of answering 503. But the database is already struggling, and automatic retries add load at the worst moment. Lesson 7.9 covers retries that don't make things worse.
+
+**What a lock limit can't fix.** It limits the *wait*, not the work. A migration that rewrites a large table holds `ACCESS EXCLUSIVE` for as long as the rewrite takes, and `lock_timeout` is satisfied the moment it gets the lock. The answer to that is a different migration: lesson 7.7.
+
+## Common mistakes
+
+- **Judging a migration by how long it takes on a quiet database.** The danger is the lock it needs and who holds the table at that moment.
+- **Setting `lock_timeout` without retrying.** The migration then fails on any busy day, and someone removes the limit.
+- **A migration limit above the API's.** Requests queued behind the migration give up before it does, so users see errors instead of a short delay.
+- **Answering 500 for a timeout.** Clients and monitoring treat 500 as a bug. 503 with `Retry-After` says "try again", which is true.
+- **Reading a row, calling another service, then writing**, in one transaction. Read, commit, call, then open a new transaction, and read again whatever the write depends on.
+- **Ending the wrong session.** Find the start of the queue with `pg_blocking_pids` first; the session with the most victims is often itself waiting.
+
+## Check yourself
+
+**1.** A report holds `ACCESS SHARE` on a table. An `ALTER TABLE` is waiting for it. A new `SELECT` arrives, which is compatible with the report's lock. Why does it wait?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Because it conflicts with a request that is *ahead of it in the queue*. The `ALTER TABLE` asked for `ACCESS EXCLUSIVE` first, and new requests don't overtake a conflicting one. Without that rule, a busy table's readers would keep the migration waiting forever.
+:::
+
+**2.** `lock_timeout` is 2 seconds and `statement_timeout` is off. An `ALTER TABLE` waits 1 second for its lock, then rewrites the table for 40 seconds. What happens?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It succeeds, and every query on that table waits up to 40 seconds (or until its own limit). `lock_timeout` counts only the time spent waiting for a lock, and that was 1 second. It protects others from a statement that *waits*, not from one that holds a strong lock and works.
+:::
+
+**3.** Why does `sync_repo` read the repository's row twice?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The first read gives the name needed for the fetch, and its transaction ends before git runs. The fetch may take minutes, and in that time the row can change. The diff has to start from the commit that is indexed *now*, so the row is read again inside the transaction that updates the index.
+:::
+
+## Exercise
+
+During a freeze you want one answer: which sessions block others, how many each blocks, whether they're active or idle in transaction, and how long their transaction has been open. Write that query, most victims first. Test it with the slow report, a hand-typed `ALTER TABLE` and three `SELECT`s behind it.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT blocker.pid,
+       blocker.state,
+       count(*) AS blocks,
+       date_trunc('second', now() - blocker.xact_start) AS open_for,
+       left(blocker.query, 50) AS query
+FROM pg_stat_activity AS waiting
+CROSS JOIN LATERAL unnest(pg_blocking_pids(waiting.pid)) AS b (pid)
+JOIN pg_stat_activity AS blocker ON blocker.pid = b.pid
+GROUP BY blocker.pid, blocker.state, blocker.xact_start, blocker.query
+ORDER BY blocks DESC;
+```
+
+```text
+ pid | state  | blocks | open_for |                   query
+-----+--------+--------+----------+--------------------------------------------
+ 293 | active |      3 | 00:00:02 | ALTER TABLE notifications ADD COLUMN y int
+ 286 | active |      1 | 00:00:04 | SELECT pg_sleep(9)
+```
+
+`unnest` turns each list of blocking pids into rows, and `LATERAL` lets it use the `waiting` row it belongs to. Notice the order: the migration has the most victims, but it is itself a victim of 286. Cancelling it freed all three readers, and the query then returned no rows. The migration's own terminal said:
+
+```text
+ERROR:  canceling statement due to user request
+```
+:::
+
+## Stretch
+
+- Set `log_lock_waits=on` in `compose.yml`, repeat the freeze, and find the line Postgres logs for each wait longer than a second. Where would you want those lines to go in production?
+- `atlas init-db` retries when a *lock* times out. Read the Postgres documentation on `deadlock_detected` and decide whether a migration that loses a deadlock should be retried too. Write the test first.
+- Write a test that fails if anyone adds an engine without limits: search `src/atlas` for `create_engine(` and `create_async_engine(` and check that each call passes `connect_args`. What does this kind of test cost, and when is it worth it?
+
+## What changed in the project
+
+New `timeouts.py`: lock and statement limits for the API, the worker and command line, and migrations, passed to every engine. `app.py`: a statement stopped by a limit is answered with 503 `database_busy` and `Retry-After`. `cli.py`: `atlas init-db` steps aside and retries when a table is in use. `jobs.py`: every handler does its outside work first, then opens one transaction for its results and its "succeeded". `embedding.py`, `routes/ask.py`, `evals.py`: no transaction is open while a model works. The suite has 276 tests. Commit: `feat: Added timeouts on every connection and moved slow work out of transactions`.
