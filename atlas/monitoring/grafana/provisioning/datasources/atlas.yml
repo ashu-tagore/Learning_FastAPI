@@ -1,0 +1,21 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 5s
+  # The cost log (lesson 6.2) is already a table with exact amounts, from every process.
+  # Reading it beats counting the same money a second time in a metric.
+  - name: Atlas database
+    uid: atlas-db
+    type: grafana-postgresql-datasource
+    url: db:5432
+    user: atlas_monitor
+    secureJsonData:
+      password: atlas-monitor-dev-password
+    jsonData:
+      database: atlas
+      sslmode: disable

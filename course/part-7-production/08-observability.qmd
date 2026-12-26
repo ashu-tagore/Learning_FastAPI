@@ -1,0 +1,370 @@
+---
+title: "7.8 Observability"
+description: "Your log says 40 ms, your user waited 32 seconds. Measure what people experience, follow one slow request step by step with OpenTelemetry and Jaeger, and write tested alerts that fire when users are hurt."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 8 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers pull and push, sampling, several processes and what all this costs.
+:::
+
+::: {.callout-note title="Analogy: thermometer, X-ray, alarm bell"}
+A nurse measures every patient's temperature, all day. One number says *that* something is wrong, and it's cheap enough to do for everybody. It never says *what*.
+
+An X-ray shows exactly where the bone is broken. It's about one patient, at one moment.
+
+And next to each bed there's an alarm bell. It has to ring when a patient is in trouble. If it also rang each time somebody sneezed, the nurses would learn to ignore it.
+
+Metrics are the thermometer, traces are the X-ray, and alerts are the bell. Lesson 4.15's logs are the patient's written notes.
+:::
+
+## The problem
+
+A message arrives:
+
+> Atlas is slow when I ask it something. Request id `old-1`.
+
+Lesson 4.15 prepared for this. Every log line carries the request's id, so you search for it:
+
+```json
+{"message": "request finished", "request_id": "old-1", "method": "POST", "path": "/ask", "status": 200, "duration_ms": 39.9}
+```
+
+Forty milliseconds, status 200. By the log, this was a good request. Here is the same request, timed from the user's side:
+
+```text
+status 200, first word 17.5 s, finished 32.5 s, 101 pieces
+```
+
+**The log was wrong by a factor of 800**, and it was wrong for the one route that people wait for. `/ask` streams its answer (lesson 6.7): the server sends the status and headers at once, then the words as the model writes them. The log line was written when the *headers* were ready.
+
+It gets worse. Stop the model server and ask again:
+
+```text
+{"code": "model_unavailable", "message": "The language model isn't reachable right now. Try again in a minute."}
+```
+
+The log says `"status": 200` for this one too. The status had already been sent when the model turned out to be gone. Every question fails, and every log line says success.
+
+So there are three things to fix. Measure what the user experiences. Find out where 32 seconds went. And hear about it before a user has to write.
+
+## Theory
+
+### Metrics: numbers over all requests
+
+A **metric** is a number with a name that changes over time. Two kinds do most of the work:
+
+- A **counter** only goes up: "answers that ended because the model was unavailable: 6". The interesting part is how fast it grows.
+- A **histogram** counts how many measurements fell into each of a few ranges, called **buckets**: "1 answer started within 1 second, 2 within 10".
+
+Why buckets, and not an average? Because averages hide people. If 95 requests take 0.1 seconds and 5 take 20 seconds, the average is 1.1 seconds, a time nobody had. A **percentile** says it properly: the 95th percentile (**p95**) is the time that 95% of requests stay under. It answers "how bad is it for the unlucky ones?", and it can be computed from the buckets.
+
+**Prometheus** is the program that collects metrics. Every 5 seconds it requests `/metrics` from the API, a page of plain text, and stores the numbers:
+
+```text
+atlas_request_seconds_count{method="POST",route="/ask",status="200"} 8.0
+atlas_answers_total{outcome="answered"} 2.0
+atlas_answers_total{outcome="model_unavailable"} 6.0
+```
+
+The parts in braces are **labels**. Every different combination of labels is stored as its own series of numbers, for as long as Prometheus runs. That gives the one rule you must not break: **a label may only have a few possible values.** A status, yes. A user id, a path with a number in it, a question: no. A thousand users would be a thousand series, times routes, times statuses.
+
+### Traces: where the time of one request went
+
+A **trace** is the story of one request. It consists of **spans**: a name, a start, an end, and the span it happened inside. "Find sources" is a span, and the SQL queries it ran are spans inside it.
+
+**OpenTelemetry** is the common standard for this. Your code makes spans with its library, and any tool that understands the standard can show them. Atlas uses **Jaeger**.
+
+### Alerts: symptoms, not causes
+
+An **alert** interrupts a person. So it should mean one thing: *somebody needs to do something now*.
+
+The common mistake is to alert on causes: "processor above 80%". The processor may be busy because everything is going well. And the next outage will have a cause you didn't think of. Alert on **symptoms**, what users notice: requests fail, answers are slow, nothing responds. There are few symptoms, and they cover causes nobody has imagined yet.
+
+There's one useful exception: protection that stopped working without anyone noticing. No user complains that backups have failed since Tuesday.
+
+```{mermaid}
+flowchart LR
+    API[API] -->|"/metrics,<br>every 5 s"| P[Prometheus]
+    DB[(Postgres)] -->|statistics| E[postgres-exporter] --> P
+    P --> R{Alert<br>rules}
+    P --> G[Grafana<br>dashboard]
+    DB -->|"cost log"| G
+    API -->|traces| J[Jaeger]
+```
+
+## In the project
+
+### Measuring the whole response
+
+Why did the log stop the clock too early? The middleware from lesson 4.15 was written with `@app.middleware("http")`. In there, `await call_next(request)` returns when the response *starts*. For a normal route that's almost the end. For a stream, it's the beginning.
+
+One level below is ASGI, the protocol between Uvicorn and the app (lesson 4.1). There, an app is a function that is finished when the *last byte* has been handed over. So the measuring moved into a small class at that level:
+
+```python
+class MeasureRequests:
+    ...
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = time.perf_counter()
+        status_code = 500  # what the client gets if the app raises
+
+        async def send_and_note_status(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = message["status"]
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_and_note_status)
+        finally:
+            seconds = time.perf_counter() - started
+            observe_request(scope, status_code, seconds)
+            ...  # the log line, as before
+```
+
+`send` is how the app hands over pieces of the response. Wrapping it lets us read the status as it passes. The next question's log line tells the truth, and has something new in it:
+
+```json
+{"request_id": "report-42", "trace_id": "235643969acc151c7efc1acf7302a4a8", "path": "/ask", "status": 200, "duration_ms": 12479.2}
+```
+
+(It's faster than 32 seconds because it was the same question again, and Ollama had kept the prompt it had already read.)
+
+### Four metrics
+
+They're all in the new `atlas/api/telemetry.py`:
+
+| Metric | Answers |
+|---|---|
+| `atlas_request_seconds` | how many requests, how slow, how many failed, by route |
+| `atlas_first_word_seconds` | how long people look at an empty screen |
+| `atlas_answers_total` | how questions ended: answered, nothing found, model unavailable |
+| `atlas_refresh_tokens_reused_total` | how often a probably stolen token was used (lesson 4.10) |
+
+The third exists because of those false 200s. The label rule shows up in this function:
+
+```python
+def observe_request(scope: Any, status: int, seconds: float) -> None:
+    # The template ("/issues/{issue_id}"), not the path: every distinct label value is a time
+    # series of its own, and a scanner trying random URLs could create millions.
+    route = getattr(scope.get("route"), "path", "unmatched")
+    REQUESTS.labels(scope["method"], route, status).observe(seconds)
+```
+
+A test asks for `/wp-admin/setup.php`, as real scanners do all day, and checks that it doesn't appear in `/metrics`.
+
+### Traces, mostly for free
+
+Since version 0.142.0 (October 2026), FastAPI can trace itself. It makes a span for every request, waits for the end of streamed responses, and does nothing until you tell OpenTelemetry where spans should go:
+
+```python
+def start_tracing(destination: SpanProcessor) -> TracerProvider:
+    """Make a trace of every request in this process. FastAPI adds its own spans to it."""
+    provider = TracerProvider(resource=Resource.create({"service.name": "atlas-api"}))
+    provider.add_span_processor(_WithoutQueryStrings())
+    provider.add_span_processor(destination)
+    trace.set_tracer_provider(provider)
+    return provider
+```
+
+Older articles add a package named `opentelemetry-instrumentation-fastapi`. Check your version first: you may not need it.
+
+What FastAPI can't know is what *your* steps are called. In `ask()`:
+
+```python
+    with tracer.start_as_current_span("find sources"):
+        sources = await session.run_sync(...)
+```
+
+And the model's work is split in two at the first word, in `observe_answer`, because the two halves have different cures. A long wait *before* the first word means the prompt is long. A long wait *after* it means the answer is long.
+
+### The slow request, explained
+
+Start everything. `OTLP_ENDPOINT` tells the API where to send its traces; without it, none are made:
+
+```bash
+OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile app --profile monitoring up -d --build
+```
+
+Ask Atlas something, open Jaeger at `http://localhost:16686`, choose `atlas-api`, and search for the attribute `request_id=report-43`. The id a user sends you is now enough to find this:
+
+```text
+start ms       ms
+       0  16796.4  POST /ask
+       1      9.3    fastapi.dependencies
+       3      2.0      SELECT users ...
+       8      1.0      SELECT repos ...
+      11     46.7    embed the question
+      58     14.1    find sources
+      59      0.6      SET LOCAL hnsw.ef_search = 50
+      61      7.1      SELECT chunks ... <=> ...
+      69      0.8      SELECT chunks ... ts_rank ...
+      70      0.3      SELECT repos.indexed_commit ...
+      71      0.6      SELECT chunks ...
+      73   6892.3    model reads the prompt
+    6965   9820.6    model writes the answer
+   16789      1.1    INSERT conversations ...
+   16790      0.6    INSERT llm_calls ...
+   16792      0.8    INSERT messages ...
+   16794      0.5    INSERT citations ...
+```
+
+Before seeing this, what would you have made faster? The vector search is a popular guess, and it's 7 ms. All database work together is about 15 ms of 16.8 seconds. The model is 99.5% of the time: 6.9 seconds of reading and 9.8 of writing.
+
+So now you can choose. Fewer sources would shorten the reading (lesson 6.7 uses five). A shorter answer would shorten the writing. A better index would change nothing anyone could notice.
+
+### What must not be in there
+
+Traces are copied to another system, and more people look at them than at the database. The rule from lesson 4.15 holds: nothing a user typed. Two places broke it.
+
+FastAPI records what follows the `?` in the URL. For `/search?q=...`, that's what somebody searched for. `_WithoutQueryStrings` replaces it before a span goes anywhere.
+
+The ready-made package for SQL spans was the second. SQL text is safe, because Atlas sends values separately (lesson 3.8). But when a query *fails*, that package stores the database's error message, and Postgres quotes values in those: `Key (email)=(ada@example.com) already exists`. Atlas makes its SQL spans itself, with three SQLAlchemy events, and keeps only the error's type. A test makes a query fail with an email address in it, then checks that the span doesn't contain it.
+
+### Alerts, with tests
+
+The rules are in `atlas/monitoring/alerts.yml`. This is the one that catches the false 200s:
+
+```yaml
+      - alert: AnswersFailing
+        expr: |
+          sum(rate(atlas_answers_total{outcome="model_unavailable"}[5m]))
+            / sum(rate(atlas_answers_total[5m])) > 0.2
+        for: 2m
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of questions get no answer"
+          first_step: Is the model server up? docker compose logs ollama
+```
+
+`rate(...[5m])` is how fast a counter grew over the last five minutes. `for: 2m` waits before it fires, so a restart doesn't wake anyone. And each alert has a `first_step`, because at three in the morning you want to be told where to look.
+
+I stopped Ollama and asked six questions. Prometheus answered:
+
+```text
+AnswersFailing  pending  since 15:18:42  75% of questions get no answer
+AnswersFailing  firing   since 15:18:42  75% of questions get no answer
+```
+
+Every one of those requests had status 200. (75%, because two earlier questions had been answered in the same five minutes.)
+
+The other symptom alerts are `ApiDown`, `RequestsFailing`, `RequestsSlow` and `AnswersSlow`. The exceptions, for protection that stopped, keep promises from earlier lessons: `BackupsFailing` (7.6), `RefreshTokenReused` (4.10), and `ReplicaNotFollowing` (7.5). A disconnected replica reports no lag at all, so that rule asks whether it is *connected*. And `DatabaseUnmonitored` watches the watcher, because without the exporter, two of these can never fire.
+
+An alert rule is code that runs for the first time during an outage. That's a bad moment to find a mistake, so these have tests: invented numbers, and the alerts they should cause.
+
+```yaml
+  - name: a model that is down is noticed although every status is 200
+    interval: 1m
+    input_series:
+      - series: atlas_request_seconds_count{route="/ask", status="200"}
+        values: 0+6x20
+      - series: atlas_answers_total{outcome="answered"}
+        values: 0+3x20
+      - series: atlas_answers_total{outcome="model_unavailable"}
+        values: 0+3x20
+    alert_rule_test:
+      - alertname: RequestsFailing
+        eval_time: 10m
+        exp_alerts: []
+      - alertname: AnswersFailing
+        ...
+```
+
+`0+3x20` means: start at 0 and add 3, twenty times. `promtool`, which comes with Prometheus, runs them in under a second, and CI does so on every push. One mistake would get past it: a rule about a metric whose name is misspelt is valid, and silent forever. A Python test compares every name in the rules and the dashboard with what `/metrics` really offers.
+
+### The dashboard, and what the models cost
+
+Grafana, at `http://localhost:3000`, draws it all on one page: requests, failures, the slowest 5% by route, waiting time, how answers ended, database connections.
+
+The cost of the models is there too, per day and per purpose, and it doesn't come from a metric. The table `llm_calls` (lesson 6.2) already has every call from every process, with exact amounts. Counting the same money twice would only give you two numbers that disagree. So Grafana reads the table.
+
+Be careful with that: whoever can open Grafana can send *any* SQL through its connection. It gets an account of its own, `atlas_monitor`, that can read statistics and two tables. Asked for more, Postgres refuses:
+
+```text
+SELECT email FROM users
+ERROR: permission denied for table users (SQLSTATE 42501)
+```
+
+With a local model, the cost panel shows zero dollars. That's correct, and it's a reason to look at the tokens next to it: they show what the same use would cost with a paid model.
+
+## Trade-offs *(deep dive)*
+
+**Pull or push.** Prometheus *fetches* metrics, so it also notices when the API doesn't answer: `ApiDown` comes free. Traces are *pushed*. Pushing metrics suits things that don't live long enough to be asked, such as a command.
+
+**Several processes.** The compose setup runs one API process. With `--workers 8` (lesson 7.7), each process counts for itself, and each visit to `/metrics` reaches a random one: the numbers would jump around. Then run eight containers with one process each, which Prometheus sees separately, or use the library's multiprocess mode.
+
+**Who can read `/metrics`?** Here, anyone who can reach the API. It holds no personal data, but it does show how busy you are and what your routes are called. On a public host, block it at the proxy (lesson 7.14).
+
+**If Jaeger is down.** Spans are sent in batches from a background thread, so requests don't wait. Forty requests had a median of 5.2 ms with Jaeger running and 4.7 ms with it stopped: no difference you could measure. The log gets warnings, and those traces are lost.
+
+**Keeping every trace.** Atlas does. With a thousand requests per second you'd keep a sample, for example 1%, plus all that failed or were slow. The metrics still count everything.
+
+**An alert has to reach somebody.** These show up on Prometheus's Alerts page, which nobody looks at during the night. **Alertmanager** sends them to email, chat or a phone. Atlas has no one on call, so it stops here. A real service doesn't.
+
+**When not to bother.** This is four more services, for one API. For a small app, the honest log line and a check from outside that `/ready` answers would find most outages. Add traces when you have a question that logs can't answer.
+
+## Common mistakes
+
+- **Timing a streamed response with `@app.middleware("http")`.** It measures the time to the headers.
+- **Trusting the status for a stream.** It's sent before the work is done. Count how the work *ended*.
+- **A label with unlimited values.** Ids, emails and raw paths fill Prometheus's memory.
+- **Averages.** They describe a user who doesn't exist. Use percentiles.
+- **Alerts on causes.** A busy processor isn't a problem. Slow answers are.
+- **A counter that appears with the first failure.** Prometheus needs a "before" to see growth. Create the label values at startup, so they begin at 0.
+- **Assuming that a tracing library is private by default.** Search a real trace for something you typed.
+
+## Check yourself
+
+**1.** The dashboard says p95 for `/search` is 0.3 seconds. A user says search takes 8 seconds. Who is right?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Possibly both. p95 says nothing about the slowest 5%, and this user may be in it every time, for example with an unusual filter. Ask for the request id and open the trace. It may also be time the server never sees: their network, or the browser.
+:::
+
+**2.** Why isn't there an alert for "Ollama is down"?
+
+::: {.callout-tip collapse="true" title="Answer"}
+That's a cause. `AnswersFailing` catches it, and also a wrong model name, a full disk on the model server, or an expired API key with a paid provider. It also stays quiet if Ollama is down and nobody is asking anything. Its `first_step` names the most likely cause.
+:::
+
+**3.** A colleague adds the label `user_id` to `atlas_request_seconds`, to see who has slow requests. What do you suggest?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Every user would multiply the number of series, and each histogram has 17 buckets. Put it on the *trace* instead (as an id, not an email address): a trace is stored once, however different its values are. Metrics tell you that some requests are slow, traces tell you whose.
+:::
+
+## Exercise
+
+The team wants to know how long background jobs wait before a worker starts them. "A sync waited 40 minutes" is a symptom users notice: their issues are out of date.
+
+Decide first: metric, trace, log or SQL query? Then write the alert's condition in words, with a threshold and a waiting time, and say what it should do when there are no jobs at all.
+
+::: {.callout-tip collapse="true" title="Solution"}
+The answer is already in the database: `jobs` has `status` and `created_at`, and the dashboard's last panel shows the oldest waiting job. A SQL query is enough to *look* at it.
+
+An alert needs a number that Prometheus can collect. What to measure matters: a histogram of waiting times, observed when a job *starts*, stays silent in the worst case, when the worker is dead and no job ever starts. The same trap as the replica that reports no lag. Measure the **age of the oldest waiting job** instead, which keeps growing while nothing happens:
+
+```sql
+SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0) FROM jobs WHERE status = 'queued';
+```
+
+`coalesce` gives 0 when there are no jobs, so "nothing to do" looks healthy, and a *missing* number still means something is broken.
+
+The condition: the oldest queued job is older than 15 minutes (the time between two syncs, lesson 5.2), for 5 minutes. A sensible place to export it is the scheduler, a single long-running process that already reads this table. And if the scheduler itself is gone, `up == 0` says so.
+:::
+
+## Stretch
+
+- Put `input_tokens` and `output_tokens` on the span "model writes the answer". Ask five questions of different lengths and compare the tokens with the two times. How many tokens per second does your machine read, and how many does it write?
+- The trace ends where the queue begins. Send the trace's id along with a job (OpenTelemetry calls this *context propagation*), so that `POST /repos` and the worker's sync show up in one trace.
+- Add Alertmanager to compose and let it call a small script of yours. Then stop the API and time how long the message takes to arrive. Which of the waits in between would you shorten?
+
+## What changed in the project
+
+New `atlas/api/telemetry.py`: metrics, tracing, and what is kept out of both. `app.py`: `MeasureRequests` logs and measures whole responses, and `GET /metrics`. `routes/ask.py` names its steps; `routes/auth.py` counts reused refresh tokens. `logs.py`: a `trace_id` in every line, and Uvicorn's lines are JSON too, as promised in 4.15. `config.py`: `OTLP_ENDPOINT`. New `atlas/monitoring/`: Prometheus's configuration, nine alert rules with tests, and the Grafana dashboard. `postgres/monitoring-role.sql`: a read-only account. `compose.yml`: a `monitoring` profile. CI tests the alert rules. New `tests/test_telemetry.py`. Commit: `feat: Added metrics, traces, a dashboard and tested alerts`.

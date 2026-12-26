@@ -69,5 +69,8 @@ class ApiSettings(Settings):
     github_client_secret: SecretStr | None = None
     # Where the ready-made web interface lives on disk; unset to serve the API only.
     web_dir: str | None = None
+    # Where traces go, over the OpenTelemetry protocol (lesson 7.8), for example
+    # http://localhost:4318. Unset or empty: no traces are made.
+    otlp_endpoint: str | None = None
     # Shared with GitHub when creating the webhook (lesson 5.2). Unset disables the route.
     github_webhook_secret: SecretStr | None = None

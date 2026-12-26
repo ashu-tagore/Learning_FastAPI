@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D37. Observability as built in 7.8 (2026-12-26)
+**Decision:** metrics are pulled by Prometheus from `GET /metrics` (`prometheus-client`); traces use FastAPI's built-in OpenTelemetry support plus Atlas's own spans, sent to Jaeger only when `OTLP_ENDPOINT` is set; LLM cost is read by Grafana from `llm_calls`, not counted in a metric. Alerts are on symptoms, plus protection that has silently stopped, and are unit-tested in CI. Neither metrics nor traces hold what a user typed.
+**Why:** the 4.15 request log measured `/ask` to its headers (39.9 ms logged, 32.5 s real) and showed 200 for failed answers. FastAPI's own spans follow streamed responses to the end.
+**Rejected:** `opentelemetry-instrumentation-fastapi` (duplicates what FastAPI now does) and `-sqlalchemy` (stores database error messages, which can quote values); Grafana's Jaeger data source (Grafana 13.4.1 can't read Jaeger 2.23.0's API); Alertmanager (nobody is on call; explained in the lesson).
+**Consequence:** metrics cover the API process only; the worker is visible through the `jobs` table and its logs.
+
 ### D36. Lessons go straight to `main` (2026-12-26)
 **Decision:** from lesson 7.4 on, finished lessons and their code are pushed directly to `main`, without a branch or pull request. The local checks (tests, lint, types, page generation) pass before every push, CI runs on `main` after it, and work pauses every two to four lessons for the owner to read and steer.
 **Why:** the owner's call: one person reviews the course, and branches slowed it down.

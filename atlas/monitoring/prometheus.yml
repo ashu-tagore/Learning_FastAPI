@@ -1,0 +1,15 @@
+# Prometheus collects the numbers and checks the alert rules (lesson 7.8).
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: atlas-api
+    static_configs:
+      - targets: ["api:8000"]
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]

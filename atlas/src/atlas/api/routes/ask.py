@@ -54,6 +54,7 @@ from atlas.api.schemas import (
     MessageOut,
     SourceOut,
 )
+from atlas.api.telemetry import ANSWERS, observe_answer, tracer
 from atlas.llm import ChatResult, LLMError, TextDelta
 from atlas.llm.calls import record
 from atlas.models import Citation, Conversation, Feedback, Message, Repo
@@ -134,14 +135,18 @@ async def ask(
     await session.commit()
     try:
         # Both model clients are synchronous: threads keep them off the event loop.
-        query_vector = (await run_in_threadpool(embedder.embed, [search_text], "query"))[0]
+        with tracer.start_as_current_span("embed the question"):
+            query_vector = (await run_in_threadpool(embedder.embed, [search_text], "query"))[0]
     except LLMError:
         yield model_unavailable()
         return
 
-    sources = await session.run_sync(
-        lambda sync: find_sources(sync, target.repo, body.question, query_vector, embedder.model)
-    )
+    with tracer.start_as_current_span("find sources"):
+        sources = await session.run_sync(
+            lambda sync: find_sources(
+                sync, target.repo, body.question, query_vector, embedder.model
+            )
+        )
     await session.commit()
     yield ServerSentEvent(
         event="sources", data=[source_out(target.repo, source) for source in sources]
@@ -152,11 +157,14 @@ async def ask(
     if not sources:
         # No citation, no claim: nothing relevant was found, so no model is asked to guess.
         parts.append(NOT_FOUND)
+        ANSWERS.labels("not_found").inc()
         yield ServerSentEvent(event="delta", data={"text": NOT_FOUND})
     else:
         request = answer_request(body.question, sources, target.history)
         try:
-            async for event in iterate_in_threadpool(chat.stream(request)):
+            async for event in iterate_in_threadpool(
+                observe_answer(chat.stream(request), request.purpose)
+            ):
                 if isinstance(event, TextDelta):
                     parts.append(event.text)
                     yield ServerSentEvent(event="delta", data={"text": event.text})
@@ -174,6 +182,7 @@ async def ask(
 
 
 def model_unavailable() -> ServerSentEvent:
+    ANSWERS.labels("model_unavailable").inc()
     message = "The language model isn't reachable right now. Try again in a minute."
     return ServerSentEvent(event="error", data={"code": "model_unavailable", "message": message})
 
@@ -383,7 +392,9 @@ async def explain(
     parts: list[str] = []
     result: ChatResult | None = None
     try:
-        async for event in iterate_in_threadpool(chat.stream(request)):
+        async for event in iterate_in_threadpool(
+            observe_answer(chat.stream(request), request.purpose)
+        ):
             if isinstance(event, TextDelta):
                 parts.append(event.text)
                 yield ServerSentEvent(event="delta", data={"text": event.text})

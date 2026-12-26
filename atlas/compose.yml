@@ -208,6 +208,9 @@ services:
       DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@pgbouncer:6432/atlas
       # If the replica isn't running, the API reads from db instead (lesson 7.5).
       REPLICA_DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@db-replica:5432/atlas
+      # Where traces go; empty means none are made. With the monitoring profile (7.8):
+      #   OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile app --profile monitoring up -d
+      OTLP_ENDPOINT: ${OTLP_ENDPOINT:-}
       # The web UI is mounted from the repository here, so edits show without a rebuild.
       WEB_DIR: /web
     volumes:
@@ -255,7 +258,72 @@ services:
     environment: *atlas-environment
     depends_on: *after-migrations
 
+  # ---------- Watching it (lesson 7.8) ----------
+
+  # Collects metrics every 5 seconds and checks the alert rules: http://localhost:9090
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v3.17.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring:/etc/prometheus:ro
+      - atlas-metrics:/prometheus
+
+  # Receives traces and shows them: http://localhost:16686. Kept in memory: a restart
+  # forgets them, which is fine for development.
+  jaeger:
+    profiles: ["monitoring"]
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4318:4318"
+
+  # Dashboards: http://localhost:3000. Anyone who can reach it may look, without signing
+  # in; it listens on this machine only.
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_SECURITY_ADMIN_PASSWORD: atlas-dev-password
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+
+  # Turns Postgres's own statistics (lessons 7.3 to 7.6) into metrics.
+  postgres-exporter:
+    profiles: ["monitoring"]
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    environment:
+      DATA_SOURCE_NAME: postgresql://atlas_monitor:atlas-monitor-dev-password@db:5432/atlas?sslmode=disable
+    depends_on:
+      monitoring-role:
+        condition: service_completed_successfully
+
+  # Creates the read-only account the two services above use, then exits.
+  monitoring-role:
+    profiles: ["monitoring"]
+    image: pgvector/pgvector:pg17
+    entrypoint: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/etc/atlas/monitoring-role.sql"]
+    environment:
+      PGHOST: db
+      PGUSER: atlas
+      PGPASSWORD: atlas-dev-password
+    volumes:
+      - ./postgres:/etc/atlas:ro
+    # Until the migrations have created the tables it grants access to.
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
+  atlas-metrics:
   atlas-repos:
   atlas-db:
   atlas-replica:

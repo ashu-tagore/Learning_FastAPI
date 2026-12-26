@@ -30,6 +30,8 @@ cd atlas && docker compose --profile pooler up -d          # PgBouncer on port 6
 cd atlas && docker compose run --rm backup                 # base backup; WAL is archived continuously (7.6)
 cd atlas && RESTORE_TO="2026-12-26 14:30:00+00" docker compose up -d --wait --force-recreate --renew-anon-volumes db-restored  # restore next to the original, port 5434 (7.6)
 cd atlas && docker compose --profile app up -d --build     # the whole system from the production image (7.1)
+cd atlas && OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile app --profile monitoring up -d  # plus Prometheus :9090, Grafana :3000, Jaeger :16686 (7.8)
+cd atlas && docker compose --profile monitoring run --rm --no-deps --entrypoint promtool prometheus test rules /etc/prometheus/alerts_test.yml  # alert rule tests (7.8)
 cd atlas && docker build -t atlas .                        # the production image alone (7.1)
 export TEST_DATABASE_URL=postgresql+psycopg://atlas:atlas-dev-password@localhost:5432/atlas_test
 export TEST_REDIS_URL=redis://localhost:6379/15             # queue, cache, stream tests (Part 5 onward)

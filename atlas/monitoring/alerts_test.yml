@@ -1,0 +1,134 @@
+# Invented measurements, and which alerts they should raise (lesson 7.8). Run with:
+#   docker compose --profile monitoring run --rm --no-deps --entrypoint promtool prometheus test rules /etc/prometheus/alerts_test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+# "0+30x20" means: start at 0, add 30 every interval, 20 times.
+tests:
+  - name: one failure in ten is an outage, but only after two minutes
+    interval: 1m
+    input_series:
+      - series: atlas_request_seconds_count{route="/issues", status="200"}
+        values: 0+90x20
+      - series: atlas_request_seconds_count{route="/issues", status="500"}
+        values: 0+10x20
+    alert_rule_test:
+      - alertname: RequestsFailing
+        eval_time: 2m
+        exp_alerts: []
+      - alertname: RequestsFailing
+        eval_time: 10m
+        exp_alerts:
+          - exp_annotations:
+              summary: 10% of requests fail
+              first_step: Search the API's log for level ERROR; its trace_id opens the trace
+
+  - name: a single failure at night wakes nobody
+    interval: 1m
+    input_series:
+      - series: atlas_request_seconds_count{route="/issues", status="200"}
+        values: 0+1x20
+      - series: atlas_request_seconds_count{route="/issues", status="500"}
+        values: 0 0 0 0 0 1x15
+    alert_rule_test:
+      - alertname: RequestsFailing
+        eval_time: 9m
+        exp_alerts: []
+
+  - name: a model that is down is noticed although every status is 200
+    interval: 1m
+    input_series:
+      - series: atlas_request_seconds_count{route="/ask", status="200"}
+        values: 0+6x20
+      - series: atlas_answers_total{outcome="answered"}
+        values: 0+3x20
+      - series: atlas_answers_total{outcome="model_unavailable"}
+        values: 0+3x20
+    alert_rule_test:
+      - alertname: RequestsFailing
+        eval_time: 10m
+        exp_alerts: []
+      - alertname: AnswersFailing
+        eval_time: 10m
+        exp_alerts:
+          - exp_annotations:
+              summary: 50% of questions get no answer
+              first_step: Is the model server up? docker compose logs ollama
+
+  - name: long answers don't count as slow requests
+    interval: 1m
+    input_series:
+      - series: atlas_request_seconds_bucket{route="/ask", le="1"}
+        values: 0x20
+      - series: atlas_request_seconds_bucket{route="/ask", le="60"}
+        values: 0+10x20
+      - series: atlas_request_seconds_bucket{route="/ask", le="+Inf"}
+        values: 0+10x20
+    alert_rule_test:
+      - alertname: RequestsSlow
+        eval_time: 15m
+        exp_alerts: []
+
+  - name: slow requests are noticed
+    interval: 1m
+    input_series:
+      - series: atlas_request_seconds_bucket{route="/search", le="1"}
+        values: 0x20
+      - series: atlas_request_seconds_bucket{route="/search", le="2.5"}
+        values: 0+100x20
+      - series: atlas_request_seconds_bucket{route="/search", le="+Inf"}
+        values: 0+100x20
+    alert_rule_test:
+      - alertname: RequestsSlow
+        eval_time: 15m
+        exp_alerts:
+          - exp_annotations:
+              summary: One request in 20 takes longer than 2.425s
+              first_step: Find the slow route on the Atlas dashboard, then a slow trace of it
+
+  - name: answers that keep people waiting are noticed
+    interval: 1m
+    input_series:
+      - series: atlas_first_word_seconds_bucket{purpose="answer", le="60"}
+        values: 0x25
+      - series: atlas_first_word_seconds_bucket{purpose="answer", le="120"}
+        values: 0+10x25
+      - series: atlas_first_word_seconds_bucket{purpose="answer", le="+Inf"}
+        values: 0+10x25
+    alert_rule_test:
+      - alertname: AnswersSlow
+        eval_time: 20m
+        exp_alerts:
+          - exp_annotations:
+              summary: One question in 20 waits 1m 57s for a first word
+              first_step: Open a slow trace of POST /ask and see which step grew
+
+  - name: the API, the replica, the archive and the monitoring itself
+    interval: 1m
+    input_series:
+      - series: up{job="atlas-api"}
+        values: 0x10
+      - series: up{job="postgres"}
+        values: 0x10
+      - series: pg_replication_slots_active{slot_name="atlas_replica"}
+        values: 0x10
+      - series: pg_stat_archiver_failed_count
+        values: 0+3x10
+      - series: atlas_refresh_tokens_reused_total
+        values: 0 0 1x8
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="ApiDown"}'
+            value: 1
+          - labels: '{alertname="DatabaseUnmonitored"}'
+            value: 1
+          - labels: '{alertname="ReplicaNotFollowing"}'
+            value: 1
+          - labels: '{alertname="BackupsFailing"}'
+            value: 1
+          - labels: '{alertname="RefreshTokenReused"}'
+            value: 1

@@ -16,6 +16,7 @@ from atlas import github_oauth
 from atlas.api.deps import SessionDep, SettingsDep
 from atlas.api.errors import ApiError
 from atlas.api.schemas import RefreshRequest, TokenPair, UserCreate, UserOut, normalise_email
+from atlas.api.telemetry import STOLEN_TOKENS
 from atlas.config import ApiSettings
 from atlas.github import GitHubError
 from atlas.models import RefreshToken, User
@@ -128,6 +129,7 @@ async def refresh(body: RefreshRequest, session: SessionDep, settings: SettingsD
             .values(revoked_at=now)
         )
         await session.commit()
+        STOLEN_TOKENS.inc()
         raise rejected
 
     has_expired = stored.expires_at <= now

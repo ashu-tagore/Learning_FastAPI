@@ -10,13 +10,19 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
+from opentelemetry import trace
+
 # Set by the API's middleware for each request. A ContextVar is per request even when many
 # requests run at once on one event loop, so code deep inside a request never has to pass
 # the id along: every log line made while handling it picks the id up automatically.
 current_request_id: ContextVar[str | None] = ContextVar("current_request_id", default=None)
 
 # Attributes every log record has; anything else on a record came from extra={...}.
-_STANDARD_ATTRIBUTES = set(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+_STANDARD_ATTRIBUTES = set(vars(logging.makeLogRecord({}))) | {
+    "message",
+    "asctime",
+    "color_message",  # Uvicorn's copy of its message for terminals
+}
 
 
 class JsonFormatter(logging.Formatter):
@@ -44,6 +50,8 @@ def configure_logging(level: str = "INFO") -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     logger.addHandler(handler)
+    # Uvicorn's own lines too (startup, crashes), so every line of the log is JSON (7.8).
+    logging.getLogger("uvicorn").handlers = [handler]
     # A record factory reaches every logger, including child loggers like "atlas.api"
     # and any handler (pytest's included), which a filter on one logger wouldn't.
     previous_factory = logging.getLogRecordFactory()
@@ -52,6 +60,9 @@ def configure_logging(level: str = "INFO") -> None:
         # Runs when the record is made, while the request's context is still current.
         record = previous_factory(*args, **kwargs)
         record.request_id = current_request_id.get()
+        span = trace.get_current_span().get_span_context()
+        if span.is_valid:  # not when tracing is off, or outside a request
+            record.trace_id = trace.format_trace_id(span.trace_id)
         return record
 
     logging.setLogRecordFactory(record_with_request_id)

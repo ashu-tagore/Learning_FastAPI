@@ -19,10 +19,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from opentelemetry import trace
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from atlas import __version__
 from atlas.api.deps import SessionDep
@@ -42,6 +45,13 @@ from atlas.api.routes import (
     webhooks,
 )
 from atlas.api.schemas import ErrorResponse
+from atlas.api.telemetry import (
+    is_a_probe,
+    observe_request,
+    send_to,
+    start_tracing,
+    trace_queries,
+)
 from atlas.config import ApiSettings
 from atlas.llm.calls import make_chat, make_embeddings
 from atlas.logs import configure_logging, current_request_id
@@ -50,6 +60,47 @@ from atlas.snapshots import SnapshotStore, make_s3_client
 from atlas.timeouts import API_LIMITS, REPLICA_LIMITS, is_worth_retrying
 
 logger = logging.getLogger("atlas.api")
+
+
+class MeasureRequests:
+    """Log and count every request once its whole response has been sent (lesson 7.8).
+
+    Written against ASGI itself, not with @app.middleware("http"): there, a response comes
+    back as soon as its headers are ready, before a streamed answer has a single word.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = time.perf_counter()
+        status_code = 500  # what the client gets if the app raises
+
+        async def send_and_note_status(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = message["status"]
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_and_note_status)
+        finally:
+            seconds = time.perf_counter() - started
+            observe_request(scope, status_code, seconds)
+            # Path only, never the query string or body: they can hold tokens and passwords.
+            logger.info(
+                "request finished",
+                extra={
+                    "method": scope["method"],
+                    "path": scope["path"],
+                    "status": status_code,
+                    "duration_ms": round(seconds * 1000, 1),
+                },
+            )
 
 
 def error_body(
@@ -79,6 +130,10 @@ def create_app(
     settings = settings or ApiSettings()  # type: ignore[call-arg]  # values come from the environment
     configure_logging()
 
+    tracer_provider = None
+    if settings.otlp_endpoint:
+        tracer_provider = start_tracing(send_to(settings.otlp_endpoint))
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Runs once at startup: one engine (and its connection pool) for the whole process.
@@ -98,6 +153,10 @@ def create_app(
             app.state.replica_session_factory = async_sessionmaker(
                 replica_engine, expire_on_commit=False
             )
+        if tracer_provider is not None:
+            trace_queries(engine)
+            if replica_engine is not None:
+                trace_queries(replica_engine)
         # Connects lazily, on the first send: the API starts even while Redis is down.
         redis_client = redis.Redis.from_url(settings.redis_url)
         app.state.queue = RedisQueue(redis_client)
@@ -119,12 +178,15 @@ def create_app(
             await replica_engine.dispose()
         redis_client.close()
         await async_redis.aclose()
+        if tracer_provider is not None:
+            tracer_provider.shutdown()  # sends the last traces
 
     app = FastAPI(
         title="Atlas API",
         version=__version__,
         description="Search a codebase and its issues. Part of Zero to Production in FastAPI.",
         lifespan=lifespan,
+        telemetry={"exclude": is_a_probe},
     )
     app.state.settings = settings
     app.state.github_transport = github_transport
@@ -138,26 +200,15 @@ def create_app(
         # Not reset afterwards: each request runs in its own copy of the context, and the
         # crash handler, which runs after this middleware has finished, still needs the id.
         current_request_id.set(request.state.request_id)
-        started = time.perf_counter()
-        status_code = 500  # what the client gets if call_next raises
-        try:
-            response = await call_next(request)
-            status_code = response.status_code
-            response.headers["X-Request-ID"] = request.state.request_id
-            return response
-        finally:
-            # Path only, never the query string or body: they can hold tokens and passwords.
-            logger.info(
-                "request finished",
-                extra={
-                    "method": request.method,
-                    "path": request.url.path,
-                    "status": status_code,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-                },
-            )
+        # On the trace too: an error report quotes this id, and it finds the trace.
+        trace.get_current_span().set_attribute("request_id", request.state.request_id)
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request.state.request_id
+        return response
 
-    # Added after request_id, so it wraps it: CORS headers are on every response, errors included.
+    app.add_middleware(MeasureRequests)
+
+    # Added last, so it wraps the others: CORS headers are on every response, errors included.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -225,6 +276,11 @@ def create_app(
                 "The database is unreachable",
             ) from None
         return {"status": "ready"}
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        """Every metric's current value, in the text format Prometheus reads."""
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     for module in (
         auth,
