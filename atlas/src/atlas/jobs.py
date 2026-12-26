@@ -167,14 +167,16 @@ def _requeue(
     ctx: WorkerContext, job: Job, error: str, delay: float, undo_attempt: bool = False
 ) -> None:
     attempts = job.attempts - 1 if undo_attempt else job.attempts
+    delay = max(delay, 0)
+    due_at = datetime.now(UTC) + timedelta(seconds=delay)
     with ctx.session_factory() as session, session.begin():
         session.execute(
             update(Job)
             .where(Job.id == job.id)
-            .values(status="queued", attempts=attempts, last_error=error)
+            .values(status="queued", attempts=attempts, last_error=error, due_at=due_at)
         )
     # After the commit: a worker receiving this id must find the job queued again.
-    ctx.queue.send(job.id, delay_seconds=max(delay, 0))
+    ctx.queue.send(job.id, delay_seconds=delay)
 
 
 def _mark_dead(ctx: WorkerContext, job: Job, error: str) -> None:

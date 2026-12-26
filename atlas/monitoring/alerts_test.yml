@@ -88,6 +88,26 @@ tests:
               summary: One request in 20 takes longer than 2.425s
               first_step: Find the slow route on the Atlas dashboard, then a slow trace of it
 
+  - name: search that has fallen back to words is noticed, although it answers
+    interval: 1m
+    input_series:
+      - series: atlas_dependency_calls_total{dependency="embeddings", outcome="ok"}
+        values: 0x20
+      - series: atlas_dependency_calls_total{dependency="embeddings", outcome="failed"}
+        values: 0+1x20
+      - series: atlas_dependency_calls_total{dependency="embeddings", outcome="refused"}
+        values: 0+9x20
+    alert_rule_test:
+      - alertname: SearchDegraded
+        eval_time: 4m
+        exp_alerts: []
+      - alertname: SearchDegraded
+        eval_time: 12m
+        exp_alerts:
+          - exp_annotations:
+              summary: 100% of searches can't search by meaning
+              first_step: Is the model server up? docker compose logs ollama
+
   - name: answers that keep people waiting are noticed
     interval: 1m
     input_series:

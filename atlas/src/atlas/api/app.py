@@ -30,6 +30,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from atlas import __version__
 from atlas.api.deps import SessionDep
 from atlas.api.errors import ApiError
+from atlas.api.guard import Guard
 from atlas.api.limits import RateLimiter, ResponseCache
 from atlas.api.routes import (
     ask,
@@ -190,6 +191,10 @@ def create_app(
     )
     app.state.settings = settings
     app.state.github_transport = github_transport
+    # Two guards, because one can fail without the other: embeddings always come from Ollama,
+    # answers perhaps from Claude (lesson 7.9).
+    app.state.embedding_guard = Guard("embeddings")
+    app.state.chat_guard = Guard("chat")
 
     @app.middleware("http")
     async def request_id(

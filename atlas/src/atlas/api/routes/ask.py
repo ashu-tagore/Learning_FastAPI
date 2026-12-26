@@ -24,7 +24,6 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from atlas.answer import (
     NOT_FOUND,
@@ -38,7 +37,14 @@ from atlas.answer import (
     github_url,
     retrieval_text,
 )
-from atlas.api.deps import ChatDep, CurrentUser, EmbedderDep, SessionDep
+from atlas.api.deps import (
+    ChatDep,
+    ChatGuardDep,
+    CurrentUser,
+    EmbedderDep,
+    EmbeddingGuardDep,
+    SessionDep,
+)
 from atlas.api.errors import ApiError
 from atlas.api.limits import limit_per_user
 from atlas.api.schemas import (
@@ -126,7 +132,9 @@ async def ask(
     target: Annotated[AskTarget, Depends(ask_target)],
     session: SessionDep,
     embedder: EmbedderDep,
+    embedding_guard: EmbeddingGuardDep,
     chat: ChatDep,
+    chat_guard: ChatGuardDep,
 ) -> AsyncIterator[ServerSentEvent]:
     """Answer a question from the indexed code, streaming the answer as it is written."""
     search_text = retrieval_text(body.question, target.history)
@@ -134,9 +142,8 @@ async def ask(
     # being written never holds up a migration, or a pooled connection (lesson 7.4).
     await session.commit()
     try:
-        # Both model clients are synchronous: threads keep them off the event loop.
         with tracer.start_as_current_span("embed the question"):
-            query_vector = (await run_in_threadpool(embedder.embed, [search_text], "query"))[0]
+            query_vector = (await embedding_guard.run(embedder.embed, [search_text], "query"))[0]
     except LLMError:
         yield model_unavailable()
         return
@@ -162,7 +169,7 @@ async def ask(
     else:
         request = answer_request(body.question, sources, target.history)
         try:
-            async for event in iterate_in_threadpool(
+            async for event in chat_guard.stream(
                 observe_answer(chat.stream(request), request.purpose)
             ):
                 if isinstance(event, TextDelta):
@@ -379,6 +386,7 @@ async def explain(
     target: Annotated[FileToExplain, Depends(file_to_explain)],
     session: SessionDep,
     chat: ChatDep,
+    chat_guard: ChatGuardDep,
 ) -> AsyncIterator[ServerSentEvent]:
     """Explain one file from its own chunks, streamed like an answer, with citations."""
     sources = target.sources
@@ -392,9 +400,7 @@ async def explain(
     parts: list[str] = []
     result: ChatResult | None = None
     try:
-        async for event in iterate_in_threadpool(
-            observe_answer(chat.stream(request), request.purpose)
-        ):
+        async for event in chat_guard.stream(observe_answer(chat.stream(request), request.purpose)):
             if isinstance(event, TextDelta):
                 parts.append(event.text)
                 yield ServerSentEvent(event="delta", data={"text": event.text})

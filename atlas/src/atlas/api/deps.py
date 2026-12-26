@@ -16,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from atlas.api.errors import ApiError
+from atlas.api.guard import Guard
 from atlas.config import ApiSettings
 from atlas.llm import ChatProvider, EmbeddingProvider
 from atlas.models import User
@@ -77,6 +78,16 @@ def get_chat(request: Request) -> ChatProvider:
     return chat
 
 
+def get_embedding_guard(request: Request) -> Guard:
+    guard: Guard = request.app.state.embedding_guard
+    return guard
+
+
+def get_chat_guard(request: Request) -> Guard:
+    guard: Guard = request.app.state.chat_guard
+    return guard
+
+
 def get_snapshots(request: Request) -> SnapshotStore:
     snapshots: SnapshotStore = request.app.state.snapshots
     return snapshots
@@ -88,6 +99,8 @@ ReplicaSessionDep = Annotated[AsyncSession, Depends(get_replica_session)]
 QueueDep = Annotated[JobQueue, Depends(get_queue)]
 SnapshotsDep = Annotated[SnapshotStore, Depends(get_snapshots)]
 EmbedderDep = Annotated[EmbeddingProvider, Depends(get_embedder)]
+EmbeddingGuardDep = Annotated[Guard, Depends(get_embedding_guard)]
+ChatGuardDep = Annotated[Guard, Depends(get_chat_guard)]
 ChatDep = Annotated[ChatProvider, Depends(get_chat)]
 
 

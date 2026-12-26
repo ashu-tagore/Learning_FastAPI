@@ -5,6 +5,7 @@ It uses both protections GitHub's documentation strongly recommends: `state` aga
 forged callbacks, and PKCE so an intercepted code is useless without the verifier.
 """
 
+import asyncio
 import base64
 import hashlib
 import secrets
@@ -17,6 +18,11 @@ from atlas.github import GITHUB_API, GitHubError
 
 AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 TOKEN_URL = "https://github.com/login/oauth/access_token"
+
+
+# For both requests together. httpx's own timeout starts again with every piece received, so
+# a server that sends one byte every few seconds could keep someone waiting for ever.
+SIGN_IN_SECONDS = 10
 
 
 @dataclass(frozen=True)
@@ -59,7 +65,29 @@ async def exchange_code(
     code_verifier: str,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> GitHubIdentity:
-    """Swap the one-time code for an access token, then ask GitHub who it belongs to."""
+    """Swap the one-time code for an access token, then ask GitHub who it belongs to.
+
+    Never retried: the code works once. If the answer got lost, GitHub may have used it, and
+    the person has to click "Sign in" again (lesson 7.9).
+    """
+    try:
+        async with asyncio.timeout(SIGN_IN_SECONDS):
+            return await _exchange(
+                code, client_id, client_secret, redirect_uri, code_verifier, transport
+            )
+    except (TimeoutError, httpx.HTTPError, ValueError) as error:
+        # ValueError: an error page where JSON was expected.
+        raise GitHubError("GitHub isn't answering properly; try again in a minute") from error
+
+
+async def _exchange(
+    code: str,
+    client_id: str,
+    client_secret: str,
+    redirect_uri: str,
+    code_verifier: str,
+    transport: httpx.AsyncBaseTransport | None,
+) -> GitHubIdentity:
     async with httpx.AsyncClient(timeout=10.0, transport=transport) as client:
         token_response = await client.post(
             TOKEN_URL,

@@ -13,16 +13,16 @@ import signal
 import threading
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from atlas.jobs import WorkerContext, create_job, run_job
+from atlas.jobs import LEASE, WorkerContext, create_job, run_job
 from atlas.models import Job, Repo
 from atlas.queue import WAIT_SECONDS
 
 logger = logging.getLogger("atlas.worker")
 
-# A queued job this old without being run has probably lost its queue message (the API
-# committed the job, then crashed or lost Redis before sending). The scheduler re-sends it.
+# A job this long overdue has probably lost its queue message: the API crashed between
+# committing and sending, or Redis lost its data. The scheduler re-sends it.
 STUCK_AFTER = timedelta(minutes=5)
 
 
@@ -65,14 +65,15 @@ def schedule_once(ctx: WorkerContext) -> tuple[int, int]:
                 if created:
                     new_job_ids.append(job_id)
 
-        # Never started: a retry waiting out its backoff has started_at set and must not
-        # be sent early.
-        is_stuck = (
-            (Job.status == "queued")
-            & Job.started_at.is_(None)
-            & (Job.created_at < datetime.now(UTC) - STUCK_AFTER)
+        now = datetime.now(UTC)
+        # A retry waiting out its backoff is due later, and must not be sent early.
+        is_overdue = (Job.status == "queued") & (
+            func.coalesce(Job.due_at, Job.created_at) < now - STUCK_AFTER
         )
-        stuck_job_ids = list(session.scalars(select(Job.id).where(is_stuck)))
+        # Its worker was killed. The queue delivered the message again long ago, while the
+        # lease still protected the job, so that delivery was skipped (lesson 7.9).
+        is_abandoned = (Job.status == "running") & (Job.started_at < now - LEASE)
+        stuck_job_ids = list(session.scalars(select(Job.id).where(is_overdue | is_abandoned)))
 
     # Sent only after the commit, so a worker never receives the id of an uncommitted job.
     for job_id in new_job_ids:

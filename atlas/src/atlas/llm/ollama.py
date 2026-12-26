@@ -5,6 +5,7 @@ mistakes a large one wouldn't, which Part 6's lessons show rather than hide.
 """
 
 import json
+import random
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -27,6 +28,16 @@ STOP_REASONS: dict[str, StopReason] = {"stop": "end", "length": "max_tokens"}
 # Transient failures worth another try: the server restarting, or busy loading a model.
 RETRYABLE_STATUS = {500, 502, 503, 504}
 ATTEMPTS = 3
+# A server that is up accepts a connection at once; only its answer may take minutes.
+CONNECT_SECONDS = 5.0
+# Somebody is waiting for a search. Embedding a question takes 0.03 s, or 0.3 s when Ollama
+# first has to load the model; without it, search still finds words.
+QUERY_SECONDS = 5.0
+
+
+def retry_delay(attempt: int) -> float:
+    """Up to 2, then up to 4 seconds: random, so that callers don't all return at once (5.1)."""
+    return random.uniform(0, 2**attempt)
 
 
 class OllamaChat:
@@ -41,7 +52,8 @@ class OllamaChat:
     ) -> None:
         self.model = model
         # A long timeout: a small CPU can take minutes to read a long prompt.
-        self.client = httpx.Client(base_url=base_url, timeout=timeout, transport=transport)
+        patience = httpx.Timeout(timeout, connect=CONNECT_SECONDS)
+        self.client = httpx.Client(base_url=base_url, timeout=patience, transport=transport)
 
     def complete(self, request: ChatRequest) -> ChatResult:
         started = time.perf_counter()
@@ -94,13 +106,15 @@ class OllamaChat:
             try:
                 response = self.client.post("/api/chat", json=body)
             except httpx.TransportError as error:
-                if is_last:
+                # A timeout has already cost minutes, and the model may still be busy with it.
+                is_worth_retrying = not isinstance(error, httpx.TimeoutException)
+                if is_last or not is_worth_retrying:
                     raise LLMError(f"cannot reach Ollama: {error}") from error
-                time.sleep(attempt)
+                time.sleep(retry_delay(attempt))
                 continue
             should_retry = response.status_code in RETRYABLE_STATUS and not is_last
             if should_retry:
-                time.sleep(attempt)
+                time.sleep(retry_delay(attempt))
                 continue
             if response.status_code != 200:
                 raise LLMError(f"Ollama answered {response.status_code}: {response.text[:200]}")
@@ -141,16 +155,19 @@ class OllamaEmbeddings:
     ) -> None:
         self.model = model
         self.dimensions = dimensions
-        self.client = httpx.Client(base_url=base_url, timeout=timeout, transport=transport)
+        self.patience = httpx.Timeout(timeout, connect=CONNECT_SECONDS)
+        self.client = httpx.Client(base_url=base_url, transport=transport)
 
     def embed(self, texts: list[str], purpose: EmbeddingPurpose) -> list[list[float]]:
         uses_prefixes = self.model.startswith("nomic-embed")
         prefix = NOMIC_PREFIXES[purpose] if uses_prefixes else ""
         body = {"model": self.model, "input": [prefix + text for text in texts]}
+        # A batch of documents, embedded in the background, may take minutes.
+        patience = QUERY_SECONDS if purpose == "query" else self.patience
         try:
-            response = self.client.post("/api/embed", json=body)
+            response = self.client.post("/api/embed", json=body, timeout=patience)
         except httpx.TransportError as error:
-            raise LLMError(f"cannot reach Ollama: {error}") from error
+            raise LLMError(f"cannot reach Ollama: {error or type(error).__name__}") from error
         if response.status_code != 200:
             raise LLMError(f"Ollama answered {response.status_code}: {response.text[:200]}")
         vectors: list[list[float]] = response.json()["embeddings"]

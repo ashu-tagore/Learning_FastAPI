@@ -65,6 +65,83 @@ def test_scheduler_resends_a_job_whose_message_was_lost(worker: WorkerContext) -
     assert schedule_once(worker) == (0, 4)
 
 
+def change_every_job(worker: WorkerContext, **values: object) -> None:
+    with worker.session_factory() as session, session.begin():
+        session.execute(update(Job).values(**values))
+
+
+def lose_every_message(worker: WorkerContext) -> None:
+    while (job_id := worker.queue.receive(wait_seconds=0)) is not None:
+        worker.queue.ack(job_id)
+
+
+def test_scheduler_resends_a_retry_only_once_it_is_overdue(worker: WorkerContext) -> None:
+    """Found in 7.1: Redis restarted empty, and jobs waiting to retry waited for ever."""
+    add_repo(worker)
+    schedule_once(worker)
+    lose_every_message(worker)
+    now = datetime.now(UTC)
+    an_hour = timedelta(hours=1)
+    # Old jobs that have failed once: a retry must not be mistaken for a job never sent.
+    change_every_job(worker, created_at=now - an_hour, started_at=now - an_hour, attempts=1)
+
+    change_every_job(worker, due_at=now + an_hour)
+    assert schedule_once(worker) == (0, 0)
+
+    change_every_job(worker, due_at=now - an_hour)
+    assert schedule_once(worker) == (0, 4)
+
+
+def test_a_failed_job_remembers_when_its_retry_is_due(
+    worker: WorkerContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_repo(worker)
+    schedule_once(worker)
+    monkeypatch.setattr("atlas.jobs.backoff_seconds", lambda attempts: 1800)
+    monkeypatch.setattr("atlas.jobs.sync_repo", fail)
+
+    run_until_idle(worker)
+
+    with worker.session_factory() as session:
+        due_at = session.scalar(select(Job.due_at).where(Job.kind == "sync_repo"))
+    assert due_at is not None
+    assert timedelta(minutes=29) < due_at - datetime.now(UTC) < timedelta(minutes=31)
+
+
+def fail(*args: object) -> None:
+    raise RuntimeError("disk full")
+
+
+def test_a_job_whose_worker_was_killed_is_finished_by_another(
+    worker: WorkerContext, upstream: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_repo(worker)
+    schedule_once(worker)
+    with monkeypatch.context() as patch, pytest.raises(WorkerDied):
+        patch.setattr("atlas.jobs.sync_repo", die)
+        work(worker, threading.Event(), wait_seconds=0)
+
+    # The queue gives up on the worker before the job's lease does, so this delivery is
+    # skipped, and the message is gone.
+    clock.advance(301)
+    run_until_idle(worker)
+    assert status_of(worker, "sync_repo") == "running"
+
+    change_every_job(worker, started_at=datetime.now(UTC) - timedelta(minutes=11))
+    schedule_once(worker)
+    run_until_idle(worker)
+    assert status_of(worker, "sync_repo") == "succeeded"
+
+
+def die(*args: object) -> None:
+    raise WorkerDied
+
+
+def status_of(worker: WorkerContext, kind: str) -> str | None:
+    with worker.session_factory() as session:
+        return session.scalar(select(Job.status).where(Job.kind == kind))
+
+
 def test_stop_event_ends_the_loop_before_the_next_job(worker: WorkerContext) -> None:
     stop = threading.Event()
     stop.set()

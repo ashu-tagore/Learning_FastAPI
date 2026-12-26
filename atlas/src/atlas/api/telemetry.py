@@ -49,6 +49,11 @@ for outcome in ("answered", "not_found", "model_unavailable"):
     # Present as 0 from the start: Prometheus can't see the first failure of a counter that
     # didn't exist a moment ago.
     ANSWERS.labels(outcome)
+DEPENDENCY_CALLS = Counter(
+    "atlas_dependency_calls",
+    "Calls to the model server: ok, failed, or refused by Atlas itself (lesson 7.9)",
+    ["dependency", "outcome"],
+)
 STOLEN_TOKENS = Counter(
     "atlas_refresh_tokens_reused", "Refresh tokens used a second time, so probably stolen"
 )

@@ -91,5 +91,6 @@ WORKDIR /home/atlas
 
 EXPOSE 8000
 # 0.0.0.0, not 127.0.0.1: inside a container, 127.0.0.1 is only the container itself
-# (lesson 2.2). No --reload: that's for development.
-CMD ["uvicorn", "atlas.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+# (lesson 2.2). No --reload: that's for development. When asked to stop, it takes no new
+# connections and gives answers being written a minute to finish (lesson 7.9).
+CMD ["uvicorn", "atlas.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--timeout-graceful-shutdown", "60"]

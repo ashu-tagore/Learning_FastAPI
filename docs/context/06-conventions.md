@@ -45,6 +45,7 @@ The code is written for human brains. A reader can hold about four things in wor
 ## API rules
 
 - An index on an existing table is created with `CONCURRENTLY`, dropping a failed attempt first (migration `0014`, checked by `tests/test_schema_changes.py`).
+- A call to another service has a timeout chosen for whoever waits for it, on the whole call where a person waits. Blocking model calls in the API go through a `Guard`, never through the shared thread pool (lesson 7.9).
 - Input is parsed at the edge into domain types (`Email`, `RepoFullName`, `IssueCursor`); routes don't re-check it. Request schemas use `REQUEST_BODY` (`extra="forbid"`).
 - Routes raise `ApiError(status, code, message)`. Codes are a contract: never change one's meaning, add a new one instead. Every error, the framework's included, has the shape `{"error": {code, message, request_id, details?}}`.
 - Logs go through `logging` (never `print`) as JSON lines via `atlas.logs`, and carry the request id. Never log passwords, tokens, keys, request or response bodies, or query strings.

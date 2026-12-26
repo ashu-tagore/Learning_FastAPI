@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D38. Slow dependencies are contained by a small guard of our own (2026-12-26)
+**Decision:** API calls to the model server go through `atlas/api/guard.py`: 8 threads per dependency, refusal after one second without a free one, and a 30-second pause after 5 failures in a row, with one trial call afterwards. State is per process. `jobs.due_at` lets the scheduler re-send overdue retries and abandoned jobs without asking Redis. The API gets 60 seconds to finish requests when stopped, and Docker 70.
+**Why:** with Ollama frozen (not stopped), 45 searches took all 40 shared threads and logins got no answer for 20 seconds; with the guard, 0.06 seconds. A killed worker's job was never run again, because the queue redelivers after 5 minutes and the lease lasts 10.
+**Rejected:** a circuit breaker library (a page of code that the lesson explains instead); breaker state in Redis (one more thing to depend on); async model clients (no threads to run out of, but still in need of a limit, and the worker and command line use the same clients).
+**Consequence:** the curriculum's planned failure, "one slow GitHub call taking the API down", couldn't be reproduced, since that call is async; the lesson says so and uses the model server. Object storage checks still use the shared threads: the lesson's exercise.
+
 ### D37. Observability as built in 7.8 (2026-12-26)
 **Decision:** metrics are pulled by Prometheus from `GET /metrics` (`prometheus-client`); traces use FastAPI's built-in OpenTelemetry support plus Atlas's own spans, sent to Jaeger only when `OTLP_ENDPOINT` is set; LLM cost is read by Grafana from `llm_calls`, not counted in a metric. Alerts are on symptoms, plus protection that has silently stopped, and are unit-tested in CI. Neither metrics nor traces hold what a user typed.
 **Why:** the 4.15 request log measured `/ask` to its headers (39.9 ms logged, 32.5 s real) and showed 200 for failed answers. FastAPI's own spans follow streamed responses to the end.

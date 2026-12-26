@@ -202,6 +202,9 @@ services:
   api:
     profiles: ["app"]
     image: atlas:local
+    # Docker kills a process 10 seconds after asking it to stop, unless told otherwise. A
+    # little more than the minute the API gives its own requests (lesson 7.9).
+    stop_grace_period: 70s
     environment:
       <<: *atlas-environment
       # Through the pooler: every API process opens up to 15 connections (lesson 7.7).
@@ -238,6 +241,8 @@ services:
     profiles: ["app"]
     image: atlas:local
     command: ["atlas", "worker"]
+    # It stops after the current job; the longest, a slice of embedding, takes 3 minutes.
+    stop_grace_period: 4m
     environment: *atlas-environment
     volumes:
       # Clones survive a restart, so the next sync fetches only what changed (lesson 5.3).

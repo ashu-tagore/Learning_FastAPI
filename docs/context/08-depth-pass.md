@@ -78,7 +78,7 @@ Part 7 can't be written before Parts 5 and 6 exist: its lessons deploy their cod
 | 7.6 | Backups and a restore drill | "We have backups" that nobody has restored | `pg_dump`, base backups and WAL archiving, point-in-time recovery, RPO and RTO | Measured restore time |
 | 7.7 | Databases under load: pooling and zero-downtime schema changes | Connection exhaustion with many workers; a table lock during deploy | PgBouncer (which refuses 7.4's `options`; its `connect_query` sets the API's limits, checked by a test), `CREATE INDEX CONCURRENTLY`, expand-and-contract migrations | `pg_stat_activity` before and after |
 | 7.8 | Observability | An error report with only "it's slow" | Builds on 4.15's logs: metrics, traces (OpenTelemetry), LLM cost dashboard, alerts that fire on symptoms, all in compose | A trace of one slow `/ask` request |
-| 7.9 | Reliability | One slow GitHub call taking the API down | Timeouts, retries with jitter, circuit breaker, graceful shutdown | A fault injected and contained |
+| 7.9 | Reliability | A frozen model server that stops logins (planned: one slow GitHub call, which turned out harmless) | Timeouts, retries with jitter, circuit breaker, graceful shutdown | A fault injected and contained |
 | 7.10 | Security across the system | Builds on Part 4's attacks | Threat model of the whole system, OWASP Top 10 mapped to Atlas, supply chain, secrets rotation | A scan report and the fixes it led to |
 | 7.11 | Privacy and personal data | Deleted accounts still in backups and logs | Data inventory, retention job, deletion that reaches logs | The retention job's run |
 | 7.12 | Performance | A guess about the bottleneck that was wrong | Load testing, profiling, capacity planning, cost per request | Load test results and a profile |
@@ -86,7 +86,7 @@ Part 7 can't be written before Parts 5 and 6 exist: its lessons deploy their cod
 | 7.14 | Shipping it (optional) | Works on my machine, nowhere else | The same image on a free host with managed Postgres; environment config, migrations on deploy | A public URL serving Atlas |
 | 7.15 | Review and practice | | Game-day failure drill | |
 
-Found while building 7.1, for 7.12 (old 7.9, Reliability) to start from: when Redis lost its data (a restarted container, no volume), jobs waiting to retry stayed `queued` forever. Their queue messages were gone, and the scheduler re-sends only jobs that never started (lesson 5.2). Jobs 27, 29 and 31 had to be re-sent by hand.
+Found while building 7.1, fixed in 7.9 (`jobs.due_at` and the scheduler): when Redis lost its data (a restarted container, no volume), jobs waiting to retry stayed `queued` forever. Their queue messages were gone, and the scheduler re-sends only jobs that never started (lesson 5.2). Jobs 27, 29 and 31 had to be re-sent by hand.
 
 Part 7 grew from 14 to 17 lessons, then became 15 when AWS was dropped (D35): the six AWS lessons went, three Postgres lessons (7.3 to 7.5) and an optional free-host lesson (7.14) came in. Final curriculum: 101 lessons.
 

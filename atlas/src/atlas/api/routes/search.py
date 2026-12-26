@@ -8,9 +8,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Response, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.concurrency import run_in_threadpool
 
-from atlas.api.deps import EmbedderDep, ReplicaSessionDep
+from atlas.api.deps import EmbedderDep, EmbeddingGuardDep, ReplicaSessionDep
 from atlas.api.limits import ResponseCache, get_cache, limit_per_client
 from atlas.api.schemas import RepoFullName, SearchHit, SearchPage
 from atlas.llm import LLMError
@@ -34,6 +33,7 @@ async def search(
     session: ReplicaSessionDep,
     cache: Annotated[ResponseCache, Depends(get_cache)],
     embedder: EmbedderDep,
+    embedding_guard: EmbeddingGuardDep,
     response: Response,
     q: Annotated[str, Query(min_length=1, max_length=200, description="Words to look for")],
     repo: Annotated[RepoFullName, Query()] = "pytorch/ignite",
@@ -50,8 +50,7 @@ async def search(
     query_vector: list[float] | None = None
     if mode != "keyword":
         try:
-            # The embedding client is synchronous; a thread keeps it off the event loop.
-            query_vector = (await run_in_threadpool(embedder.embed, [q], "query"))[0]
+            query_vector = (await embedding_guard.run(embedder.embed, [q], "query"))[0]
         except LLMError:
             logger.warning("embeddings unavailable; searching by keyword", exc_info=True)
             mode = "keyword"

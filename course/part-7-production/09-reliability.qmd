@@ -1,0 +1,375 @@
+---
+title: "7.9 Reliability"
+description: "The model server freezes, and nobody can log in. Contain the trouble with timeouts, separate threads and a circuit breaker, retry without making things worse, and stop a server without cutting anyone off."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 9 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers the numbers, several processes, and when none of this is worth it.
+:::
+
+::: {.callout-note title="Analogy: a ship's compartments"}
+A ship's hull is divided by walls into **compartments**. If a rock tears one open, that one fills with water, and the ship stays afloat. Without the walls, one hole sinks everything.
+
+You can't promise that there will be no rocks. You can decide how far the water gets.
+
+Atlas depends on a model server, GitHub, Redis, object storage and Postgres. One of them will freeze one day. This lesson builds the walls.
+:::
+
+## The problem
+
+The plan for this lesson was "one slow GitHub call takes the API down". It doesn't. The API's only call to GitHub is the sign-in, and it's `async`: a thousand of them could wait without blocking anybody (lesson 4.17).
+
+So look for something that does block. The model clients are synchronous. They run in threads, and lesson 4.17 said how many the application has: 40, shared by everything.
+
+Freeze the model server. `pause` stops every process in the container, but the port still accepts connections. From outside, it's a server that has taken your request and is thinking:
+
+```bash
+docker compose pause ollama
+```
+
+Now 45 people search. Each search first asks the model server to turn the question into a vector. One second later, somebody logs in. The test client gives up after 20 seconds:
+
+```text
+login before: 200, 0.05 s
+login during: no answer after 20 s
+issues during: 200, 0.01 s
+searches: 45 of 45 without an answer after 20 s
+```
+
+**The model server froze, and nobody could log in.** Login doesn't use a model. But checking a password is slow work, so it runs in a thread, and all 40 were waiting for Ollama. They would have waited 300 seconds: that was the timeout.
+
+`GET /issues` needs no thread, so it carried on. This is what makes such outages confusing: some of the site works perfectly.
+
+Search even had a fallback. Since lesson 6.6, it answers by keyword when the model server is unreachable. Stop Ollama, and that works at once. Freeze it, and nothing says "unreachable". **Slow is worse than down.**
+
+## Theory
+
+### Timeouts: the one you must have
+
+Every call to another machine needs an answer to "how long will I wait?". Without one, the answer is "for ever".
+
+Choose it from the *caller's* side. A person waits for a search, so its embedding gets 5 seconds; normally it takes 0.03. Nobody waits for a background batch, so it may take minutes. The same server, the same request, two timeouts.
+
+There is a trap. In many libraries, httpx included, the timeout limits the *silence*, not the whole request. It starts again with each piece received. Here is a server that sends one byte every half second:
+
+```text
+httpx timeout=1.0: 200 9.5 s
+asyncio.timeout(1.0): gave up after 1.0 s
+```
+
+The first is never silent for a full second, so it never times out. For a limit on the total, async code wraps the whole thing in `asyncio.timeout`.
+
+### Bulkheads: separate resources
+
+The wall between two compartments of a ship is a **bulkhead**. In software, it's a separate, limited supply of whatever can run out: threads, connections, memory.
+
+Give the embedding calls 8 threads of their own. When the model server freezes, those 8 are stuck. The other 40 still check passwords.
+
+And the ninth caller? It waits for a moment, then it's *refused*. That sounds harsh, but for a search, a quick "no" means a quick answer by keyword. Refusing work that you can't do in time is called **load shedding**.
+
+### Circuit breakers: stop asking
+
+If the last five calls all failed, the sixth will probably fail too. Making it costs a user 5 seconds, and it gives a struggling server one more thing to do.
+
+A **circuit breaker** counts failures in a row. The name comes from the fuse box: when something is wrong, it cuts the current. It has three states:
+
+```{mermaid}
+stateDiagram-v2
+    direction LR
+    [*] --> Closed
+    Closed --> Open: 5 failures in a row
+    Open --> HalfOpen: 30 seconds later
+    HalfOpen --> Closed: the trial works
+    HalfOpen --> Open: the trial fails
+    note right of Closed: calls go through
+    note right of Open: refused at once
+    note right of HalfOpen: one caller may try
+```
+
+"Closed" is the good state: a closed circuit lets current through. In the half-open state only *one* call tries. If everybody rushed in after 30 seconds, a server that had just come back would fall over again.
+
+### Retries: help, or harm
+
+A retry fixes a *short* problem: one lost connection, a restart. Three questions decide whether to do it.
+
+**Is it safe to repeat?** Reading is. An action that must happen only once isn't, unless it's idempotent (lesson 5.1). When an answer is lost, you can't know if the action happened.
+
+**Could it work this time?** A refused connection may work in a second. A timeout rarely will: you have already waited, and the server may still be busy with your first request. Now it has two.
+
+**Who else is retrying?** Retries multiply. If the browser, the API and the client library each try three times, one click becomes 3 × 3 × 3 = 27 requests, to a server that is already in trouble. So retry in *one* layer.
+
+And when you retry, wait a random time that grows with each attempt. Lesson 5.1 called this **jitter**. Without it, everyone who failed together comes back together.
+
+### Graceful shutdown
+
+Every deployment stops the old process. Lesson 2.1 told the story: the platform sends `SIGTERM` ("please stop"), waits, and then sends `SIGKILL`, which nobody can refuse.
+
+A graceful shutdown uses the time in between: take no new requests, finish the ones you have, close the connections, leave. So there are two clocks. *Yours* says how long you'll let requests finish. The *platform's* says when it stops being polite. Yours must be the shorter one.
+
+## In the project
+
+### One guard for each dependency
+
+The new `atlas/api/guard.py` has one class, with the bulkhead and the breaker inside. A route uses it like this:
+
+```python
+query_vector = (await embedding_guard.run(embedder.embed, [q], "query"))[0]
+```
+
+If the guard refuses, it raises `LLMError`, the same error a broken model server causes. So search falls back to keywords, and no route had to learn anything new.
+
+The core is a context manager around each call:
+
+```python
+@asynccontextmanager
+async def _slot(self) -> AsyncIterator[None]:
+    if self._is_paused():
+        raise self._refuse("is paused after repeated failures")
+    try:
+        with anyio.fail_after(self.max_wait):
+            await self.slots.acquire()
+    except TimeoutError:
+        raise self._refuse("is busy") from None
+    try:
+        yield
+    except LLMError:
+        self._note_failure()
+        raise
+    else:
+        self.failures_in_a_row = 0
+        DEPENDENCY_CALLS.labels(self.name, "ok").inc()
+    finally:
+        self.slots.release()
+```
+
+Read it from the top: paused? Refuse. No free slot within a second? Refuse. Otherwise make the call, and remember how it ended.
+
+`slots` is a **semaphore**, a counter that lets 8 in and makes the ninth wait. The call itself runs in the guard's own threads:
+
+```python
+async def run[**P, T](self, call: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    async with self._slot():
+        return await run_sync(partial(call, *args, **kwargs), limiter=self.threads)
+```
+
+`[**P, T]` lets the type checker see through the guard: `**P` stands for "whatever parameters `call` takes". `run_sync` comes from anyio, the library under Starlette's `run_in_threadpool`, and `limiter` is the part that matters. Without it, we'd be back in the shared 40.
+
+There is no lock around the counters. They're only touched on the event loop, and there is no `await` between reading and writing them (lesson 4.17).
+
+The breaker is one method:
+
+```python
+def _is_paused(self) -> bool:
+    if self.failures_in_a_row < self.max_failures:
+        return False
+    if self.clock() < self.paused_until:
+        return True
+    # The pause is over: this one call may try. Everyone else stays paused until it has
+    # succeeded, or a crowd would knock the dependency over again.
+    self.paused_until = self.clock() + self.pause_seconds
+    return False
+```
+
+The three states don't need three names. The half-open state is the last two lines: the first caller after the pause moves the end of the pause forward, so everyone behind it is still refused.
+
+Atlas has two guards, `embeddings` and `chat`. Answers may come from Claude while embeddings come from Ollama, so one can fail without the other. `chat_guard.stream(...)` does the same for an answer being written, and holds its slot until the last word.
+
+### The same freeze again
+
+```text
+login before: 200, 0.07 s
+login during: 200, 0.06 s
+issues during: 200, 0.01 s
+searches: 45 of 45 answered by keyword, the slowest after 5.12 s
+one more search: 200, by keyword, 0.01 s
+```
+
+The first eight searches waited for the 5-second timeout. The others were refused after a second. By then the breaker was open, so the next search didn't even try: 0.01 seconds. After `docker compose unpause ollama` and half a minute, a search answered with `X-Search-Mode: hybrid` again. Nobody had to restart anything.
+
+### Timeouts and retries in the clients
+
+`llm/ollama.py` now gives a question 5 seconds, and allows 5 seconds for *connecting* everywhere: a server that is up accepts a connection at once, even if its answer takes minutes. And it no longer retries timeouts:
+
+```python
+except httpx.TransportError as error:
+    # A timeout has already cost minutes, and the model may still be busy with it.
+    is_worth_retrying = not isinstance(error, httpx.TimeoutException)
+    if is_last or not is_worth_retrying:
+        raise LLMError(f"cannot reach Ollama: {error}") from error
+    time.sleep(retry_delay(attempt))
+    continue
+```
+
+Before, a frozen server cost 3 × 300 seconds: a quarter of an hour.
+
+The GitHub sign-in was already harmless to others, but not to the person signing in. An unreachable GitHub gave them a 500, because httpx's errors weren't translated, and a dripping one could hold them for as long as it liked. Now both requests together have 10 seconds, and any failure is a 502 that says "try again in a minute":
+
+```python
+try:
+    async with asyncio.timeout(SIGN_IN_SECONDS):
+        return await _exchange(...)
+except (TimeoutError, httpx.HTTPError, ValueError) as error:
+    raise GitHubError("GitHub isn't answering properly; try again in a minute") from error
+```
+
+It is never retried. GitHub's code works once. If the answer got lost, the code may be used up, and only the person can get a new one.
+
+### Jobs that waited for ever
+
+Two failures hid in the background work. The first was found in lesson 7.1. Redis restarted without its data, and jobs waiting for a retry stayed `queued` for ever. Their messages were gone, and the scheduler re-sent only jobs that had *never started*. It had a reason: a retry waiting for its turn must not be sent early, and only Redis knew when its turn was.
+
+The second is worse, because it needs no lost data. Kill a worker in the middle of a job, and look at the job a day later (here in a test that moves the clock):
+
+```text
+killed        sync_repo running, attempts 1
+redelivered   sync_repo running, attempts 1
+a day later   sync_repo running, attempts 1
+```
+
+Nobody is running it. The queue does deliver the message again, after 5 minutes. But the job's lease lasts 10 (lesson 5.1), so the second worker thinks the first is still busy, skips the job and acknowledges the message. Now there is no message at all. And because Atlas allows one pending job of each kind, that repository is **never synced again**. Two safety mechanisms, each right by itself, had cancelled each other out.
+
+One idea fixes both: Postgres must know enough to notice. Migration `0015` adds `due_at`, the time a retry is due, and the scheduler looks for jobs that have been forgotten:
+
+```python
+is_overdue = (Job.status == "queued") & (
+    func.coalesce(Job.due_at, Job.created_at) < now - STUCK_AFTER
+)
+is_abandoned = (Job.status == "running") & (Job.started_at < now - LEASE)
+stuck_job_ids = list(session.scalars(select(Job.id).where(is_overdue | is_abandoned)))
+```
+
+`coalesce` takes the first value that isn't null, so a job that has never failed counts from its creation. Sending a job twice is harmless, as always.
+
+### Stopping without cutting anyone off
+
+Lesson 2.1 promised to check this. Ask a question, and stop the API while the model is working on it:
+
+```text
+httpx.RemoteProtocolError: peer closed connection without sending complete message body
+stopped after 10721 ms, exit code 137
+```
+
+Uvicorn did everything right. It logged "Waiting for connections to close" and waited. But Docker's patience ends after 10 seconds, and a local model needs longer. 137 is 128 + 9: ended by signal 9, `SIGKILL`.
+
+Two lines set the two clocks. In the `Dockerfile`, Uvicorn gets `--timeout-graceful-shutdown 60`. In `compose.yml`, Docker gets a little more:
+
+```yaml
+stop_grace_period: 70s
+```
+
+The same question, the same stop:
+
+```text
+status 200, first word 23.2 s, finished 36.8 s, 157 pieces
+stopped after 33690 ms, exit code 0
+```
+
+The user got the whole answer from a server that had been told to stop before the first word. With nothing to finish, the stop is still quick: this is a limit, not a delay.
+
+The worker already stopped between jobs. It gets `4m`, because its longest job, a slice of embedding, takes 3 minutes. If it's killed anyway, the scheduler now finds the job.
+
+### Hear about it
+
+A fallback has a dark side: it hides the outage. Search still answers with status 200, only worse, and it could stay like that for weeks. So the guards count every call as `ok`, `failed` or `refused`, and a new alert watches:
+
+```yaml
+- alert: SearchDegraded
+  expr: |
+    sum(rate(atlas_dependency_calls_total{dependency="embeddings", outcome!="ok"}[5m]))
+      / sum(rate(atlas_dependency_calls_total{dependency="embeddings"}[5m])) > 0.2
+  for: 5m
+```
+
+### The tests
+
+`tests/test_reliability.py` injects each fault: a model server that accepts everything and answers nothing, a GitHub that drips one byte at a time, one that can't be reached. The first test is this lesson's outage in small: 45 searches against the frozen server, and a login that must answer within 3 seconds.
+
+The breaker tests use the fake clock from lesson 5.1, so 31 seconds pass in no time. One more test compares the two shutdown clocks in the `Dockerfile` and `compose.yml`. They live in two files, and someday somebody will change only one.
+
+## Trade-offs *(deep dive)*
+
+**Where the numbers come from.** 5 seconds: the embedding takes 0.03 seconds, or 0.3 when Ollama has to load the model first, so 5 means that something is wrong. 8 calls: a model server on one machine does few things at once, and more waiting callers don't make it faster. 5 failures and 30 seconds are ordinary starting values. Change them when the metrics give you a reason.
+
+**The breaker can be wrong.** Five unlucky failures switch off search by meaning for 30 seconds. That's cheap here, because keyword search is a decent answer. Where there is no fallback, use a higher limit.
+
+**A guard for each process.** With four API processes, each has its own 8 slots and has to find out about the outage by itself. You could share the state in Redis. But then the protection depends on one more thing that can fail, for a small gain.
+
+**A thread can't be stopped.** When a call hangs, its thread is stuck until the timeout. So the guard doesn't replace timeouts, it only limits how many threads are lost. A frozen *chat* model still holds each of its 8 callers for up to 300 seconds: a slow answer on a CPU looks the same as a frozen one. An async client would need no threads, but would still need the limit.
+
+**Fall back or refuse?** Lesson 7.5 asked this about the replica: when it's down, its searches land on the primary. Ask whether the fallback can carry the load. Keyword search is *less* work than hybrid search, so falling back is safe here. If your fallback is more expensive than the normal way, it turns a small outage into a big one. Then refuse with a 503 and `Retry-After`.
+
+**When not to bother.** Timeouts are never optional. The rest needs a reason. An internal tool with three users can live with a timeout and an honest error. Add a bulkhead when one slow dependency can hurt requests that don't use it, and a breaker when failing slowly costs users time.
+
+## Common mistakes
+
+- **No timeout, or the library's default.** Look it up. `requests` has none at all; the Anthropic SDK's is ten minutes.
+- **Testing only "down".** A stopped server refuses at once, and everything looks fine. Test *frozen* too.
+- **Retrying in every layer.** Three layers with three attempts each make 27 requests out of one.
+- **Retrying something that must happen once.** A lost answer doesn't mean that nothing happened.
+- **A breaker that lets everyone in after the pause.** One trial is enough.
+- **A platform that is less patient than the application.** The graceful shutdown is configured, and it's killed halfway.
+- **A silent fallback.** If nobody is told, the worse version becomes the normal one.
+
+## Check yourself
+
+**1.** Your API calls a payment provider and gets a timeout. Should it retry?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Not blindly. The payment may have gone through, with only the answer lost, and a second request could charge the customer twice. Serious providers accept an *idempotency key*: send the same key again, and they return the first result instead of charging twice. With such a key, retry. Without one, ask the provider what happened first.
+:::
+
+**2.** Why wasn't it enough to shorten the embedding timeout from 300 to 5 seconds?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It would have helped a lot, but 40 searches would still take all 40 threads for 5 seconds, and with new searches arriving all the time, they'd stay taken. Logins would be slow for as long as the outage lasts. The timeout limits how *long* a call hurts, the bulkhead limits *whom* it hurts, and the breaker stops the calls altogether.
+:::
+
+**3.** A colleague sets `--timeout-graceful-shutdown` to 300, "to be safe", and changes nothing else. What happens at the next deployment?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Docker still kills the container after 70 seconds, so an answer that takes longer is cut off, and the clean end (closing connections, sending the last traces) is skipped as well. Before, Uvicorn would have cancelled the remaining requests after 60 seconds and then left in good order. The test that compares the two numbers fails before the change ships.
+:::
+
+## Exercise
+
+One route is still unprotected. `GET /repos/{id}/snapshot` asks object storage whether a file exists, in one of the 40 shared threads. Find out how long it waits when storage is frozen: look up boto3's default timeouts, and don't forget its retries. Then give the check a limit that suits a waiting person, and measure it against a paused `seaweedfs`.
+
+One more thing to think about: the worker uses the same settings to upload archives.
+
+::: {.callout-tip collapse="true" title="Solution"}
+boto3 allows 60 seconds for connecting and 60 for reading. How often does it try? Counting the requests against paused storage gave 3. That's three minutes for one frozen check.
+
+```python
+# Somebody is waiting for this answer.
+QUICK_CHECK = Config(
+    signature_version="s3v4",
+    connect_timeout=3,
+    read_timeout=5,
+    retries={"total_max_attempts": 2},
+)
+```
+
+Measured against paused storage:
+
+```text
+ReadTimeoutError 10.0 s
+```
+
+Two attempts of 5 seconds. Use it for the API's client only. An upload of a large archive may rightly take longer to be confirmed, and nobody is waiting for the worker: it keeps the patient settings.
+
+The route also needs to turn the error into a clear 503 instead of a 500. And if many people used it, storage would deserve a guard of its own.
+:::
+
+## Stretch
+
+- Show the guards on the Grafana dashboard: calls per minute, by dependency and outcome. Then pause Ollama and watch `failed` turn into `refused`.
+- `docker compose restart api` finishes running answers now, but new visitors get "connection refused" in the meantime. What would you need so that nobody notices a deployment? Sketch it for two API containers behind a proxy.
+- Freeze Redis instead (`docker compose pause redis`). Lesson 5.5 made the limiter and the cache "fail open". How much time does that cost each request, and is it still a good answer?
+
+## What changed in the project
+
+New `atlas/api/guard.py`: a bulkhead and a circuit breaker for the model server, used by `routes/search.py` and `routes/ask.py`. `llm/ollama.py`: short timeouts where a person waits, no retry after a timeout, random waits between the others. `github_oauth.py`: 10 seconds for the whole sign-in, and a clear error for every failure. Migration `0015`: `jobs.due_at`. `worker.py`: the scheduler re-sends overdue retries and abandoned jobs. `Dockerfile` and `compose.yml`: time to finish before stopping. `monitoring/alerts.yml`: `SearchDegraded`, with a test. New `tests/test_reliability.py`, and three tests in `tests/test_worker.py`. Commit: `feat: Contained slow dependencies and finished requests before stopping`.
