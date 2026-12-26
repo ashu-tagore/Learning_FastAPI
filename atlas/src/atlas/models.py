@@ -16,6 +16,7 @@ users ──< refresh_tokens
   └──< conversations ──< messages ──< citations    (questions and answers, lesson 6.7)
                              └──── feedback        (a rating of an answer)
 
+account_deletions              (ids of deleted users, for after a restore, lesson 7.11)
 llm_calls                      (every request to a language model, with its cost)
 """
 
@@ -210,6 +211,16 @@ class RefreshToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AccountDeletion(Base):
+    """A number, nothing else: enough to delete an account again after a restore (7.11)."""
+
+    __tablename__ = "account_deletions"
+
+    # Deliberately not a foreign key: the user is gone.
+    user_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 saved_issues = Table(

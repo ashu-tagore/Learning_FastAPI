@@ -16,24 +16,30 @@ import sys
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, insert
 from sqlalchemy.orm import Session
 
 from atlas.models import (
+    AccountDeletion,
     Chunk,
     Citation,
     Conversation,
+    Digest,
     Document,
     Feedback,
+    IdempotencyKey,
     Issue,
+    IssueFit,
     IssueNote,
     Job,
     Label,
     LlmCall,
     Message,
     Notification,
+    RefreshToken,
     Repo,
     User,
+    saved_issues,
 )
 
 
@@ -82,6 +88,32 @@ def seed(session: Session) -> None:
             event_key="seed",
         )
     )
+    # The rest of what Atlas can know about a person (lesson 7.11).
+    session.flush()
+    session.execute(insert(saved_issues).values(user_id=user.id, issue_id=issue.id))
+    session.add_all(
+        [
+            RefreshToken(user_id=user.id, token_hash="0" * 64, expires_at=now),
+            IdempotencyKey(
+                user_id=user.id,
+                key="seed",
+                request_path="/repos",
+                response_status=201,
+                response_body={},
+            ),
+            Digest(user_id=user.id, day=now.date(), issues=[], notification_count=1),
+            IssueFit(
+                user_id=user.id,
+                issue_id=issue.id,
+                score=5,
+                reasons=["Python"],
+                first_step="Read the issue.",
+                model="qwen3:1.7b",
+                profile_hash="0" * 64,
+            ),
+        ]
+    )
+    session.add(AccountDeletion(user_id=999_999))
     session.add(Job(kind="sync_repo", repo_id=repo.id, status="succeeded"))
 
     call = LlmCall(

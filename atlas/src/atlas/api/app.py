@@ -161,8 +161,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Runs once at startup: one engine (and its connection pool) for the whole process.
+        # hide_parameters: a failed statement's error would otherwise quote every value in
+        # it, and unexpected errors go to the log (lesson 7.11).
         engine = create_async_engine(
-            settings.database_url, pool_pre_ping=True, connect_args=API_LIMITS
+            settings.database_url, pool_pre_ping=True, connect_args=API_LIMITS, hide_parameters=True
         )
         # expire_on_commit=False: objects stay readable after commit without a surprise reload,
         # which in async code would be an implicit (and forbidden) database call.
@@ -172,7 +174,10 @@ def create_app(
         replica_engine = None
         if settings.replica_database_url:
             replica_engine = create_async_engine(
-                settings.replica_database_url, pool_pre_ping=True, connect_args=REPLICA_LIMITS
+                settings.replica_database_url,
+                pool_pre_ping=True,
+                connect_args=REPLICA_LIMITS,
+                hide_parameters=True,
             )
             app.state.replica_session_factory = async_sessionmaker(
                 replica_engine, expire_on_commit=False

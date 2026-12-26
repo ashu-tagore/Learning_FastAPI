@@ -93,6 +93,13 @@ class RefreshRequest(BaseModel):
     refresh_token: str
 
 
+class AccountDeletionRequest(BaseModel):
+    model_config = REQUEST_BODY
+
+    # Required for accounts that have one; the route checks.
+    password: str | None = Field(default=None, max_length=128)
+
+
 # ---------- Repositories ----------
 
 

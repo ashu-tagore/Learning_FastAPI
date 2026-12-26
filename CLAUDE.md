@@ -44,6 +44,7 @@ cd atlas && SECRET_KEY=dev-only-key-at-least-32-characters-long WEB_DIR=../web u
 cd atlas && S3_ENDPOINT_URL=http://localhost:8333 AWS_ACCESS_KEY_ID=atlas AWS_SECRET_ACCESS_KEY=atlas-dev-secret-key uv run atlas worker  # background jobs (5.1, snapshots 5.4)
 cd atlas && uv run atlas scheduler                         # queues syncs and snapshots (5.2); `atlas notifier` (5.6); `atlas digest` (5.7)
 cd atlas && docker compose exec ollama ollama pull qwen3:1.7b      # local chat model (Part 6); also nomic-embed-text
+cd atlas && uv run atlas retention --dry-run               # personal data past its time; without --dry-run it deletes; run after every restore (7.11)
 cd atlas && uv run atlas llm "question" --stream             # ask the configured model (6.2); `atlas llm-usage` sums the cost log
 cd atlas && uv run atlas fit --email ada@example.com --limit 5  # score issues against a skills profile (6.3)
 cd atlas && uv run atlas find "stop training early" --repo pytorch/ignite --mode hybrid  # search (keyword|semantic|hybrid, 6.6); the worker's embed_repo job fills vectors (6.4)

@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D40. Personal data has an inventory and an end (2026-12-26)
+**Decision:** `10-personal-data.md` lists what is stored about people, why, and until when; `personal_data.py` applies it. Accounts are deleted at once, with the password, through foreign-key cascades. Only the id and the time are kept, for 90 days, to repeat the deletion after a restore. Backups are to be removed within 30 days, by a person. Statement values and Postgres `DETAIL` lines stay out of logs, and container logs are limited to 50 MB.
+**Why:** there was no way to delete an account; a restore brought a deleted user back; one failed `UPDATE` wrote a user's profile to the log; an event naming a deleted user crashed the notifier on every delivery.
+**Rejected:** soft deletion with a waiting period (every query must respect it); a key per user (no search or joins on the data); a job in the `jobs` table (those belong to a repository); removing old backups by script (a mistake there destroys the backups).
+**Consequence:** a new table about people needs a decision, and a test fails until it's exported or excepted. Postgres's log no longer explains errors such as deadlocks in detail unless verbosity is raised for a while.
+
 ### D39. Security of the whole system (2026-12-26)
 **Decision:** a one-page threat model lives in `09-threat-model.md` and is updated with every new entry point or secret. Links in repositories are never followed. Logins are limited per account and per client address, for unknown accounts too. The web interface keeps tokens in `sessionStorage`, now behind a content security policy. GitHub Actions and the CI scanners are pinned by hash; gitleaks and zizmor run on every change.
 **Why:** a tracked repository with a link to the worker's `.env` put the signing key into public search, and one API process answered 23 password guesses a second without a limit. No scanner found the first one.

@@ -11,11 +11,12 @@ import logging
 import socket
 import threading
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from atlas.events import EventStream, IssueEvent
-from atlas.models import Notification
+from atlas.models import Notification, User
 
 logger = logging.getLogger("atlas.notifier")
 
@@ -28,6 +29,16 @@ def notify(session: Session, event: IssueEvent) -> int:
     """Create the event's notifications; return how many are new (0 for a duplicate)."""
     if event.change not in WORTH_NOTIFYING or not event.saved_by:
         return 0
+    # Someone may have deleted their account since the event was published (lesson 7.11).
+    # The lock makes a deletion that starts now wait until the notification is stored, and
+    # then remove it too.
+    existing_users = session.scalars(
+        select(User.id)
+        .where(User.id.in_(event.saved_by))
+        .with_for_update(read=True, key_share=True)
+    ).all()
+    if not existing_users:
+        return 0
     rows = [
         {
             "user_id": user_id,
@@ -38,7 +49,7 @@ def notify(session: Session, event: IssueEvent) -> int:
             "labels": event.labels,
             "event_key": event.key,
         }
-        for user_id in event.saved_by
+        for user_id in existing_users
     ]
     # A redelivered event, or a retried sync, inserts nothing: the (user_id, event_key)
     # unique constraint turns duplicates into no-ops.

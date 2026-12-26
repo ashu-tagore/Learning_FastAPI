@@ -11,12 +11,13 @@ create jobs that the one-pending-job rule then merges.
 import logging
 import signal
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import func, select
 
 from atlas.jobs import LEASE, WorkerContext, create_job, run_job
 from atlas.models import Job, Repo
+from atlas.personal_data import apply_retention
 from atlas.queue import WAIT_SECONDS
 
 logger = logging.getLogger("atlas.worker")
@@ -86,9 +87,24 @@ def schedule_once(ctx: WorkerContext) -> tuple[int, int]:
     return queued, len(stuck_job_ids)
 
 
+def clean_up(ctx: WorkerContext) -> None:
+    try:
+        counts = apply_retention(ctx.session_factory)
+    except Exception:
+        # Tomorrow's run deletes today's rows too; syncing must not stop because of it.
+        logger.exception("retention failed")
+        return
+    logger.info("retention applied", extra={"deleted": counts})
+
+
 def run_scheduler(ctx: WorkerContext, stop: threading.Event) -> None:
     interval = ctx.settings.sync_interval_minutes * 60
+    last_cleaned: date | None = None
     while not stop.is_set():
+        today = datetime.now(UTC).date()
+        if last_cleaned != today:
+            clean_up(ctx)
+            last_cleaned = today
         queued, resent = schedule_once(ctx)
         logger.info("scheduled syncs", extra={"queued": queued, "resent": resent})
         # Event.wait instead of time.sleep: a stop signal ends the wait immediately.

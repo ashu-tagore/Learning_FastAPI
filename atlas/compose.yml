@@ -4,8 +4,17 @@
 # `docker compose up -d` still starts only the services that tests and the command line
 # need. The whole system, built from ./Dockerfile:
 #   docker compose --profile app up -d --build
+# Docker keeps a container's log for ever unless told otherwise. This keeps the newest 50 MB
+# of each: logs name people by id, and shouldn't outlive their use (lesson 7.11).
+x-logging: &short-memory
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 services:
   db:
+    logging: *short-memory
     # Postgres 17 with the pgvector extension (lesson 6.4); same major version as before.
     image: pgvector/pgvector:pg17
     entrypoint: ["/etc/atlas/start-db.sh"]
@@ -19,6 +28,10 @@ services:
       - shared_preload_libraries=pg_stat_statements
       - -c
       - idle_in_transaction_session_timeout=15min
+      # Without details: "Key (email)=(ada@example.com) already exists" put addresses in the
+      # server's log (lesson 7.11).
+      - -c
+      - log_error_verbosity=terse
       # Lets the replica connect (lesson 7.5).
       - -c
       - hba_file=/etc/atlas/pg_hba.conf
@@ -55,10 +68,11 @@ services:
   # A read-only copy of db that follows it continuously (lesson 7.5):
   #   docker compose --profile replica up -d
   db-replica:
+    logging: *short-memory
     profiles: ["app", "replica"]
     image: pgvector/pgvector:pg17
     entrypoint: ["/etc/atlas/start-replica.sh"]
-    command: ["postgres", "-c", "idle_in_transaction_session_timeout=15min"]
+    command: ["postgres", "-c", "idle_in_transaction_session_timeout=15min", "-c", "log_error_verbosity=terse"]
     environment:
       # Where the copy is made from. The atlas user may replicate because this image makes
       # it a superuser; a real deployment gives replication a role of its own.
@@ -122,6 +136,7 @@ services:
   # Shares a few database connections among many API processes (lesson 7.7), on port 6432:
   #   docker compose --profile pooler up -d
   pgbouncer:
+    logging: *short-memory
     profiles: ["app", "pooler"]
     image: edoburu/pgbouncer:v1.26.2-p0
     # Atlas's own configuration, not the one this image's start script would generate.
@@ -199,6 +214,7 @@ services:
         condition: service_healthy
 
   api:
+    logging: *short-memory
     profiles: ["app"]
     image: atlas:local
     # Docker kills a process 10 seconds after asking it to stop, unless told otherwise. A
@@ -240,6 +256,7 @@ services:
       retries: 10
 
   worker:
+    logging: *short-memory
     profiles: ["app"]
     image: atlas:local
     command: ["atlas", "worker"]
@@ -252,6 +269,7 @@ services:
     depends_on: *after-migrations
 
   scheduler:
+    logging: *short-memory
     profiles: ["app"]
     image: atlas:local
     command: ["atlas", "scheduler"]
@@ -259,6 +277,7 @@ services:
     depends_on: *after-migrations
 
   notifier:
+    logging: *short-memory
     profiles: ["app"]
     image: atlas:local
     command: ["atlas", "notifier"]

@@ -14,6 +14,7 @@ atlas sync pytorch/ignite
 atlas jobs
 atlas notifier
 atlas digest --day 2026-11-19
+atlas retention --dry-run
 atlas llm "What is an event in a training loop?" --stream
 atlas llm-usage
 atlas fit --email ada@example.com --repo pytorch/ignite --limit 5
@@ -35,7 +36,7 @@ from pathlib import Path
 import redis
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -51,6 +52,7 @@ from atlas.llm.calls import cost_usd, make_chat, make_embeddings, record
 from atlas.logs import configure_logging
 from atlas.models import Issue, IssueFit, Job, LlmCall, Repo, User
 from atlas.notifier import run_notifier as run_notifier_loop
+from atlas.personal_data import apply_retention
 from atlas.queue import RedisQueue
 from atlas.search import DEFAULT_EXTENSIONS, search
 from atlas.snapshots import SnapshotStore, make_s3_client
@@ -156,6 +158,13 @@ def build_parser() -> argparse.ArgumentParser:
     eval_parser.add_argument("--hand-grades", type=Path, help="check the judge against these")
     eval_parser.add_argument("--report", type=Path, help="write every result here, as JSON")
 
+    retention_parser = commands.add_parser(
+        "retention", help="delete personal data that has outlived its purpose"
+    )
+    retention_parser.add_argument(
+        "--dry-run", action="store_true", help="only count what would be deleted"
+    )
+
     digest_parser = commands.add_parser("digest", help="build every user's daily digest")
     digest_parser.add_argument(
         "--day",
@@ -178,6 +187,12 @@ def database_url() -> str | None:
     return Settings().database_url
 
 
+def worker_engine(url: str) -> Engine:
+    # hide_parameters: a failed statement's error would otherwise quote every value in it,
+    # and errors end up in logs (lesson 7.11).
+    return create_engine(url, connect_args=WORKER_LIMITS, hide_parameters=True)
+
+
 def open_database() -> Session | None:
     """A session on the configured database, or None after explaining what's missing."""
     url = database_url()
@@ -188,7 +203,7 @@ def open_database() -> Session | None:
             file=sys.stderr,
         )
         return None
-    return Session(create_engine(url, connect_args=WORKER_LIMITS))
+    return Session(worker_engine(url))
 
 
 def folder_error(path: Path) -> int | None:
@@ -435,7 +450,7 @@ def worker_context() -> WorkerContext | None:
     if settings.database_url is None:
         open_database()  # prints the explanation
         return None
-    factory = sessionmaker(create_engine(settings.database_url, connect_args=WORKER_LIMITS))
+    factory = sessionmaker(worker_engine(settings.database_url))
     redis_client = redis.Redis.from_url(settings.redis_url)
     snapshots = SnapshotStore(make_s3_client(settings), settings.snapshot_bucket)
     events = EventStream(redis_client)
@@ -497,7 +512,7 @@ def run_llm(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     if settings.database_url is not None:
-        engine = create_engine(settings.database_url, connect_args=WORKER_LIMITS)
+        engine = worker_engine(settings.database_url)
         with Session(engine) as session, session.begin():
             record(session, result)
     return 0
@@ -509,7 +524,7 @@ def run_embed(args: argparse.Namespace) -> int:
     if settings.database_url is None:
         open_database()  # prints the explanation
         return 1
-    factory = sessionmaker(create_engine(settings.database_url, connect_args=WORKER_LIMITS))
+    factory = sessionmaker(worker_engine(settings.database_url))
     with factory() as session:
         repo_id = session.scalar(select(Repo.id).where(Repo.full_name == args.repo))
     if repo_id is None:
@@ -683,6 +698,17 @@ def run_llm_usage() -> int:
     return 0
 
 
+def run_retention(args: argparse.Namespace) -> int:
+    ctx = worker_context()
+    if ctx is None:
+        return 1
+    counts = apply_retention(ctx.session_factory, dry_run=args.dry_run)
+    for name, count in counts.items():
+        print(f"{count:>7}  {name}")
+    print("nothing deleted (dry run)" if args.dry_run else "deleted", file=sys.stderr)
+    return 0
+
+
 def run_digest(args: argparse.Namespace) -> int:
     session = open_database()
     if session is None:
@@ -791,6 +817,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return run_fit(args)
     if args.command == "llm-usage":
         return run_llm_usage()
+    if args.command == "retention":
+        return run_retention(args)
     if args.command == "digest":
         return run_digest(args)
     if args.command == "notifier":

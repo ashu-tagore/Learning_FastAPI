@@ -8,7 +8,7 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 |---|---|
 | `SECRET_KEY` | Anyone can sign in as anyone, administrators included |
 | Database password, S3 keys, GitHub token, LLM key | Data read or destroyed; quota or money spent |
-| Accounts: email addresses, password hashes, notes, questions | Harm to users; see lesson 7.11 |
+| Accounts: email addresses, password hashes, notes, questions | Harm to users; what is stored and until when: [10-personal-data.md](10-personal-data.md) |
 | The published course site and this repository | Learners run code that isn't ours |
 
 ## Where trust ends, and what stops an attack
@@ -31,6 +31,7 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 - **An attacker can use up an account's logins** and keep its owner out for up to 15 minutes. People already signed in, and GitHub sign-in, aren't affected.
 - **The login limit fails open** when Redis is down (5.5). Argon2 still makes each guess slow.
 - **`/metrics` is readable by anyone who reaches the API** (7.8). Block it at the proxy on a public host.
+- **A stolen access token can delete an account that signs in with GitHub**, since there is no password to ask for (7.11). It lives for 15 minutes.
 - **Compose services are pinned by tag**, not by hash. They run on a laptop with invented data.
 
 ## If a secret leaks

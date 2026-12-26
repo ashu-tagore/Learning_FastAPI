@@ -1,0 +1,354 @@
+---
+title: "7.11 Privacy and personal data"
+description: "Ada deletes her account, and a restore brings her back. Find every place that remembers a person, delete an account everywhere, keep personal data out of logs, and run a job that forgets on time."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 11 · About 2.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers quieter logs, encrypting each user's data, and anonymising instead of deleting.
+:::
+
+::: {.callout-note title="Analogy: moving out"}
+You move out of a flat and hand back the key. Your name is still on the letterbox. The caretaker has your phone number in a notebook, the neighbour has your spare key, and your old sofa is in the cellar.
+
+Handing back the key took a minute. Moving out means knowing about the letterbox, the notebook, the neighbour and the cellar. Deleting a user is the same: the row is the key.
+:::
+
+## The problem
+
+Ada wants her Atlas account deleted. First surprise: she can't.
+
+```text
+DELETE /users/me
+{"error": {"code": "method_not_allowed", ...}}
+```
+
+All those features, and no way to leave. So suppose we delete her row by hand. All her notes and conversations go with it, thanks to `ON DELETE CASCADE` (lesson 3.4). Is she gone? Search the server's disk for her address:
+
+```text
+users table:           0 rows
+live table files:      2 contain ada@example.com
+base backup files:     2
+archived WAL files:    3
+```
+
+The first line is what a query sees. The files tell another story. Postgres only marks a deleted row as dead (lesson 7.3), and the backups from lesson 7.6 hold everything, on purpose. When we restore the server to the moment before the deletion, she is back:
+
+```text
+ id |      email
+----+-----------------
+  1 | ada@example.com
+```
+
+The logs remember her as well. While testing, somebody tried to register her address a second time. The API answered politely. Postgres wrote this:
+
+```text
+ERROR:  duplicate key value violates unique constraint "users_email_key"
+DETAIL:  Key (email)=(ada@example.com) already exists.
+```
+
+And when Ada saved a skills profile that contained an odd character (a NUL, which Postgres can't store), the API answered 500 and logged the error, with everything she had typed:
+
+```text
+[parameters: {'skills_profile': 'Python. Back at work after an illness.\x00', 'users_id': 1}]
+```
+
+Nobody decided to write a sentence about her health into a log file. An error message did.
+
+## Theory
+
+### Personal data
+
+**Personal data** is any information about a person who can be identified. An email address, clearly. But also a note she wrote, a question she asked, her IP address, and a row that says only `user_id = 1`, as long as you can look up who that is.
+
+Laws such as the European GDPR give people rights over it. This isn't legal advice, but three ideas shape the code:
+
+- **Store less.** Collect what a feature needs, not what might be useful one day. What you never stored can't leak.
+- **Don't keep it for ever.** The British regulator puts it plainly: not ["just in case"](https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/data-protection-principles/a-guide-to-the-data-protection-principles/storage-limitation/). Every kind of data gets a reason and an end.
+- **People may ask.** They can get a copy, and in many cases have their data deleted. You normally have [one month](https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/individual-rights/individual-rights/right-to-erasure/) to answer.
+
+### The inventory comes first
+
+You can't delete what you don't know about. A **data inventory** is a table: what is stored, where, why, and until when. Writing Atlas's found most of this lesson. The complete one is in `docs/context/10-personal-data.md`. Some lines:
+
+| Data | Why | Until |
+|---|---|---|
+| Email address, password hash | Signing in | The account is deleted |
+| Notifications, digests | Telling the person what changed | 90 days |
+| Idempotency keys, with a copy of the answer | Safe retries | 1 day |
+| Backups | Accidents | 30 days |
+
+The column "why" does the work. An idempotency key exists for a client that retries after a few seconds (lesson 4.16). Atlas kept each one for ever, with a copy of the private note it had answered with. Nobody had asked "until when?"
+
+A **retention period** is the answer to that question, and a **retention job** applies it.
+
+### Two kinds of copies
+
+```{mermaid}
+flowchart TD
+  U(["Ada: delete my account"]) --> D[("Main database")]
+  D -->|"at once"| C["Notes, conversations,<br/>tokens: cascade"]
+  D -->|"moments later"| R[("Replica")]
+  D -->|"only a number and a time"| L["Deletion record"]
+  B[("Backups, WAL<br/>unchanged, 30 days")] -->|"a restore<br/>brings Ada back"| N[("Restored server")]
+  L -->|"applied before<br/>anyone gets in"| N
+```
+
+Some copies follow a deletion: child rows, the replica. Others can't. Nobody edits one person out of a base backup: `pg_verifybackup` would rightly call it damaged. For those copies, two things are honest and possible:
+
+1. **Give them an end.** After 30 days, the last backup that knew Ada is removed.
+2. **Don't use them to bring her back.** After a restore, delete her again before anyone can reach the server.
+
+The regulator [accepts](https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/individual-rights/individual-rights/right-to-erasure/) that data can stay in backups for a while, until it's overwritten. What it expects is that you tell people so.
+
+The second point has a catch. To delete Ada again, you must remember whom you deleted, and "ada@example.com asked to be forgotten" is a strange thing to keep. A number and a time are enough.
+
+## In the project
+
+### Deleting an account
+
+Everything is in one new module, `personal_data.py`, with three functions. The first:
+
+```python
+def delete_account(session: Session, user_id: int) -> None:
+    # An id used again after a restore may already have a record; the newer deletion counts.
+    session.execute(
+        insert(AccountDeletion)
+        .values(user_id=user_id)
+        .on_conflict_do_update(index_elements=["user_id"], set_={"deleted_at": func.now()})
+    )
+    session.execute(delete(User).where(User.id == user_id))
+```
+
+`account_deletions` is a new table with two columns, `user_id` and `deleted_at`. The id is deliberately not a foreign key, since the user it names is gone. Both statements run in one transaction, so there is never a deletion without a record.
+
+The route is `POST /users/me/deletion`, not `DELETE /users/me`. It needs the password in the body, and many clients and proxies ignore the body of a `DELETE`:
+
+```python
+    # A stolen access token must not be enough to destroy an account. Accounts that sign in
+    # with GitHub have no password to ask for.
+    if user.password_hash is not None:
+        password_matches = await run_in_threadpool(
+            verify_password, body.password or "", user.password_hash
+        )
+```
+
+The access token in Ada's browser is valid for up to 15 more minutes, but it opens nothing: `get_current_user` looks up the user on every request (lesson 4.8), and gets a 401.
+
+### Handing over a copy
+
+`GET /users/me/export` returns every row about the person, by table. The interesting part is what the function doesn't contain, a list of tables:
+
+```python
+    for table in Base.metadata.sorted_tables:
+        is_about_a_user = "user_id" in table.columns and table.name not in NOT_EXPORTED
+        if is_about_a_user:
+            mine = select(*table.columns).where(table.columns.user_id == user_id)
+            exported[table.name] = _rows(session, mine)
+```
+
+`Base.metadata` knows every table of the models. Next month's table with a `user_id` is exported without anybody remembering this function. `NOT_EXPORTED` names the exceptions, each with its reason. Messages, citations and feedback have no `user_id`, so they are found through their conversation.
+
+### Forgetting on time
+
+The rules are data, one line for each period in the inventory:
+
+```python
+RULES = (
+    # Clients retry within minutes, never the next day (lesson 4.16).
+    Rule("idempotency keys", IdempotencyKey, IdempotencyKey.created_at, timedelta(days=1)),
+    # Not earlier: a used token that comes back is how a theft is noticed (lesson 4.10).
+    Rule("refresh tokens", RefreshToken, RefreshToken.expires_at, timedelta(0)),
+    Rule("notifications", Notification, Notification.created_at, timedelta(days=90)),
+    ...
+)
+```
+
+`apply_retention` deletes in batches of 1,000 rows, each in its own transaction. One `DELETE` over a year of rows would hold its locks, and hold up `VACUUM`, until it's done (lessons 7.3 and 7.4).
+
+The scheduler runs it once a day, and there is a command. Look before you delete:
+
+```bash
+uv run atlas retention --dry-run
+```
+
+I filled a database with an invented year of a small service: 2,000 users, a digest a day for each. Nothing had ever been removed:
+
+```text
+      0  accounts restored
+ 102000  idempotency keys
+ 332000  refresh tokens
+ 182000  notifications
+ 550000  digests
+   8041  finished jobs
+      0  deletion records
+nothing deleted (dry run)
+```
+
+Without `--dry-run`, it deleted those 1,174,041 rows in 13.6 seconds. A second run found nothing, so running it twice is harmless. The daily run leaves a line in the log, with numbers only:
+
+```text
+{"level": "INFO", "message": "retention applied", "deleted": {"accounts restored": 0, "idempotency keys": 0, ...}}
+```
+
+### After a restore
+
+Back to the restored server on which Ada reappeared (lesson 7.6). Before anyone can use it, copy the list of deletions from the main database:
+
+```bash
+docker compose exec -T db pg_dump -U atlas --data-only --rows-per-insert=1000 --on-conflict-do-nothing \
+  --table=account_deletions atlas \
+  | docker compose exec -T db-restored psql -U atlas --quiet --single-transaction -v ON_ERROR_STOP=1
+```
+
+Then apply it there:
+
+```bash
+DATABASE_URL=postgresql+psycopg://atlas:atlas-dev-password@localhost:5434/atlas uv run atlas retention
+```
+
+```text
+      1  accounts restored
+```
+
+`users` is empty again. There's one trap in this step. The restored server's id counter went back in time too, so a *new* user could get number 1. That's why `apply_retention` compares times:
+
+```python
+    was_deleted = exists().where(
+        AccountDeletion.user_id == User.id, User.created_at < AccountDeletion.deleted_at
+    )
+```
+
+An account younger than the deletion belongs to somebody else.
+
+If the main database is lost, the list is in the WAL archive: restore to the latest possible moment, and take it from there.
+
+### Logs that don't know
+
+Deleting lines from old logs is hopeless. It's better never to write them, and to throw logs away soon:
+
+| Leak | Fix |
+|---|---|
+| SQLAlchemy quotes a failed statement's values | `hide_parameters=True` on every engine |
+| Postgres quotes the row in `DETAIL`, in its own log | `log_error_verbosity=terse` in `compose.yml` |
+| The same `DETAIL` arrives in the API's exception | `JsonFormatter` replaces it |
+| Docker keeps a container's log for ever | `max-size: 10m`, `max-file: "5"`: the newest 50 MB |
+
+The same two requests as before, afterwards:
+
+```text
+ERROR:  duplicate key value violates unique constraint "users_email_key"
+```
+
+```text
+[SQL parameters hidden due to hide_parameters=True]
+```
+
+You still see what failed and where. You no longer see whose it was.
+
+### An event about somebody who left
+
+The inventory had a line that surprised me: ids of users in the event stream (lesson 5.6). An event says who had saved an issue. What if one of them deletes their account before the notifier reads it?
+
+```text
+ForeignKeyViolation: insert or update on table "notifications" violates foreign key constraint
+```
+
+The notifier crashes without acknowledging the event. So a minute later the event is delivered again, and crashes the next notifier. It never ends, because one person left. Now `notify` first asks which of the users still exist, and locks those rows. An account deletion that starts at that moment waits until the notification is stored, and then removes it too.
+
+### The tests
+
+- `test_an_export_covers_every_table_about_people` follows the foreign keys to find every table that leads to `users`, and compares that list with the export. A new table without a decision about it fails the build.
+- `test_deleting_an_account_empties_every_table` uses the same list. It fails too if `tests/seed.py` has no row for a table: deleting from an empty table proves nothing.
+- `test_rows_go_when_their_time_is_up_and_not_before` tries each rule one minute before and one minute after its end.
+- The two log tests cause real errors in Postgres and look for the address in the text.
+
+I saw each of them fail once, on a copy of the code with the protection taken out.
+
+## Trade-offs *(deep dive)*
+
+**Quiet logs are harder to debug.** `terse` hides all details, not only personal ones. After a deadlock, for example, `DETAIL` names the statements involved. When you need it, a superuser can set `log_error_verbosity` back for a while. A database client still gets the details of its own errors.
+
+**Encrypt each person's data with their own key.** To delete a person everywhere, backups included, throw away the key. This is called **crypto-shredding**, and it's elegant. But the database can no longer search or join what it can't read, and the keys need backups of their own, from which a deleted key must disappear. It pays off when backups must be kept for years.
+
+**Anonymise instead of deleting.** Replace the email with `deleted-user-17` and keep the rows, for statistics. That's right where others depend on the content, such as an answer in a public forum. But a note that says "I'm Ada and I'm looking for a job" is personal whatever the author column says. Atlas's content is private to its author, so it goes. The cost of model calls stays, because `llm_calls` never had a user.
+
+**A waiting period.** Many services delete after 14 days, so that people can change their mind, and an intruder's deletion can be undone. That needs a "to be deleted" state, which every query must respect (lesson 3.5). Atlas asks for the password and deletes at once.
+
+**The backups' end depends on a person.** `backup.sh` lists the old backups and deletes nothing, because a mistake there destroys the thing you need most. So the 30 days in the inventory are a promise somebody has to keep. Put it in a calendar.
+
+**When not to bother.** A tool that five colleagues use needs no export endpoint. The inventory is worth it even there: it's one page, and it's how you notice what your logs contain.
+
+## Common mistakes
+
+- **Treating a soft delete as a deletion.** The row is hidden from your users, not from you, a leak, or a backup.
+- **Deleting without a dry run.** A wrong comparison sign in a retention job is a very efficient accident.
+- **Keeping the email address in the list of deleted people.** Then you haven't deleted them.
+- **Promising "all your data was removed immediately"** while the backups are still there.
+- **Logging whole requests or objects** to make debugging easier. `logger.info(user)` is a leak with good intentions.
+- **Forgetting other companies.** With a hosted model, questions leave your servers. Say which provider gets what.
+
+## Check yourself
+
+**1.** A row contains only `user_id = 17` and a time. Is that personal data?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Yes, as long as you can find out who 17 is, and `users` tells you. After the account is deleted, the number leads to nobody in the main database, but for up to 30 days the backups could still tell. That's one more reason why deletion records have an end too.
+:::
+
+**2.** Why do deletion records live for 90 days when backups live for 30?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A record must outlive every backup that contains the account. If records went first, a restore from an older backup would bring people back with nothing left to say that they had gone. The gap leaves room for a backup that somebody removes late.
+:::
+
+**3.** A colleague wants to keep used refresh tokens for only a day after they're revoked, "to store less". What breaks?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Theft detection from lesson 4.10. When a token that was already used comes back, Atlas concludes that someone has a copy, and signs out the whole account. If the row is gone, the stolen token is merely unknown: the request is refused, and nobody is warned. Storing less is good until it removes the reason for storing it.
+:::
+
+## Exercise
+
+Ada wants to delete one conversation, not her account. Add `DELETE /conversations/{conversation_id}`. Someone else's conversation must answer 404. Check that messages and citations are gone too.
+
+Try `await session.delete(conversation)` first, on a conversation whose messages are loaded. What happens, and why?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```text
+NotNullViolation: null value in column "conversation_id" of relation "messages" violates not-null constraint
+```
+
+SQLAlchemy doesn't know that the database cascades. Unless a relationship says otherwise, it "releases" the loaded messages first, by setting their `conversation_id` to `NULL`, which the column forbids. One SQL statement leaves the work to Postgres (add `delete` and `Response` to the imports):
+
+```python
+@router.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation(
+    conversation_id: int, user: CurrentUser, session: SessionDep
+) -> Response:
+    deleted = await session.scalar(
+        delete(Conversation)
+        .where(Conversation.id == conversation_id, Conversation.user_id == user.id)
+        .returning(Conversation.id)
+    )
+    if deleted is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "conversation_not_found", "No such conversation")
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+```
+
+The owner is part of the `WHERE`, so there's no moment between checking and deleting. The contract test from lesson 4.19 fails now, as it should: the API has a new route, on purpose.
+:::
+
+## Stretch
+
+- If the scheduler is broken, nothing is forgotten, and nobody notices. Write an alert for it (lesson 7.8). What could you measure that also catches a job which runs but deletes nothing?
+- Write the inventory of a service you use or work on. Which line has no answer in the column "until when"?
+- Add a "delete my account" button to the web interface. What should the text next to it say about backups?
+
+## What changed in the project
+
+New `personal_data.py`: export, account deletion and retention rules. New routes `GET /users/me/export` and `POST /users/me/deletion`, a table `account_deletions` (migration `0016`), and the command `atlas retention`, which the scheduler also runs daily. `notifier.py`: events about deleted users are harmless. `app.py`, `cli.py`, `logs.py` and `compose.yml`: values and row details stay out of logs, and logs have a maximum size. `tests/seed.py` covers every table about people. New `tests/test_personal_data.py` and `docs/context/10-personal-data.md`. Commit: `feat: Added account deletion, data export and a daily retention job`.

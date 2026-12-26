@@ -20,7 +20,7 @@ Everything runs locally in Docker (D35): no cloud account and no cost.
 | 7.8 | [Observability: metrics, traces, LLM cost dashboards, alerts](08-observability.qmd) | Dashboards, alerts in compose |
 | 7.9 | [Reliability: timeouts, retries, circuit breakers, graceful shutdown](09-reliability.qmd) | Hardening |
 | 7.10 | [Security across the system: threat modelling, OWASP Top 10, secrets, supply-chain security](10-security.qmd) | Threat model, scans |
-| 7.11 | Privacy and personal data: what to store, retention, deletion *(coming soon)* | Data retention job |
+| 7.11 | [Privacy and personal data: what to store, retention, deletion](11-privacy.qmd) | Data retention job |
 | 7.12 | Performance: load testing, profiling, capacity planning *(coming soon)* | Load test script |
 | 7.13 | Incident response: on-call, runbooks, blameless postmortems *(coming soon)* | Runbooks |
 | 7.14 | Shipping it (optional): the same image on a free host with Postgres, chosen and price-checked at the time *(coming soon)* | A public URL |

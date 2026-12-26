@@ -6,6 +6,7 @@ One JSON object per line lets log tools filter by field ("all lines for request 
 
 import json
 import logging
+import re
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -36,7 +37,9 @@ class JsonFormatter(logging.Formatter):
         extras = {k: v for k, v in vars(record).items() if k not in _STANDARD_ATTRIBUTES}
         line.update(extras)
         if record.exc_info:
-            line["exception"] = self.formatException(record.exc_info)
+            # Postgres explains a violated constraint by quoting the row (lesson 7.11).
+            trace_text = self.formatException(record.exc_info)
+            line["exception"] = re.sub(r"(?m)^DETAIL:.*$", "DETAIL: (hidden)", trace_text)
         return json.dumps(line, default=str)
 
 

@@ -168,6 +168,17 @@
       "422"
     ]
   },
+  "/users/me/deletion": {
+    "post": [
+      "204",
+      "422"
+    ]
+  },
+  "/users/me/export": {
+    "get": [
+      "200"
+    ]
+  },
   "/users/me/fits": {
     "get": [
       "200",

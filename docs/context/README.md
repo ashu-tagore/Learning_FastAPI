@@ -13,6 +13,7 @@ These documents are the single source of truth for what this repository is, what
 | [07-decisions.md](07-decisions.md) | Which decisions were made, why, and what was rejected? |
 | [08-depth-pass.md](08-depth-pass.md) | How Parts 4 and 7 get deeper: lesson template additions, Part 4 restructure, Part 7 design. |
 | [09-threat-model.md](09-threat-model.md) | What could be attacked, what stops it, which risks are accepted, and how is each secret changed? |
+| [10-personal-data.md](10-personal-data.md) | What does Atlas know about people, why, and until when? |
 
 ## Rules for keeping these docs useful
 
