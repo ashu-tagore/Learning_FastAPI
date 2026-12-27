@@ -8,9 +8,9 @@ title: "Part 9: Scale and career"
 
 | Lesson | Topic | Adds to the project |
 |---|---|---|
-| 9.1 | Distributed systems fundamentals: consistency, CAP, idempotency, why exactly-once is rare, clocks *(coming soon)* |  |
-| 9.2 | System design fundamentals: scaling, caching layers, partitioning, load balancing *(coming soon)* | Design doc |
+| 9.1 | [Distributed systems fundamentals: consistency, CAP, idempotency, why exactly-once is rare, clocks](01-distributed-systems.qmd) | Late workers can't overwrite jobs |
+| 9.2 | [System design fundamentals: scaling, caching layers, partitioning, load balancing](02-system-design.qmd) | Load balancer, design doc |
 | 9.3 | Services and events: splitting a service, the outbox pattern *(coming soon)* | Outbox for run events |
 | 9.4 | Case studies and interview practice *(coming soon)* |  |
-| 9.5 | Unguided capstone: build a notifications service for Atlas from a written spec *(coming soon)* | `notifier/` service |
+| 9.5 | Unguided capstone: build an email service for Atlas from a written spec *(coming soon)* | `courier/` service |
 | 9.6 | Telling your story: README, demo, write-up; contributing to open source; GSoC proposals *(coming soon)* | Portfolio |

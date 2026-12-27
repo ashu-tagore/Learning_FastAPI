@@ -170,11 +170,11 @@ Everything runs locally in Docker (D35): no cloud account and no cost.
 
 | Id | Lesson | Builds |
 |---|---|---|
-| 9.1 | Distributed systems fundamentals: consistency, CAP, idempotency, why exactly-once is rare, clocks | |
-| 9.2 | System design fundamentals: scaling, caching layers, partitioning, load balancing | Design doc |
+| 9.1 | Distributed systems fundamentals: consistency, CAP, idempotency, why exactly-once is rare, clocks | Late workers can't overwrite jobs |
+| 9.2 | System design fundamentals: scaling, caching layers, partitioning, load balancing | Load balancer, design doc |
 | 9.3 | Services and events: splitting a service, the outbox pattern | Outbox for run events |
 | 9.4 | Case studies and interview practice | |
-| 9.5 | Unguided capstone: build a notifications service for Atlas from a written spec | `notifier/` service |
+| 9.5 | Unguided capstone: build an email service for Atlas from a written spec | `courier/` service |
 | 9.6 | Telling your story: README, demo, write-up; contributing to open source; GSoC proposals | Portfolio |
 
 **Checkpoint 9:** the finished project, documented and presented, plus one service the learner built without guidance.

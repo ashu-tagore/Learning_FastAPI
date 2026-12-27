@@ -242,7 +242,10 @@ jobs:
           docker tag atlas:ci atlas:local
           docker compose --profile app up -d --wait --no-build --quiet-pull api || { docker compose --profile app logs --tail 50; exit 1; }
           docker compose --profile app run --rm --no-deps -e RATE=2 -e DURATION=5s loadtest
-          docker compose --profile app down
+          # The same through the load balancer, to two processes (lesson 9.2).
+          docker compose --profile app --profile scale up -d --wait --no-build --quiet-pull balancer
+          LOADTEST_TARGET=balancer docker compose --profile app --profile scale run --rm --no-deps -e RATE=2 -e DURATION=5s loadtest
+          docker compose --profile app --profile scale down
       # Fails on high or critical vulnerabilities that have a fix; reports the rest without
       # failing, since nothing can be done about them until a fix exists (lesson 7.1).
       - name: Vulnerability scan

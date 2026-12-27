@@ -15,7 +15,7 @@ These documents are the single source of truth for what this repository is, what
 | [09-threat-model.md](09-threat-model.md) | What could be attacked, what stops it, which risks are accepted, and how is each secret changed? |
 | [10-personal-data.md](10-personal-data.md) | What does Atlas know about people, why, and until when? |
 
-Two more, for when something breaks: [the runbooks](../../atlas/monitoring/runbooks.md), one section per alert, and [the postmortems](../postmortems/), one per incident.
+Proposals for larger changes are in [docs/design/](../design/). Two more, for when something breaks: [the runbooks](../../atlas/monitoring/runbooks.md), one section per alert, and [the postmortems](../postmortems/), one per incident.
 
 ## Rules for keeping these docs useful
 

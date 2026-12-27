@@ -280,6 +280,10 @@ def semantic_ranking(
     # the end of this transaction. int() because SET can't take a bound parameter.
     candidates = max(int(limit), 40)
     session.execute(text(f"SET LOCAL hnsw.ef_search = {candidates}"))
+    # The index holds every repository's chunks, and the filter below comes after it: all the
+    # nearest ones may belong to other repositories. Go on searching until there are enough.
+    # The default since pgvector 1.0; before, the rest was silently missing (lesson 9.2).
+    session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
     distance = Chunk.embedding.cosine_distance(query_vector)
     statement = (
         select(Chunk.id, distance)

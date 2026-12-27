@@ -1,6 +1,6 @@
 # 03. Architecture
 
-This is the end state after Part 8. Earlier parts build subsets of it; [04-curriculum.md](04-curriculum.md) says which.
+This is the state after Part 8, plus what Part 9 has added so far. Earlier parts build subsets of it; [04-curriculum.md](04-curriculum.md) says which.
 
 ## Components
 
@@ -35,7 +35,7 @@ flowchart LR
 | Redis | Local queue, search cache, rate limits, the `issue.updated` event stream | Fast shared state between processes |
 | Object storage | Repository snapshots (`snapshots/<repo>/<commit>.tar.gz`), downloaded through presigned links | Large immutable files don't belong in Postgres or pass through the API |
 
-The queue carries only a job id; the job's kind, repository, status, attempts and last error live in the Postgres `jobs` table. This makes jobs idempotent and inspectable (lessons 5.1 to 5.3, decision D26). Events are different from jobs: the issues sync publishes `issue.updated` to a Redis Stream, and each feature that cares reads it with its own consumer group (lesson 5.6, decision D27).
+The queue carries only a job id; the job's kind, repository, status, attempts and last error live in the Postgres `jobs` table. This makes jobs idempotent and inspectable (lessons 5.1 to 5.3, decision D26). A worker may end a job only while its attempt is the current one, so one that was paused past its lease changes nothing (9.1, D52). Events are different from jobs: the issues sync publishes `issue.updated` to a Redis Stream, and each feature that cares reads it with its own consumer group (lesson 5.6, decision D27).
 
 ## LLM and embedding providers
 
@@ -192,7 +192,7 @@ There is no cloud deployment (D35). "Production" is the same image and compose s
 - Metrics, traces, dashboards and alerts run as compose services under the `monitoring` profile (7.8): Prometheus scrapes the API's `/metrics`, a Postgres exporter and a disk exporter (free space on the database and backups volumes, 7.13), and checks `atlas/monitoring/alerts.yml` (unit-tested in CI); Jaeger receives the API's traces over OTLP when `OTLP_ENDPOINT` is set; Grafana reads Prometheus and, for LLM cost and jobs, the database through the read-only role `atlas_monitor`. Metrics and traces never hold what a user typed.
 - A slow dependency is contained (7.9): the API calls the model server through a guard (own threads, circuit breaker; search falls back to keywords), sign-in with GitHub has a total timeout, the scheduler re-sends jobs whose message or worker was lost, and the API finishes running requests before it stops. A replica that stays silent for a second is left alone for 30 (7.15), and crashed containers are started again.
 - Personal data has an inventory, [10-personal-data.md](10-personal-data.md), and an end (7.11): people can export and delete their account, the scheduler applies retention periods once a day, errors are logged without values, and deletions are repeated after a restore.
-- One API process takes about 60 visits a second (three requests each) on a machine with 4 cores; its own core is the limit, not Postgres (7.12). `atlas/loadtest/visits.js` measures it, as the compose service `loadtest`.
+- One API process takes about 60 visits a second (three requests each) on a machine with 4 cores; its own core is the limit, not Postgres (7.12). `atlas/loadtest/visits.js` measures it, as the compose service `loadtest`. The profile `scale` puts nginx in front of several API processes (9.2, D53); two take about 120 visits a second.
 - Secrets (LLM API key, GitHub token, JWT secret) come from environment variables or an untracked `.env`, never from images or git.
 - Optional public site (7.14): `render.yaml` runs the API and web UI from the image CI publishes to ghcr.io, on Render's free plan (0.1 CPU, 512 MB, asleep after 15 idle minutes), with Render's free Redis and Postgres at Neon (free, 1 GB, reached directly, not through its pooler). No worker, scheduler, notifier or model there: search answers by words, and questions get no answer. CI's `deploy` job migrates the database, then calls Render's deploy hook; it runs only when the repository variable `DEPLOY` is `true`.
 

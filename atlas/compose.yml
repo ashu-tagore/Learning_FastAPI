@@ -265,6 +265,33 @@ services:
       interval: 5s
       retries: 10
 
+  # Several API processes behind one address, http://localhost:8080 (lesson 9.2):
+  #   docker compose --profile app --profile scale up -d
+  #   API_PROCESSES=3 docker compose --profile app --profile scale up -d
+  api-scaled:
+    extends:
+      service: api
+    profiles: !override ["scale"]
+    # Only the balancer can reach these. That is why they may believe its header.
+    ports: !reset []
+    environment:
+      CLIENT_ADDRESS_HEADER: X-Real-IP
+    deploy:
+      replicas: ${API_PROCESSES:-2}
+
+  balancer:
+    <<: *after-a-crash
+    logging: *short-memory
+    profiles: ["scale"]
+    image: nginx:1.30-alpine
+    ports:
+      - "127.0.0.1:8080:8000"
+    volumes:
+      - ./balancer.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api-scaled:
+        condition: service_healthy
+
   worker:
     <<: *after-a-crash
     logging: *short-memory
@@ -406,7 +433,8 @@ services:
     # Inside the API container's network, where every address from 127.0.0.1 up is free to
     # use: each visitor gets their own, as in real life. From a single address, the test
     # would measure the rate limiter.
-    network_mode: "service:api"
+    # LOADTEST_TARGET=balancer sends the visitors to several processes instead (lesson 9.2).
+    network_mode: "service:${LOADTEST_TARGET:-api}"
     volumes:
       - ./loadtest:/loadtest:ro
     command: ["run", "--quiet", "--local-ips=127.0.1.0-127.0.15.254", "/loadtest/visits.js"]

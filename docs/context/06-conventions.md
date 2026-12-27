@@ -7,6 +7,7 @@
 ├── README.md               what this repo is, how to start
 ├── CLAUDE.md               instructions for AI assistants
 ├── docs/context/           these documents
+├── docs/design/            proposals for larger changes, before the code (lesson 9.2)
 ├── docs/postmortems/       what went wrong, why, and what changed (lesson 7.13)
 ├── course/                 Quarto site source (lessons as .qmd)
 ├── atlas/                  reference implementation (uv project)
@@ -48,6 +49,8 @@ The code is written for human brains. A reader can hold about four things in wor
 - An index on an existing table is created with `CONCURRENTLY`, dropping a failed attempt first (migration `0014`, checked by `tests/test_schema_changes.py`).
 - Files of a tracked repository belong to strangers: read them only through `storage.read_document`, which refuses links, and never run them. A new entry point or secret gets a line in `09-threat-model.md`. Workflow actions are pinned by commit hash (lesson 7.10).
 - Something new stored about a person gets a line in `10-personal-data.md` with a reason and an end, a rule in `personal_data.py` if it expires, and a row in `tests/seed.py`. Engines are created with `hide_parameters=True`; logs name people by id only (lesson 7.11).
+- An update after slow work asks whether the row is still ours, in the same statement (`finish_attempt`, `change_status`, `add_step`). Times written by different processes are compared only on the database's clock (lesson 9.1).
+- The API keeps no state in its own memory that another process would need: several run behind a balancer (lesson 9.2).
 - Performance changes come with a measurement before and after, repeated. Tests count work (queries, model calls), never time. A cache is checked before anything expensive (lesson 7.12).
 - A call to another service has a timeout chosen for whoever waits for it, on the whole call where a person waits. Blocking model calls in the API go through a `Guard`, never through the shared thread pool (lesson 7.9).
 - Input is parsed at the edge into domain types (`Email`, `RepoFullName`, `IssueCursor`); routes don't re-check it. Request schemas use `REQUEST_BODY` (`extra="forbid"`).

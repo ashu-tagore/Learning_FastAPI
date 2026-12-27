@@ -154,3 +154,29 @@ def test_semantic_search_returns_as_many_candidates_as_asked(
     ranking = storage.semantic_ranking(session, "pytorch/ignite", query, "fake-embed", None, 50)
 
     assert len(ranking) == 50
+
+
+def test_a_neighbour_with_nearer_chunks_does_not_hide_ours(
+    session: Session, sample_repo: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    # Regression (lesson 9.2): all repositories share one HNSW index. With the 50 nearest
+    # chunks in another repository, the filter left nothing of ours.
+    crowded = tmp_path_factory.mktemp("crowded")
+    for number in range(200):
+        (crowded / f"module_{number}.py").write_text(f"def accuracy_{number}():\n    return 1\n")
+    embedder = FakeEmbeddings()
+    factory = sessionmaker(bind=session.connection(), join_transaction_mode="create_savepoint")
+    for name, folder in (("owner/crowded", crowded), ("pytorch/ignite", sample_repo)):
+        storage.index_folder(session, name, folder)
+        embed_pending(
+            factory, embedder, session.scalars(select(Repo.id).where(Repo.full_name == name)).one()
+        )
+    query = embedder.embed(["def return module"], "query")[0]
+    session.execute(text("SET LOCAL enable_seqscan = off"))
+    session.execute(text("SET LOCAL enable_sort = off"))
+    # As on a server with pgvector older than 1.0, where this is the default.
+    session.execute(text("SET LOCAL hnsw.iterative_scan = off"))
+
+    ranking = storage.semantic_ranking(session, "pytorch/ignite", query, "fake-embed", None, 50)
+
+    assert ranking

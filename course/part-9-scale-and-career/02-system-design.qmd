@@ -1,0 +1,351 @@
+---
+title: "9.2 System design: estimate, scale, and write it down"
+description: "What breaks first if Atlas follows a thousand projects instead of one? Work it out with numbers, put a load balancer in front of several API processes, take down both healthy servers with one careless line, and write a design document that somebody can disagree with."
+---
+
+::: {.lesson-meta}
+Part 9 · Lesson 2 · About 3.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read the method and the estimate, run the load balancer with two processes, and read the design document in `docs/design/`. Partitioning and caching layers can wait until you need them, or an interview.
+:::
+
+::: {.callout-note title="Analogy: a second till, or a second bakery?"}
+The bakery's queue is too long. You can buy a faster till (**a bigger machine**). You can open three tills and put someone at the door who sends each guest to the shortest queue (**more machines and a load balancer**). You can put the ten most popular loaves next to the door (**a cache**). Or you can open one bakery for names from A to M and one for N to Z (**partitioning**).
+
+The last one is powerful, and it's the one you'll regret most easily. What if a guest from A to M wants to pay for a friend called Zoe?
+
+And before any of that, somebody has to stand in the shop and count.
+:::
+
+## The problem
+
+Atlas follows one project, PyTorch-Ignite. Your boss is delighted: "Let's do a thousand."
+
+What do you say? "We need Kubernetes" isn't an answer. Neither is "it won't scale". Both are feelings. A useful answer names **what breaks first, at which number, and what it costs to move that number**. This lesson finds it. As in lesson 7.12, the guess that everyone makes turns out wrong.
+
+## Theory
+
+### The method
+
+It works for your own system and in an interview (lesson 9.4):
+
+1. **What must it do?** The few things that matter, in numbers. And what it need *not* do.
+2. **Estimate.** How many requests, how much data, how much work.
+3. **Find what is full first.** Compare each part's need with what one of it can do.
+4. **Change that part only.** Then ask again what is full now.
+5. **Write down** what you chose, what you rejected, and when to look again.
+
+### Estimates on the back of an envelope
+
+You don't need exact numbers. You need to know whether it's 5 or 5,000. A few figures to remember:
+
+- A day has 86,400 seconds; say 100,000. So a million requests a day are about 10 a second.
+- People come together: a fifth of the day in the busiest hour is a fair guess.
+- Reading from Redis takes less than a millisecond, a good database query a few, and a language model takes seconds.
+
+Always say where a number comes from: *measured*, *documented* or *assumed*. An estimate with an honest "assumed" can be corrected. One without can only be believed.
+
+### Two directions
+
+**Scaling up** (vertically) means a bigger machine. It's boring and simple, nothing in the code changes, and it goes further than people think. It ends at the biggest machine, and that machine can still fail.
+
+**Scaling out** (horizontally) means more machines. It works only if any of them can handle any request. A process that keeps something in its own memory, which the next request needs, is called **stateful**. A **stateless** process keeps nothing between requests: sessions, counters and files live in shared places. Atlas's API is stateless because of decisions you made long ago: tokens instead of sessions in memory (4.8), rate limits in Redis (5.5), snapshots in object storage (5.4).
+
+### Load balancing
+
+A **load balancer** takes all requests and passes each one to a process that can answer it. It has three jobs:
+
+- **Choose.** In turns (*round robin*), or whoever has the fewest open requests (*least connections*).
+- **Notice** when a process is gone, and stop sending requests there.
+- **Tell the truth** about the visitor. The processes see the balancer's address, not the visitor's.
+
+```{mermaid}
+flowchart LR
+  V(["Visitors"]) --> B["Load balancer<br/>nginx"]
+  B --> A1["API"]
+  B --> A2["API"]
+  A1 --> R[("Redis<br/>limits, cache")]
+  A2 --> R
+  A1 --> D[("Postgres")]
+  A2 --> D
+```
+
+### Caching layers
+
+An answer can be kept at every station between the disk and the user:
+
+| Layer | Example in Atlas | What goes wrong |
+|---|---|---|
+| Browser | static files of the web UI | An old version stays for as long as you allowed |
+| Network edge (**CDN**) | none | One visitor gets another's private page, if you allow the wrong thing to be kept |
+| Process memory | none for data | Each process has another version |
+| Redis | search results (5.5) | Old answers; and an empty cache on a busy day |
+| Database memory | Postgres's own buffers (7.3) | Nothing. It's always right |
+
+The nearer to the user, the faster, and the harder to take something back. Two questions before every cache: **how old may the answer be, and what happens when the cache is empty?** If a system only survives with a full cache, an emptied one is an outage.
+
+### Partitioning
+
+**Partitioning** splits a table by a key, and a query opens only the parts it needs. Postgres does it inside one server. **Sharding** spreads the parts over several servers. It removes the last limit, writes, and takes away what made the database pleasant: joins, transactions and unique constraints now stop at the border of a server.
+
+Everything depends on the key. A good one appears in nearly every query and spreads the load evenly. In Atlas, that's the repository.
+
+Where does each project live? The obvious way is the remainder of a division, `hash(project) % servers`. Then you add a server. This script places 1,000 projects on four servers, then on five, and counts who has to move:
+
+```text
+by_remainder  803 of 1000 move; repositories per server: [221, 197, 178, 200, 204]
+on_a_ring     224 of 1000 move; repositories per server: [183, 184, 191, 218, 224]
+```
+
+With the remainder, 80% of the data is on the wrong server at once. The second line is **consistent hashing**. Servers and projects are placed on a ring by their hash, and each project belongs to the next server on the ring. A new server takes only what lies just before its own points: about a fifth, and that's the least that can move. The script is this lesson's stretch.
+
+## In the project
+
+### The estimate
+
+I measured what one project costs. For Ignite: 4,635 chunks, 42 MB with vectors and indexes, 29 minutes for the first embedding on a CPU (6.4). One round of the scheduler's jobs with nothing new takes 0.55 seconds, plus the request for issues, for which I assume 0.3. Now multiply by 1,000:
+
+| Part | Needed | One can do |
+|---|---|---|
+| Embedding all projects once | 29,000 minutes | **20 days** |
+| Rounds of jobs, every 15 minutes | 850 s of work | 900 s |
+| API, busy hour (1,000 visits a day per project, assumed) | 56 visits a second | 40 with room for bursts |
+| Database | about 50 GB | hundreds of GB |
+
+The guess that everyone makes is "the API" or "the database". The API needs a second process. The database doesn't notice. **What breaks first is a queue nobody looks at**: a new project would wait almost three weeks until it can be searched by meaning.
+
+### Several processes
+
+`compose.yml` has a new profile, `scale`: nginx as the balancer, and two API processes that only nginx can reach.
+
+```bash
+cd atlas && docker compose --profile app --profile scale up -d --wait
+```
+
+The API now also answers at `http://localhost:8080`. The heart of `atlas/balancer.conf`:
+
+```nginx
+upstream atlas {
+    zone atlas 64k;
+    # The process with the fewest open requests is next. Taking turns would go on sending
+    # requests to one that is busy with a slow answer.
+    least_conn;
+    server api-scaled:8000 resolve max_fails=3 fail_timeout=10s;
+    keepalive 32;
+    keepalive_timeout 4s;
+}
+```
+
+`LOADTEST_TARGET` points lesson 7.12's load test at the balancer:
+
+```bash
+LOADTEST_TARGET=balancer docker compose --profile app --profile scale run --rm --no-deps -e RATE=100 loadtest
+```
+
+Ten seconds each, on a machine with four cores that also runs the database and k6:
+
+| Visits per second | One process: p95 of `/issues` | Two processes |
+|---|---|---|
+| 60 | 24 ms | 13 ms |
+| 100 | 8.2 s | 22 ms |
+| 120 | 9.3 s | 37 ms |
+| 140 | | 1.4 s |
+
+One process answers about 180 requests a second at most, two about 370. A third brought about 395 on this machine: four cores were full, and a process without a core of its own adds little.
+
+### Everyone is the same visitor
+
+The first thing to break is the rate limit. For the API, every request now comes from nginx. I ran the test without telling it who the visitors are, at only 20 visits a second:
+
+```text
+http_req_failed................: 23.38% 141 out of 603
+```
+
+All of them were 429, "too many requests": hundreds of visitors shared one limit. Lesson 7.14 has the cure, a header with the real address and `CLIENT_ADDRESS_HEADER` to name it. Two lines belong together:
+
+```nginx
+# Always overwritten here: Atlas believes this header, so a visitor must not choose it.
+proxy_set_header X-Real-IP $remote_addr;
+```
+
+And in `compose.yml`, the scaled processes have no port of their own. If visitors could reach them directly, they could write any address into that header and never be limited.
+
+### How I took down two healthy servers
+
+My first configuration said `max_fails=1`: after one failure, leave the process alone for ten seconds. It sounds careful. This is what the test said at 140 visits a second:
+
+```text
+http_req_failed................: 87.34% 2575 out of 2948
+```
+
+It was *fast*, too, with a median of 0.3 ms. Remember lesson 7.12: errors are fast. nginx's log, counted:
+
+```text
+2575 no live upstreams
+   4 upstream server temporarily disabled
+   3 recv() failed (104: Connection reset by peer)
+```
+
+Both processes were alive and well. Here is what happened:
+
+1. nginx keeps connections open to use them again. So does uvicorn, but it closes one after **5 idle seconds**. nginx keeps them for 60.
+2. After a pause of five seconds, nginx sent a request on a connection that uvicorn was closing at that moment. The connection was reset. That's normal, and harmless: nginx asked the other process.
+3. But `max_fails=1` made that one reset a verdict: "this server is dead".
+4. The same happened with the other one, a second later. Two resets, no servers, 2,575 errors.
+
+The repair has two parts. nginx gives up idle connections first (`keepalive_timeout 4s`), so the reset doesn't happen. And one failure is no longer a verdict. I repeated the pauses of five seconds on purpose: one reset and one server disabled before, none after.
+
+The lesson is bigger than nginx. **Lesson 9.1 said that slow and dead look the same. Every health check is a guess, and a hasty one turns a hiccup into an outage.**
+
+### When a process really goes
+
+I took one of the two away during a test, in three ways:
+
+| What happened | Failed requests |
+|---|---|
+| `docker kill`, at 40 visits a second | 0 of 1,440 |
+| `docker restart`, as in a deploy | 0 of 1,443 |
+| `docker pause`: accepts connections, never answers | see below |
+
+A killed process refuses connections, so nginx knows at once and asks the other one. It may do that because these are `GET` requests. A `POST` that has already been sent isn't sent again, because it may have been carried out (lesson 9.1).
+
+The frozen process is worse, as always (lesson 7.15). A request it has accepted waits until a timeout. I sent 20 requests a second, froze one process, and counted visitors without an answer after three seconds:
+
+| How nginx chooses | Without an answer |
+|---|---|
+| In turns | 90 of 200 |
+| Fewest open requests | 3 of 200 |
+
+`least_conn` knows nothing about freezing. But the frozen process never finishes its few requests, so it always has the most open ones, and nobody is sent there any more. A good default protects you from things its author never thought of.
+
+### One index for all projects
+
+The estimate says that the database is big enough. Is it still *fast* enough? I filled a copy with 20 projects of Ignite's size, with invented vectors, and measured `semantic_ranking`:
+
+| | Median |
+|---|---|
+| One project | 22 ms |
+| 20 projects in the same vector index | 82 ms |
+
+The index contains everybody's chunks, and the filter "only this project" comes after it. With 20 projects, 19 of 20 nearest chunks belong to somebody else and are thrown away, so the search has to walk on and on.
+
+And it could have been much worse. I switched off a setting called `hnsw.iterative_scan`:
+
+```text
+default                rows  50.0 (fewest 50)
+iterative off          rows   2.6 (fewest 0)
+```
+
+Asked for 50 chunks, the search returned 2 or 3, and sometimes **none**, without an error. "Go on until there are enough" is the default only since pgvector 1.0. With an older version, our second project would have made search quietly forget the first one. Atlas was right by luck. Now `storage.py` asks for it, and a test with a crowded neighbour checks it:
+
+```python
+session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+```
+
+The slowness remains. The cure is a partition per project. It has a surprise: *without* any vector index, comparing all 4,635 vectors of one project takes 24 ms and gives the exact answer. With one partition per project, most of them wouldn't need the index at all.
+
+### The design document
+
+A **design document** is written *before* the code, for people who can still change your mind. Two or three pages are enough. Atlas's first one is `docs/design/0001-a-thousand-projects.md`. Read it now, with these questions:
+
+| Section | The question it answers |
+|---|---|
+| Goals, and *not* goals | How do we know that we're done? What will you not complain about later? |
+| What we know, what we assume | Which numbers can I attack? |
+| Proposal | What would you do, and in which order? |
+| Alternatives | What else did you consider, and why not? |
+| Risks | What would make this a mistake? |
+| When to act | Which number starts the work? |
+
+The most valuable section is **Alternatives**. A proposal without them isn't a decision, only the first idea. The second is **Not goals**: it prevents most arguments.
+
+Our document says "not to be built yet". That's a perfectly good result. It cost an afternoon, and now everyone knows which four numbers to watch.
+
+An entry in `07-decisions.md` is something else. It records in five lines what *was* decided. The document is the discussion before it.
+
+## Trade-offs *(deep dive)*
+
+**Sticky sessions.** A balancer can send each visitor to the same process every time. Then the process may keep state in memory, and you've lost the freedom to take it away. Use it for caches, never for truth.
+
+**The balancer is now the single point.** If nginx dies, everything is gone, however many processes stand behind it. Cloud providers sell balancers that are themselves several machines. On one laptop, or one server, the machine is the single point anyway.
+
+**Each process brings its own connections, and its own limits.** Two processes open up to 30 connections, which is why PgBouncer is there (7.7). The guard from lesson 7.9 allows eight model calls *per process*, so two processes allow sixteen. Limits in memory multiply when you scale. Ask of each one whether it should.
+
+**Autoscaling** starts processes when the load rises. It needs a number that rises *before* visitors suffer, and a start that is quick. It also multiplies a bug's bill. A fixed number with room to spare is the right start.
+
+**Kubernetes** runs containers on many machines: it places them, restarts them, balances and deploys. You now know what it automates, because you've done each part by hand. It pays off with many services and many machines. For four processes on one machine, it would be the most complicated part of the system.
+
+## Common mistakes
+
+- **Starting with the solution.** "We'll shard it" before anyone has counted rows.
+- **Numbers without a source.**
+- **State in a process** that works with one of them and fails at random with two. Always test with two.
+- **Believing `X-Forwarded-For`** from anyone who can reach you.
+- **Hasty health checks**, and checks that ask the database: if the database is slow, all servers are declared dead at once.
+- **Sharding a database that fits on one machine.**
+- **A design document written after the code.** It explains. It can't be wrong any more, so nobody reads it.
+
+## Check yourself
+
+**1.** Your service has 5 million requests a day. Roughly how many a second should it be able to handle?
+
+::: {.callout-tip collapse="true" title="Answer"}
+On average 5,000,000 / 100,000 = 50 a second. If a fifth come in the busiest hour, it's 1,000,000 / 3,600, about 280 a second. With a third left free for bursts, plan for around 400. The average would have been wrong by a factor of eight.
+:::
+
+**2.** You add a second API process, and users report that they're sometimes logged out and then logged in again. What do you suspect?
+
+::: {.callout-tip collapse="true" title="Answer"}
+State in one process's memory: sessions, or a secret key that each process makes up at its start. Half of the requests go to a process that doesn't know the user. Atlas can't have it, because all processes check tokens with the same `SECRET_KEY`. The cure is shared state or no state, not sticky sessions.
+:::
+
+**3.** Atlas partitions `chunks` by project. Which feature becomes harder, and which data shouldn't be partitioned this way?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Searching *all* projects at once: every partition has to be opened. Notes, users and conversations aren't found by project but by user, so the project would be the wrong key for them. The key follows from the question that is asked most often.
+:::
+
+## Exercise
+
+Prometheus still asks only `api:8000`. The two scaled processes are invisible. Pointing it at the balancer doesn't work: each question would reach another process, and the counters would jump up and down.
+
+Make Prometheus find *every* API process by itself, even if you start a third. Then run a load test and compare how many searches each one has answered.
+
+::: {.callout-tip collapse="true" title="Solution"}
+Docker's name server returns one address for each container of a service. Prometheus can ask it, in `monitoring/prometheus.yml`:
+
+```yaml
+  - job_name: atlas-api
+    static_configs:
+      - targets: ["api:8000"]
+    dns_sd_configs:
+      - names: ["api-scaled"]
+        type: A
+        port: 8000
+        refresh_interval: 5s
+```
+
+`sum by (instance) (atlas_request_seconds_count{route="/search"})` at `http://localhost:9090`:
+
+```text
+api:8000 5600
+172.18.0.7:8000 2215
+172.18.0.9:8000 2228
+```
+
+The two behind the balancer share the work almost equally. (The first one has the earlier tests on its own.) The dashboards and alerts already work with several processes, because they use `sum(...)`.
+
+One thing got worse. The alert on `up == 0` needs a target that doesn't answer. A container that is gone also disappears from the name server, so there's no target and no alert. With discovery, also alert when there are *fewer* processes than you expect.
+:::
+
+## Stretch
+
+- Write the script behind "80% have to move". Place each server at 100 points on the ring (the hash of `server-3-point-57`), sort them, and find the next point with `bisect`. What happens to the sizes if each server has only one point?
+- Write a design document of one page for a feature you'd like in Atlas. At least two alternatives, at least one assumption, and a number that says when to act. Give it to somebody, and ask only one question: "What is wrong with this?"
+- Send 50 equal hybrid searches at the same moment, with an empty cache. How often is the model asked? This is called a *cache stampede*. How would you let one request do the work while 49 wait?
+
+## What changed in the project
+
+New `balancer.conf`, and the services `api-scaled` and `balancer` under the profile `scale`; `LOADTEST_TARGET` for the load test; CI sends visitors through the balancer too. `storage.py`: semantic search goes on until it has enough chunks of the right repository, whatever pgvector's default is. New `docs/design/0001-a-thousand-projects.md`. Commit: `feat: Added a load balancer for several API processes, and a first design document`.

@@ -4,6 +4,21 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D54. The capstone is an email service, and its solution is in the repository (2026-12-27)
+**Decision:** lesson 9.5 asks learners to build `courier/`, a service that sends an email when a brief waits for its reader. The spec, the acceptance tests and a solution are all committed; the solution carries a warning not to look first. Email goes to a local test inbox. Atlas keeps the addresses.
+**Why:** the planned "notifications service" was already built in lesson 5.6. A committed solution lets CI prove that the acceptance tests can be passed.
+**Rejected:** rebuilding the 5.6 notifier as a separate service (its solution is known); publishing only the spec and tests (nothing would check them).
+
+### D53. Several API processes behind nginx, as an optional profile (2026-12-27)
+**Decision:** the compose profile `scale` runs nginx in front of `API_PROCESSES` processes (two by default) that have no port of their own. It chooses by fewest open requests, gives up idle connections after 4 seconds (uvicorn closes them after 5), and needs three failures before it leaves a process alone. Semantic search sets `hnsw.iterative_scan` itself. Larger designs start as a document in `docs/design/`.
+**Why:** measured: one process answers about 180 requests a second, two about 370. With `max_fails=1`, one reset connection each took both healthy processes out, and 87% of the requests failed. With a frozen process, taking turns left 90 of 200 visitors without an answer, fewest connections 3. Without iterative scans, 20 projects in one index returned 2.6 of 50 chunks; that they are on by default is new in pgvector 1.0.
+**Rejected:** the balancer in the normal `app` profile (D41: no number asks for it); sticky sessions; partitioning `chunks` now (one project; see `docs/design/0001`).
+
+### D52. A job's end can only be written by the attempt that holds it (2026-12-27)
+**Decision:** every update that ends or re-queues a job goes through `finish_attempt`, which asks for the attempt's number and the status `running`, and undoes the whole transaction otherwise. The run's outcome is then `lost`. Leases are compared with the database's clock.
+**Why:** a worker frozen with `kill -STOP` past its lease set a finished job back to `queued` when it woke up, or crashed on the unique index of pending jobs. A worker whose clock was eleven minutes fast took jobs from healthy ones.
+**Rejected:** a longer lease (makes it rarer, and real crashes slower to repair); a check before the write (the gap stays); a separate counter for the token (attempts and status together are enough, as lesson 9.1 shows).
+
 ### D51. Agents are evaluated against fixes, by hand (2026-12-27)
 **Decision:** `atlas eval-agent` replays issues at the commit before their fix. A reproduction counts if it fails before the fix and passes after it. Two cases have nothing to fix, and one contains an attack. It is started by a person, before a change of model or prompt, not by CI.
 **Why:** no opinion is needed, neither a model's nor a person's. A run takes minutes per case, and with nine cases a threshold in CI would fail by chance.

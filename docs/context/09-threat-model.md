@@ -17,7 +17,7 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 |---|---|---|---|---|
 | API requests | Anyone | Injection, reading others' data, forged tokens | Placeholders (3.8), ownership checks (4.11), pinned algorithm (4.8) | `test_api_*.py` |
 | Login | Anyone | Guessing passwords | Argon2; 20 requests a minute per address, 10 logins per account in 15 minutes | `test_security.py` |
-| Headers that name an address, behind a proxy | Anyone | Getting around limits per address | Only the header the platform overwrites is believed (7.14); `atlas check-site` tries the others | `test_deployed.py` |
+| Headers that name an address, behind a proxy | Anyone | Getting around limits per address | Only the header the platform overwrites is believed (7.14); `atlas check-site` tries the others. Behind our own balancer (9.2), nginx overwrites the header, and the processes that believe it have no port of their own | `test_deployed.py` |
 | Webhook | Anyone | Pretending to be GitHub | HMAC signature (5.2) | `test_api_jobs.py` |
 | Files of a tracked repository | Its contributors | Links to files on the worker | Links are never followed; the worker has no signing key | `test_security.py` |
 | Repository name | An administrator | A path outside the clones folder | The `RepoFullName` type | `test_security.py` |
