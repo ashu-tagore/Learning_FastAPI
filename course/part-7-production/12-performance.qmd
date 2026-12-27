@@ -1,0 +1,362 @@
+---
+title: "7.12 Performance"
+description: "Everyone knows the database is the slow part. Measure it and find out it isn't. Load test Atlas until it breaks, profile it, fix what the numbers show, and work out how many visitors one server can take."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 12 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers when to stop optimising, testing in production, and performance checks in CI.
+:::
+
+::: {.callout-note title="Analogy: the queue at the bakery"}
+The queue at the bakery reaches the door. The owner buys a second oven. The queue stays exactly as long, because the bread was never the problem: one person at the till serves everyone.
+
+The slowest step decides how fast the whole shop is. That step is the **bottleneck**. Making any other step faster changes nothing. So before you buy an oven, stand in the shop for ten minutes and watch.
+:::
+
+## The problem
+
+How many visitors can Atlas take? And what would break first?
+
+Here is a guess that sounds like experience. `GET /issues` runs three SQL queries. Python only passes the results on. So **the database is the bottleneck**, and if Atlas gets slow, we give the database more power.
+
+Test the guess. Twenty clients ask for the issue list as fast as they can, for eight seconds. The API, the database and the clients each get processor cores of their own, so they can't disturb each other. I ran every setup twice:
+
+| Setup | Requests per second |
+|---|---|
+| API on 1 core, database on 1 core | 197, 192 |
+| API on 1 core, database on **2** cores | 218, 203 |
+| API on **2** cores (two processes), database on 1 core | 329, 327 |
+
+A database twice as big brings 8%. A second API process brings 68%. The guess was wrong, and acting on it would have bought a second oven.
+
+## Theory
+
+### Throughput and latency
+
+Two numbers describe performance:
+
+- **Throughput**: how many requests are answered per second.
+- **Latency**: how long one request takes, given as percentiles (lesson 7.8).
+
+They are connected through **queues**. While the server has time to spare, latency hardly depends on the load. When requests arrive faster than they can be answered, the queue grows, and each new visitor waits for everyone before them. The change is sudden. This point is called the **knee**.
+
+```{mermaid}
+flowchart LR
+  V(["Visitors arrive"]) --> Q["Waiting<br/>grows without end<br/>past the knee"]
+  Q --> A["API process<br/>one core, 100% busy"]
+  A --> D[("Database<br/>39% of a core")]
+  A --> R(["Answer"])
+```
+
+### Saturation: find what is full
+
+A resource is **saturated** when it's fully used and work waits for it. Under load, look at each one. `docker stats` shows processor use, where 100% means one core:
+
+```text
+rv77app-api-1          100.89%
+rv77app-db-replica-1    39.00%
+rv77app-pgbouncer-1      3.38%
+rv77app-redis-1          4.08%
+```
+
+An API process runs Python on one core at a time (lesson 2.6), so 100% is all it can use. It's full. The database is bored. That one command would have been enough to reject the guess.
+
+### Two ways to make load
+
+- **Closed**: a fixed number of clients, each waiting for its answer before it asks again. `load.py` from lesson 7.7 works like this. When the server gets slow, the clients slow down too. They're polite, and they hide the disaster.
+- **Open**: visitors arrive at a fixed rate, whether or not the earlier ones have been served. Real people do this. They don't know about each other.
+
+Use closed load to find the maximum throughput. Use open load to learn what visitors will feel.
+
+### Profiling
+
+Saturation tells you *which* process is full. A **profiler** tells you what it's doing. A **sampling profiler** looks at the program 100 times a second and writes down which function is running. If a function is in 40 of 100 samples, it takes about 40% of the time. The program runs almost at normal speed meanwhile.
+
+## In the project
+
+### The load test
+
+I used [k6](https://grafana.com/docs/k6/latest/), a widely used load testing tool. Its scripts are JavaScript, but the tool is a fast compiled program, so the test itself doesn't become the bottleneck. The script is `atlas/loadtest/visits.js`. A visit is three requests: look at the open issues, read one, search for something.
+
+```javascript
+export default function () {
+  const issues = get("issues", "/issues");
+  // Checked before parsing: an overloaded server's answer may not be JSON.
+  const items = issues.status === 200 ? issues.json("items") : [];
+  if (items.length > 0) {
+    get("issue", `/issues/${pick(items).id}`);
+  }
+  get("search", `/search?q=${pick(WORDS)}%20${pick(WORDS)}&mode=${SEARCH_MODE}`);
+}
+```
+
+The options say how visitors arrive, and what counts as good enough:
+
+```javascript
+      executor: "constant-arrival-rate",
+      rate: Number(__ENV.RATE || 10),
+      timeUnit: "1s",
+...
+  thresholds: {
+    http_req_failed: ["rate<0.01"],
+    dropped_iterations: ["count==0"],
+    "http_req_duration{name:issues}": ["p(95)<300"],
+```
+
+`constant-arrival-rate` is open load. If a **threshold** is missed, k6 ends with an error code. A dropped iteration is a visit that never started, because all 500 simulated visitors were still waiting.
+
+Decide on the thresholds *before* you measure. Afterwards, any number looks acceptable.
+
+```bash
+cd atlas && docker compose --profile app up -d --wait
+```
+
+```bash
+docker compose --profile app run --rm --no-deps -e RATE=20 loadtest
+```
+
+### A wonderful number that was wrong
+
+My first attempt at `/search` came from one address, and looked like this:
+
+```text
+http_req_duration..............: med=24.59ms  p(95)=30.2ms
+http_req_failed................: 99.09% 6118 out of 6174
+http_reqs......................: 770.355982/s
+```
+
+770 searches a second! And 99% of them were refused by the rate limiter (lesson 5.5). Saying "429" is fast. I had measured how quickly Atlas says no.
+
+Real visitors have different addresses. So the `loadtest` service runs inside the API container's network, where every address that starts with 127 belongs to the machine itself, and k6 gives each visitor one of them:
+
+```yaml
+    network_mode: "service:api"
+    command: ["run", "--quiet", "--local-ips=127.0.1.0-127.0.15.254", "/loadtest/visits.js"]
+```
+
+The limiter stays on, as in production. **Always read the failure rate first.** The other numbers mean nothing without it.
+
+### Finding the knee
+
+My machine has 4 cores and runs everything, k6 included. The database holds ignite's code and 400 invented issues. One API process, twelve seconds for each rate:
+
+| Visits per second | `/issues` median | `/issues` p95 | `/search` p95 |
+|---|---|---|---|
+| 20 | 9 ms | 10 ms | 18 ms |
+| 40 | 7 ms | 9 ms | 17 ms |
+| 60 | 8 ms | 41 ms | 89 ms |
+| 70 | 286 ms | 1.1 s | 1.4 s |
+| 80 | 568 ms | 4.7 s | 4.7 s |
+| 100 | 1.6 s | 9.3 s | 9.0 s |
+
+Between 60 and 80 visits a second, Atlas goes from "instant" to "broken". There is no "a bit slow" that would warn you. At 100, it answered *fewer* requests per second (172) than at 60 (180). And the last rows depend on how long the test runs, because the queue never stops growing.
+
+Compare that with the closed test from the beginning. Its p95 was 0.16 seconds, at full load. It never saw this cliff.
+
+### What is Python doing?
+
+With the server under load, attach [py-spy](https://github.com/benfred/py-spy), a sampling profiler that needs no change to the program:
+
+```bash
+sudo env "PATH=$PATH" uvx py-spy record --duration 10 --output profile.svg --pid "$(pgrep -f 'bin/uvicorn atlas')"
+```
+
+(Start the API without `--reload` for this, which adds a second process. Reading another process's memory needs administrator rights.) Open `profile.svg` in a browser. It's a **flame graph**: each bar is a function, its width is its share of the time, and the functions it called are stacked on it. Look for wide bars. Height doesn't matter.
+
+Here is where the time of `GET /issues` went, by the package whose code was running:
+
+| Code | Share |
+|---|---|
+| psycopg: sending queries, reading answers | 38% |
+| SQLAlchemy: building queries, making objects | 14% |
+| FastAPI and Starlette | 17% |
+| Atlas's own code | 5% |
+| Everything else | 26% |
+
+The guess had a true core. It *is* about the database, but it's the work of **talking** to it, and that happens in Python. A faster database doesn't make a conversation shorter. Fewer questions do.
+
+### Fix one: a question we didn't need to ask
+
+The issue list asked three things: the issues, their labels, and their repository. But the first query already joins the repository, to filter by its name:
+
+```python
+        .join(Issue.repo)
+        .where(Repo.full_name == repo)
+        ...
+        .options(selectinload(Issue.labels), contains_eager(Issue.repo))
+```
+
+`contains_eager` tells SQLAlchemy: the join you're doing anyway *contains* the repository, take it from there. Before, `selectinload` fetched it with a query of its own.
+
+Did it help? Requests per second, three rounds each: 193, 203, 209 before, and 238, 205, 228 after. The ranges overlap! A single comparison could have shown anything. So I measured something steadier, the processor time per request:
+
+```text
+before   5.15   4.90   4.76 ms     average 4.94
+after    4.20   4.85   4.37 ms     average 4.47
+```
+
+About 9% less. Real, worth a one-line change, and no miracle. Most optimisations look like that.
+
+### Fix two: a cache that wasn't one
+
+`/search` has had a cache since lesson 5.5. Lesson 6.6 then made hybrid search the default. I asked the same question five times:
+
+```text
+x-cache: miss 0.086s   hit 0.045s   hit 0.040s   hit 0.045s   hit 0.039s
+```
+
+A cache hit is one read from Redis. Why 40 milliseconds? The code did this:
+
+1. Ask the embedding model for the question's vector.
+2. Look in the cache.
+3. Search, if the cache had nothing.
+
+Every hit paid for the most expensive step, and threw the result away. The headers said "hit", and nobody looked at the time. Now the cache comes first:
+
+```python
+        cached = await cache.get(key)
+        if cached is not None:
+            response.headers["X-Search-Mode"] = mode
+            response.headers["X-Cache"] = "hit"
+            return SearchPage.model_validate(cached)
+
+    query_vector: list[float] | None = None
+    if mode != "keyword":
+        try:
+            query_vector = (await embedding_guard.run(embedder.embed, [q], "query"))[0]
+```
+
+```text
+x-cache: miss 0.084s   hit 0.011s   hit 0.006s   hit 0.006s   hit 0.006s
+```
+
+About seven times faster, and hits no longer need the model at all. If Ollama is down, popular questions still get their full answer.
+
+Moving code has side effects, and there were two:
+
+- The database is now asked *before* the model, so the connection would be held while the model works. `await session.rollback()` gives it back first (lesson 7.4).
+- When the model is down, search falls back to keywords. Stored under the key of the hybrid search, that lesser answer would have outlived the outage. So it isn't stored.
+
+### I was wrong twice more
+
+In the first version of this measurement, a hit took 1.14 seconds instead of 0.04. For another experiment I had limited the model server to three cores, and I measured the cache under that limit. The bug was real, but the number was nonsense. I noticed only because the next run didn't fit.
+
+If a result surprises you, measure it again under clean conditions, *especially* if you like it.
+
+The second error is this lesson's exercise.
+
+### How much is enough?
+
+**Capacity planning** compares what you can handle with what will come. First, what one API process can take on this machine:
+
+| Work | Limit | Set by |
+|---|---|---|
+| Visits (3 requests each) | about 60 a second | The API's core |
+| New hybrid searches (not in the cache) | about 16 a second | The embedding model |
+| Answers by the local model (lesson 6.7) | about 5 a minute | The chat model, 12 s each |
+
+Note the order. The part everyone would worry about, the database, isn't in the table. The first thing to run out is the language model.
+
+Now the demand. Say Atlas has 10,000 visits a day, which would be a big success. People aren't spread evenly, so assume that a fifth come in the busiest hour: 2,000 visits, or 0.6 a second. Even with ten times that in a burst, it's 6 a second.
+
+Never plan up to the knee. Leave a third free for bursts, and call 40 visits a second full. So Atlas has room for about 70 times that busy hour, on one process. **The right decision is to do nothing**, and to know which number to watch: when a normal busy hour reaches 40 visits a second, act.
+
+Then the next step is known too. With `--workers 2`, the same machine took 110 visits a second, with a p95 of 45 ms for `/issues`.
+
+### What a request costs
+
+Say a server for $20 a month (an invented price; put in yours) serves those 300,000 visits a month. One visit costs $0.00007.
+
+An answer from Claude Opus 5.5 with 1,809 tokens in and 75 out, sizes from lesson 6.7, costs $0.0087 with the price list from lesson 6.2. That's **as much as 130 visits**. If one visitor in twenty asks a question, the model costs $131 a month, and the server still $20.
+
+So where would you save? Not by making `/issues` 9% cheaper. A shorter prompt or a smaller model, checked with the evaluations from lesson 6.8, is worth far more than anything else in this lesson.
+
+### The tests
+
+`tests/test_performance.py` measures no times. A time depends on what else the machine is doing, so such a test fails at random, and soon nobody believes it. It counts **work** instead:
+
+- The issue list takes two queries, however long it is.
+- A cached search asks the model once, not twice.
+- No transaction is open while the model works.
+- A keyword fallback isn't served once the model is back.
+
+I saw each one fail on code without its fix. CI also runs the load test for five seconds with two visits a second against the image it just built. That says nothing about speed. It proves that the whole system starts, and that the script still works on the day you need it.
+
+## Trade-offs *(deep dive)*
+
+**Fast code or simple code.** Selecting plain columns instead of ORM objects would save more of those 14%. It would also give the issue list its own way of building answers, next to `issue_out`. With 70 times more capacity than needed, that's a bad trade.
+
+**Why not cache the issue list?** It would work: the list changes only when issues are synced. But every cache is a second truth that can be wrong, as this lesson showed. Add one when a number demands it.
+
+**More processes, or more servers.** `--workers` uses the other cores of one machine. Beyond that, run more containers behind a load balancer. Both multiply the connection pools (lesson 7.7), and make `/metrics` incomplete unless each process is asked (lesson 7.8). Part 9 returns to this.
+
+**Your laptop isn't production.** Other processors, other data, a network in between. Trust the *shape* of the result, such as what is full first and where work is wasted. Measure absolute numbers where the system will run.
+
+**Load testing production** gives the only true answer, and can take the site down. If you do it, do it at a quiet hour, with someone watching, and a way to stop at once. Never load test somebody else's system: without permission, it's an attack.
+
+**When not to bother.** If nobody is waiting and nothing is full, performance work is a hobby. One evening with a load test, to know where the knee is, is worth it for any public service.
+
+## Common mistakes
+
+- **Optimising by guess.** Look at what is full first. It takes a minute.
+- **Not looking at the failure rate.** Errors are fast.
+- **Reporting an average**, or one run.
+- **Running the load generator on the same busy cores** and measuring the generator.
+- **An empty database.** My first test ran against a table with 0 issues, and Atlas was 80% faster.
+- **Asking the same question again and again,** and measuring the cache.
+- **Optimising a function that takes 3% of the time.** Even infinitely fast, it saves 3%.
+
+## Check yourself
+
+**1.** A page takes 200 ms: 150 ms of waiting for another service, 50 ms of your own code. You make your code five times faster. How long does the page take?
+
+::: {.callout-tip collapse="true" title="Answer"}
+160 ms. The 50 became 10, and the 150 stayed. The most you could ever gain with your own code is 50 ms, a quarter. This limit has a name, *Amdahl's law*: an improvement counts only as much as the share of the time it touches.
+:::
+
+**2.** Your API server is at 30% processor use, and requests take 5 seconds. What do you conclude?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It's waiting, not working. Something else is full: the database, a slow service, a lock (lesson 7.4), a connection pool, or the threads for blocking calls (lesson 7.9). A processor profile would show almost nothing. A trace (lesson 7.8) shows where the time goes. More API servers would only bring more clients to the thing that is full.
+:::
+
+**3.** A load test with 50 clients in a loop reports: "p95 is 400 ms, we can take 120 requests a second." Marketing expects 150 a second tomorrow. Will it be 25% slower?
+
+::: {.callout-tip collapse="true" title="Answer"}
+No, it will break. 120 is the maximum, so at 150 the queue grows by 30 requests *every second*. After a minute, 1,800 people are waiting, and the last one waits 15 seconds. The closed test couldn't show this, because its 50 clients never made more than 50 requests at once.
+:::
+
+## Exercise
+
+Look at the table with the knee again. At 80 visits a second, k6 also reported a p95 of 0.2 seconds for reading *one* issue, but 4.7 seconds for the list. The list and the search share one connection pool, the replica's. A pool keeps 5 connections, and opens and closes up to 10 more under load (lesson 7.7).
+
+So here's a new theory: opening connections is the bottleneck. Set `pool_size=15, max_overflow=0` on both engines in `app.py`, so that all 15 stay open. **Write down what you expect**, then measure at 60 and at 80 visits a second. Would you keep the change?
+
+::: {.callout-tip collapse="true" title="Solution"}
+I expected the knee to move. It didn't:
+
+| `/issues` p95 | Pool 5 + 10 | Pool 15 + 0 |
+|---|---|---|
+| 60 visits a second | 25 ms | 55 ms |
+| 80 visits a second | 5.8 s | 4.5 s |
+
+Far fewer connections were opened (24 instead of 83 in the second row), so the change did what it should. The processor time per request also fell, by about 8% in the closed test. But 80 visits a second need more than one core either way, so the queue still grows without end. Don't read much into the first row: it's one run each, and both are far below the threshold.
+
+The pool is where people wait, not why. It's the door of the bakery.
+
+I left it as it was. Fifteen connections per process that are always open cost memory in the replica (lesson 7.7), for a gain that nobody would notice today. "Measured, and not worth it" is a result too. Write it down, or someone will try it again next year.
+:::
+
+## Stretch
+
+- Run the load test with `-e SEARCH_MODE=hybrid`. At which rate does it break now, and what is full? Then look at what the guard from lesson 7.9 does to the answers.
+- Run a test at 60 visits a second for ten minutes instead of twelve seconds. Which problems appear only over time? Watch memory in `docker stats`.
+- Write an alert that fires *before* the knee (lesson 7.8). Latency is a poor choice, as the table shows. What would you measure instead?
+
+## What changed in the project
+
+New `loadtest/visits.js` and a `loadtest` service in `compose.yml`. `routes/search.py`: the cache is checked before the embedding model, no connection is held while the model works, and fallback answers aren't stored. `routes/issues.py`: one query fewer. CI starts the whole system from the image and visits it. New `tests/test_performance.py`. Commit: `perf: Checked the search cache before the model and added a load test`.

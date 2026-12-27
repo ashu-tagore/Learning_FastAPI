@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D41. Load tests with k6, and no scaling until a number asks for it (2026-12-27)
+**Decision:** `atlas/loadtest/visits.js` plays visitors who arrive at a fixed rate, run by k6 as a compose service inside the API's network, so each visitor has an address of their own and the rate limits stay on. CI runs it for five seconds to prove that the image starts as a system. The search cache is checked before the embedding model. Compose keeps one API process; the point to act is 40 visits a second in a normal busy hour.
+**Why:** the expected bottleneck, Postgres, used 39% of a core while the API used all of its own; doubling the database's cores gave 8% more, a second API process 68%. A cached hybrid search still asked the model.
+**Rejected:** a load generator in Python (it would need as much processor time as the API it tests); a switch to turn rate limits off (one more way to be wrong in production); larger fixed connection pools (measured: the limit didn't move); caching the issue list (70 times the needed capacity already).
+**Consequence:** keyword answers given while the model is down are no longer cached.
+
 ### D40. Personal data has an inventory and an end (2026-12-26)
 **Decision:** `10-personal-data.md` lists what is stored about people, why, and until when; `personal_data.py` applies it. Accounts are deleted at once, with the password, through foreign-key cascades. Only the id and the time are kept, for 90 days, to repeat the deletion after a restore. Backups are to be removed within 30 days, by a person. Statement values and Postgres `DETAIL` lines stay out of logs, and container logs are limited to 50 MB.
 **Why:** there was no way to delete an account; a restore brought a deleted user back; one failed `UPDATE` wrote a user's profile to the log; an event naming a deleted user crashed the notifier on every delivery.

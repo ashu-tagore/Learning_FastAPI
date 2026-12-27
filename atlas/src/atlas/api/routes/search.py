@@ -2,7 +2,6 @@
 
 import logging
 from dataclasses import asdict
-from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, WebSocket, WebSocketDisconnect
@@ -47,15 +46,6 @@ async def search(
     X-Search-Mode says which mode answered: when the embedding model is unreachable,
     semantic and hybrid searches fall back to keywords rather than fail.
     """
-    query_vector: list[float] | None = None
-    if mode != "keyword":
-        try:
-            query_vector = (await embedding_guard.run(embedder.embed, [q], "query"))[0]
-        except LLMError:
-            logger.warning("embeddings unavailable; searching by keyword", exc_info=True)
-            mode = "keyword"
-    response.headers["X-Search-Mode"] = mode
-
     # The data's version: re-indexing or (for semantic results) re-embedding changes it,
     # and with it every cache key (lesson 5.5).
     versions = (
@@ -63,24 +53,40 @@ async def search(
             select(Repo.indexed_at, Repo.embedded_at).where(Repo.full_name == repo)
         )
     ).first()
-    run = partial(
-        run_search, session, q, repo, mode, query_vector, embedder.model, kind, limit, offset
+    # Gives the connection back: the model may take seconds (lesson 7.4).
+    await session.rollback()
+
+    # The cache comes before the model: embedding the question takes far longer than the
+    # search itself, so a hit that embedded first would save almost nothing (lesson 7.12).
+    key = None  # stays so for a repository never indexed: nothing worth caching
+    if versions is not None and versions.indexed_at is not None:
+        version = f"{repo}@{versions.indexed_at.isoformat()}/{versions.embedded_at}"
+        params = {"q": q, "mode": mode, "kind": kind, "limit": limit, "offset": offset}
+        key = cache.key("search", version, params)
+        cached = await cache.get(key)
+        if cached is not None:
+            response.headers["X-Search-Mode"] = mode
+            response.headers["X-Cache"] = "hit"
+            return SearchPage.model_validate(cached)
+
+    query_vector: list[float] | None = None
+    if mode != "keyword":
+        try:
+            query_vector = (await embedding_guard.run(embedder.embed, [q], "query"))[0]
+        except LLMError:
+            logger.warning("embeddings unavailable; searching by keyword", exc_info=True)
+            mode = "keyword"
+            # Stored under the key of the mode asked for, this lesser answer would outlive
+            # the outage.
+            key = None
+
+    page = await run_search(
+        session, q, repo, mode, query_vector, embedder.model, kind, limit, offset
     )
-    if versions is None or versions.indexed_at is None:
-        response.headers["X-Cache"] = "skip"  # never indexed: nothing worth caching
-        return await run()
-
-    version = f"{repo}@{versions.indexed_at.isoformat()}/{versions.embedded_at}"
-    params = {"q": q, "mode": mode, "kind": kind, "limit": limit, "offset": offset}
-    key = cache.key("search", version, params)
-    cached = await cache.get(key)
-    if cached is not None:
-        response.headers["X-Cache"] = "hit"
-        return SearchPage.model_validate(cached)
-
-    page = await run()
-    await cache.set(key, page.model_dump(mode="json"))
-    response.headers["X-Cache"] = "miss"
+    if key is not None:
+        await cache.set(key, page.model_dump(mode="json"))
+    response.headers["X-Search-Mode"] = mode
+    response.headers["X-Cache"] = "skip" if key is None else "miss"
     return page
 
 

@@ -348,6 +348,18 @@ services:
       db:
         condition: service_healthy
 
+  # Load test (lesson 7.12): docker compose --profile app run --rm --no-deps -e RATE=20 loadtest
+  loadtest:
+    profiles: ["loadtest"]
+    image: grafana/k6:2.4.0
+    # Inside the API container's network, where every address from 127.0.0.1 up is free to
+    # use: each visitor gets their own, as in real life. From a single address, the test
+    # would measure the rate limiter.
+    network_mode: "service:api"
+    volumes:
+      - ./loadtest:/loadtest:ro
+    command: ["run", "--quiet", "--local-ips=127.0.1.0-127.0.15.254", "/loadtest/visits.js"]
+
 volumes:
   atlas-metrics:
   atlas-repos:

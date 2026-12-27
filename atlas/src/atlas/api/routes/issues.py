@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response, status
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import contains_eager, selectinload
 
 from atlas.api.deps import CurrentUser, ReplicaSessionDep, SessionDep
 from atlas.api.errors import ApiError
@@ -51,7 +51,9 @@ async def list_issues(
         .order_by(Issue.number.desc())
         # One more than asked for: if it exists, there is a next page.
         .limit(limit + 1)
-        .options(selectinload(Issue.labels), selectinload(Issue.repo))
+        # The join above already reads the repository; another query for it cost a tenth of
+        # the request (lesson 7.12).
+        .options(selectinload(Issue.labels), contains_eager(Issue.repo))
     )
     if label is not None:
         statement = statement.where(Issue.labels.any(Label.name == label))
