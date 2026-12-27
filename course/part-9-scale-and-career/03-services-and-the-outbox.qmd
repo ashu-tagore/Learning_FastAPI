@@ -45,10 +45,8 @@ The way out is to write to only *one* system. The event becomes a row in the sam
 
 ```{mermaid}
 flowchart LR
-  subgraph T["one transaction"]
-    A["agent_runs<br/>status = waiting_approval"]
-    B["outbox<br/>+ one event"]
-  end
+  W["change_status<br/>one transaction"] --> A[("agent_runs<br/>status = waiting_approval")]
+  W --> B[("outbox<br/>+ one event")]
   B --> R["relay"]
   R --> S[("Redis stream")]
   S --> C["courier"]

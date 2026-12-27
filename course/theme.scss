@@ -25,3 +25,16 @@ main.content {
 table {
   font-size: 0.95rem;
 }
+
+// Quarto fills the box around a group in a diagram with a dark grey that hides its text.
+.mermaid .cluster rect,
+svg.mermaid-js .cluster rect {
+  fill: transparent !important;
+}
+
+// By default the text in diagrams takes the link colour, which is dark blue on black in the
+// dark theme. This follows the text of the page in both.
+:root {
+  --mermaid-label-fg-color: var(--bs-body-color);
+  --mermaid-edge-color: var(--bs-body-color);
+}
