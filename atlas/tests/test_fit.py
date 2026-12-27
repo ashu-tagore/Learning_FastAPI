@@ -1,5 +1,6 @@
 """Issue fit scoring with structured outputs validated by Pydantic (lesson 6.3)."""
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
@@ -171,13 +172,77 @@ def test_an_empty_profile_scores_nothing(session: Session, chat: OllamaChat) -> 
     assert score_user_issues(session, chat, user, "pytorch/ignite").scored == 0
 
 
+def test_the_model_reads_what_the_issue_says(chat: OllamaChat, ollama: FakeOllama) -> None:
+    ollama.replies.append(GOOD)
+    long_text = "Run raises KeyError. " + "x" * 5000
+
+    score_issue(chat, PROFILE, replace(an_issue(), body=long_text))
+
+    prompt = ollama.requests[0]["messages"][-1]["content"]
+    assert "Run raises KeyError." in prompt
+    assert "[cut off]" in prompt and "x" * 2001 not in prompt
+
+
+def test_an_issue_is_scored_again_when_its_text_changes(
+    session: Session, chat: OllamaChat, ollama: FakeOllama
+) -> None:
+    storage.save_issues(session, "pytorch/ignite", [an_issue(12), an_issue(7)])
+    user = User(email="learner@example.com", password_hash="x", skills_profile=PROFILE)
+    session.add(user)
+    session.flush()
+    ollama.replies.extend([GOOD, GOOD, GOOD])
+    score_user_issues(session, chat, user, "pytorch/ignite")
+
+    edited = replace(an_issue(7), body="Now with steps to reproduce it.")
+    another_comment = replace(an_issue(12), comments=99)
+    storage.save_issues(session, "pytorch/ignite", [another_comment, edited])
+    again = score_user_issues(session, chat, user, "pytorch/ignite")
+
+    assert (again.scored, again.unchanged) == (1, 1)
+    assert "steps to reproduce" in ollama.requests[-1]["messages"][-1]["content"]
+
+
+def test_an_issue_the_model_cannot_score_is_not_tried_for_ever(
+    session: Session, chat: OllamaChat, ollama: FakeOllama
+) -> None:
+    storage.save_issues(session, "pytorch/ignite", [an_issue(12)])
+    user = User(email="learner@example.com", password_hash="x", skills_profile=PROFILE)
+    session.add(user)
+    session.flush()
+    ollama.replies.extend(["nonsense", "more nonsense"])
+
+    assert score_user_issues(session, chat, user, "pytorch/ignite").failed == 1
+    assert score_user_issues(session, chat, user, "pytorch/ignite").failed == 0
+    assert session.scalars(select(IssueFit.score)).all() == [None]
+    assert len(ollama.requests) == 2
+
+
+def test_scoring_stops_when_its_time_is_over(
+    session: Session, chat: OllamaChat, ollama: FakeOllama
+) -> None:
+    storage.save_issues(session, "pytorch/ignite", [an_issue(n) for n in (12, 7, 3)])
+    user = User(email="learner@example.com", password_hash="x", skills_profile=PROFILE)
+    session.add(user)
+    session.flush()
+    ollama.replies.extend([GOOD] * 3)
+    times = iter([0.0, 0.0, 50.0, 100.0])  # when it starts, then before each issue
+
+    summary = score_user_issues(
+        session, chat, user, "pytorch/ignite", seconds=60, clock=lambda: next(times)
+    )
+
+    assert (summary.scored, summary.remaining) == (2, 1)
+
+
 @pytest.mark.anyio
 async def test_my_fits_come_best_first(
     client: httpx.AsyncClient, async_session: AsyncSession
 ) -> None:
     headers = await sign_up(client, "learner@example.com")
     await async_session.run_sync(
-        lambda sync: storage.save_issues(sync, "pytorch/ignite", [an_issue(12), an_issue(7)])
+        lambda sync: storage.save_issues(
+            sync, "pytorch/ignite", [an_issue(12), an_issue(7), an_issue(3)]
+        )
     )
     user = await async_session.scalar(select(User).where(User.email == "learner@example.com"))
     issue_ids = {
@@ -185,7 +250,7 @@ async def test_my_fits_come_best_first(
         for number, issue_id in await async_session.execute(select(Issue.number, Issue.id))
     }
     assert user is not None
-    for number, score in [(12, 2), (7, 5)]:
+    for number, score in [(12, 2), (7, 5), (3, None)]:  # 3: the model gave no answer
         async_session.add(
             IssueFit(
                 user_id=user.id,

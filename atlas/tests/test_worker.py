@@ -30,14 +30,14 @@ def test_scheduler_queues_every_job_kind_and_worker_runs_them(
 ) -> None:
     add_repo(worker)
 
-    assert schedule_once(worker) == (4, 0)
+    assert schedule_once(worker) == (5, 0)
     # The snapshot and embed jobs may run before the code sync and find nothing to do
     # yet; the next scheduler run catches up. Each job converges on its own.
-    assert run_until_idle(worker) == 4
+    assert run_until_idle(worker) == 5
 
     with worker.session_factory() as session:
         statuses = sorted(session.scalars(select(Job.status)))
-        assert statuses == ["succeeded"] * 4
+        assert statuses == ["succeeded"] * 5
         assert session.scalar(select(Document.id).limit(1)) is not None
 
 
@@ -47,9 +47,9 @@ def test_scheduler_does_not_pile_up_jobs_nobody_has_run(worker: WorkerContext) -
     first = schedule_once(worker)
     second = schedule_once(worker)
 
-    assert (first, second) == ((4, 0), (0, 0))
+    assert (first, second) == ((5, 0), (0, 0))
     with worker.session_factory() as session:
-        assert len(session.scalars(select(Job.id)).all()) == 4
+        assert len(session.scalars(select(Job.id)).all()) == 5
 
 
 def test_scheduler_resends_a_job_whose_message_was_lost(worker: WorkerContext) -> None:
@@ -62,7 +62,7 @@ def test_scheduler_resends_a_job_whose_message_was_lost(worker: WorkerContext) -
     with worker.session_factory() as session, session.begin():
         session.execute(update(Job).values(created_at=an_hour_ago))
 
-    assert schedule_once(worker) == (0, 4)
+    assert schedule_once(worker) == (0, 5)
 
 
 def change_every_job(worker: WorkerContext, **values: object) -> None:
@@ -89,7 +89,7 @@ def test_scheduler_resends_a_retry_only_once_it_is_overdue(worker: WorkerContext
     assert schedule_once(worker) == (0, 0)
 
     change_every_job(worker, due_at=now - an_hour)
-    assert schedule_once(worker) == (0, 4)
+    assert schedule_once(worker) == (0, 5)
 
 
 def test_a_failed_job_remembers_when_its_retry_is_due(

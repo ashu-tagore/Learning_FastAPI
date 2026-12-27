@@ -167,6 +167,8 @@ class Issue(Base):
     repo_id: Mapped[int] = mapped_column(ForeignKey("repos.id", ondelete="CASCADE"))
     number: Mapped[int]
     title: Mapped[str] = mapped_column(String(500))
+    # deferred: up to 20,000 characters that the issue lists don't show. Loaded when asked for.
+    body: Mapped[str] = mapped_column(Text, server_default="", deferred=True)
     url: Mapped[str] = mapped_column(String(500))
     author: Mapped[str] = mapped_column(String(100))
     comments: Mapped[int]
@@ -279,7 +281,7 @@ class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('sync_repo', 'sync_issues', 'snapshot_repo', 'embed_repo')",
+            "kind IN ('sync_repo', 'sync_issues', 'snapshot_repo', 'embed_repo', 'score_fits')",
             name="jobs_kind_valid",
         ),
         CheckConstraint(
@@ -385,12 +387,15 @@ class IssueFit(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     # A closed issue's row is deleted on sync, and its scores with it: nothing to recommend.
     issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
-    score: Mapped[int]
+    # Null: the model gave no usable answer. Remembered, so that it isn't asked again.
+    score: Mapped[int | None]
     reasons: Mapped[list[str]] = mapped_column(JSONB)
     first_step: Mapped[str] = mapped_column(Text)
     model: Mapped[str] = mapped_column(String(100))
     # Which version of the profile was scored: a changed profile makes the score stale.
     profile_hash: Mapped[str] = mapped_column(String(64))
+    # And which version of the issue (lesson 8.5).
+    issue_hash: Mapped[str] = mapped_column(String(64), server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     issue: Mapped[Issue] = relationship()

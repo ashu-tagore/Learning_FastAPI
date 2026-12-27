@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D47. Fit scores are kept up to date by a job, and depend on what the model read (2026-12-27)
+**Decision:** the scheduler queues `score_fits`, which scores new and changed issues for everyone with a profile, three minutes at a time. A score stores a hash of the issue's description as it stood in the prompt. An answer the model couldn't give is stored as an empty score. The issue's text (up to 20,000 characters) is stored.
+**Why:** a title doesn't say what an issue needs, and an agent can't work from one. The hash of the prompt's text ignores new comments, which would otherwise cost a call per learner each.
+**Rejected:** GitHub's `updated_at` as the version (every comment changes it); a queue of its own for slow jobs (a time limit was there already, 6.4).
+**Measured:** `qwen3:1.7b` gave every issue tried the same score; `qwen3:8b` told two apart. Text changed the reasons, not the scores.
+
 ### D46. Scripts run in a plain Docker container each, started over Docker's API (2026-12-27)
 **Decision:** `atlas/sandbox.py` creates, limits and removes one container per script through Docker's socket with `httpx`. The image holds a project's dependencies; the project's files are copied in from the snapshot of the run's commit. Only the agent worker gets the socket.
 **Why:** an empty script takes 0.1 s, so nothing has to be reused. Six real bugs of Ignite reproduce in it. An image per commit would mean a build before every run.

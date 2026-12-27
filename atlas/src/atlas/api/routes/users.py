@@ -1,6 +1,6 @@
 """The signed-in user's own account."""
 
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import select
@@ -51,12 +51,12 @@ async def list_saved_issues(user: CurrentUser, session: SessionDep) -> list[Issu
 async def my_fits(user: CurrentUser, session: SessionDep, limit: int = 20) -> list[FitOut]:
     """Issues ranked by how well a model thinks they fit my skills profile, best first.
 
-    Scored ahead of time by `atlas fit` (lesson 6.3): a model takes seconds per issue,
-    far too long to wait for inside a request.
+    Scored ahead of time, by a job that the scheduler queues (lesson 8.5): a model takes
+    seconds per issue, far too long to wait for inside a request.
     """
     fits = await session.scalars(
         select(IssueFit)
-        .where(IssueFit.user_id == user.id)
+        .where(IssueFit.user_id == user.id, IssueFit.score.is_not(None))
         .order_by(IssueFit.score.desc(), IssueFit.issue_id.desc())
         .limit(min(limit, 100))
         .options(
@@ -67,7 +67,7 @@ async def my_fits(user: CurrentUser, session: SessionDep, limit: int = 20) -> li
     return [
         FitOut(
             issue=issue_out(fit.issue),
-            score=fit.score,
+            score=cast(int, fit.score),  # the query leaves the empty ones out
             reasons=fit.reasons,
             first_step=fit.first_step,
             model=fit.model,

@@ -3,14 +3,17 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from atlas import embedding, jobs
 from atlas.jobs import WorkerContext, backoff_seconds, create_job, run_job
-from atlas.models import Document, Issue, Job, Repo
+from atlas.llm.ollama import OllamaChat
+from atlas.models import Document, Issue, IssueFit, Job, Repo, User
 from tests.conftest import FakeClock, git_commit
 from tests.fake_github import FakeIssueTracker
+from tests.fake_llm import FakeOllama
 
 
 def add_repo(worker: WorkerContext, full_name: str = "pytorch/ignite") -> int:
@@ -237,3 +240,45 @@ def test_a_long_embedding_job_continues_in_slices(
     # budget, each run embeds one batch before stopping, so the job always progresses.
     assert outcomes == ["continued", "continued", "succeeded"]
     assert load_job(worker, job_id).attempts == 1  # continuing didn't use attempts
+
+
+def test_a_sync_stores_what_issues_say(
+    worker: WorkerContext, issue_tracker: FakeIssueTracker
+) -> None:
+    issue_tracker.put(1, "Crash", "2026-11-01T10:00:00Z", body="It crashes.\r\nEvery time.")
+    issue_tracker.put(2, "No text", "2026-11-01T11:00:00Z")
+    run_job(worker, queue_job(worker, "sync_issues", add_repo(worker)))
+
+    with worker.session_factory() as session:
+        texts = dict(session.execute(select(Issue.number, Issue.body)).tuples().all())
+    assert texts == {1: "It crashes.\nEvery time.", 2: ""}
+
+
+def test_scoring_covers_every_learner_and_continues_in_slices(
+    worker: WorkerContext,
+    issue_tracker: FakeIssueTracker,
+    fake_ollama: FakeOllama,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issue_tracker.put(1, "Crash", "2026-11-01T10:00:00Z")
+    repo_id = add_repo(worker)
+    run_job(worker, queue_job(worker, "sync_issues", repo_id))
+    with worker.session_factory() as session, session.begin():
+        for name, skills in (("ada", "Python"), ("bob", "NumPy"), ("cy", "")):
+            session.add(User(email=f"{name}@example.com", password_hash="x", skills_profile=skills))
+    fake_ollama.replies += ['{"score": 3, "reasons": ["r"], "first_step": "s"}'] * 2
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        monkeypatch.setattr(jobs, "SCORING_SECONDS", -1.0)  # this one call used up the slice
+        return fake_ollama.handle(request)
+
+    worker.chat = OllamaChat("fake-chat", transport=httpx.MockTransport(answer))
+    job_id = queue_job(worker, "score_fits", repo_id)
+    outcomes = []
+    for _ in range(2):
+        monkeypatch.setattr(jobs, "SCORING_SECONDS", 180.0)
+        outcomes.append(run_job(worker, job_id))
+
+    assert outcomes == ["continued", "succeeded"]
+    with worker.session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(IssueFit)) == 2

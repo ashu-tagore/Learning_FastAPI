@@ -47,6 +47,7 @@ def save(path: Path, cached: CachedIssues) -> None:
                 "labels": list(issue.labels),
                 "comments": issue.comments,
                 "created_at": issue.created_at.isoformat(),
+                "body": issue.body,
             }
             for issue in cached.issues
         ],
@@ -72,6 +73,8 @@ def load(path: Path) -> CachedIssues | None:
             labels=tuple(item["labels"]),
             comments=item["comments"],
             created_at=datetime.fromisoformat(item["created_at"]),
+            # A file written before lesson 8.5 has none.
+            body=item.get("body", ""),
         )
         for item in record["issues"]
     ]

@@ -157,8 +157,11 @@ class FakeIssueTracker:
         self.requests: list[httpx.Request] = []
         self.rate_limited_until: int | None = None  # epoch seconds, like x-ratelimit-reset
 
-    def put(self, number: int, title: str, updated_at: str, state: str = "open") -> None:
+    def put(
+        self, number: int, title: str, updated_at: str, state: str = "open", body: str = ""
+    ) -> None:
         issue = issue_json(number, title, ["good first issue"])
+        issue["body"] = body or None  # as GitHub does
         issue["state"] = state
         issue["updated_at"] = updated_at
         self.issues[number] = issue

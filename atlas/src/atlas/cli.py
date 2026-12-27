@@ -496,7 +496,15 @@ def worker_context() -> WorkerContext | None:
     snapshots = SnapshotStore(make_s3_client(settings), settings.snapshot_bucket)
     events = EventStream(redis_client)
     embedder = make_embeddings(settings)
-    return WorkerContext(factory, RedisQueue(redis_client), settings, snapshots, events, embedder)
+    return WorkerContext(
+        factory,
+        RedisQueue(redis_client),
+        settings,
+        snapshots,
+        events,
+        embedder,
+        chat=make_chat(settings),
+    )
 
 
 def run_worker() -> int:
@@ -816,7 +824,7 @@ def run_fit(args: argparse.Namespace) -> int:
         ranked = session.execute(
             select(IssueFit.score, Issue.number, Issue.title, IssueFit.reasons)
             .join(Issue, IssueFit.issue_id == Issue.id)
-            .where(IssueFit.user_id == learner.id)
+            .where(IssueFit.user_id == learner.id, IssueFit.score.is_not(None))
             .order_by(IssueFit.score.desc(), Issue.number.desc())
         ).all()
 

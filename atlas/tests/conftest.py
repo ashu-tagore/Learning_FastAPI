@@ -368,6 +368,7 @@ def worker(
     snapshot_store: SnapshotStore,
     tmp_path: Path,
     issue_tracker: FakeIssueTracker,
+    fake_ollama: FakeOllama,
 ) -> Iterator[WorkerContext]:
     """A worker's world: real Postgres (rolled back), real Redis, local Git, fake GitHub.
 
@@ -391,6 +392,7 @@ def worker(
             events,
             FakeEmbeddings(),
             issue_tracker.transport(),
+            OllamaChat("fake-chat", transport=fake_ollama.transport()),
         )
         yield context
         events.client.delete(events.name)

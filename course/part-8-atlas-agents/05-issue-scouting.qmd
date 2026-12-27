@@ -1,0 +1,216 @@
+---
+title: "8.5 Issue scouting: what issues say, and scores that keep themselves up to date"
+description: "Before an agent works for minutes on an issue, choose the right issue. Give the model the issue's text and not only its title, score new and changed issues in the background, stop in time, and show each learner a ranked list."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 5 · About 2 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Do the issue text and `issue_hash`. The job is worth reading for one idea: how to stop slow work halfway without losing it.
+:::
+
+::: {.callout-note title="Analogy: a scout before the expedition"}
+An expedition costs weeks and a team. So first a scout goes out alone for a day, looks at five valleys from a distance and says: "that one". A scout may be wrong now and then. That's cheap. What's expensive is sending everybody into the wrong valley.
+
+An agent run is the expedition: many model calls, minutes of computing. A fit score is the scout: one call per issue.
+:::
+
+## The problem
+
+Lesson 6.3 built the scout, `atlas fit`. It has three weaknesses that didn't matter then:
+
+1. **It reads the title only.** "all_gather returns broken strings" doesn't say that you need two processes, or two graphics cards, to see it.
+2. **Somebody has to start it.** Yesterday's new issues have no score until a person remembers.
+3. **It never notices a change.** A maintainer adds steps to reproduce it, and the old score stays.
+
+And the agent of lesson 8.3 has the first weakness too. It was sent out with nothing but a title.
+
+## Theory
+
+### What a result depends on
+
+A stored result is right as long as everything it was made from is the same. For a fit score that is the learner's profile, the issue *as the model saw it*, the prompt and the model. Lesson 6.3 stored a hash of the profile. We add a hash of the issue's description.
+
+Note the words "as the model saw it". The hash is taken from the text that goes into the prompt, not from the database row. A new comment changes the row, and the comment count used to be in the prompt. Then every comment would make us pay again, for the same score. So the count leaves the prompt.
+
+Why not use GitHub's `updated_at`? It changes with every comment, label and mention.
+
+### Remember failures too
+
+A small model sometimes gives no usable answer, twice. Before, we stored nothing. A scheduled job would try that issue again every hour, for ever. An answer that says "no answer" is information as well: a row with the score `NULL`. When the issue or the profile changes, it's tried again.
+
+### Slow work in a queue with fast work
+
+Scoring 40 issues for 20 people takes hours on a laptop. The worker takes one job at a time (lesson 5.1), so all that time no repository would be synced.
+
+The answer is the one from lesson 6.4: work for a limited time, save, and go to the back of the queue. The rows already written *are* the progress. No other bookkeeping is needed.
+
+```{mermaid}
+flowchart LR
+    S[Scheduler<br/>every hour] --> Q[score_fits job]
+    Q --> C{Scores missing<br/>or out of date?}
+    C -->|no| D[Done]
+    C -->|yes| M[Score one issue,<br/>commit]
+    M --> T{3 minutes over?}
+    T -->|no| C
+    T -->|yes| B[Back to the end<br/>of the queue]
+    B --> Q
+```
+
+## In the project
+
+### The issue's text
+
+GitHub sends the text as `body`. Real ones are messy: some are `null`, some use Windows line ends, some contain a whole log file. Clean them at the edge, where the data comes in (lesson 4.3):
+
+```python
+# GitHub sends null for an empty one. Its Windows line ends would only cost tokens.
+body=(item.get("body") or "").replace("\r\n", "\n")[:MAX_BODY],
+```
+
+In the model, the column is `deferred`: the issue list shows fifty issues and none of their texts, so a query loads them only when asked with `undefer(Issue.body)`.
+
+### A migration that has to fetch old data again
+
+The new column is empty for every issue we have. A sync fetches only what changed since the last one (lesson 5.3), so old issues would stay empty for ever. The migration has to make the next sync start again from the beginning. The obvious way is to forget when we last synced. It's wrong:
+
+```python
+# A sync fetches only issues that changed since the last one, so the texts of all others
+# would stay empty. Start again from before GitHub existed. Not from NULL: a first sync
+# asks for open issues only, and would never learn which stored ones were closed.
+op.execute(
+    "UPDATE repos SET issues_etag = NULL, issues_synced_until = '2008-01-01+00'"
+    " WHERE issues_synced_until IS NOT NULL"
+)
+```
+
+An issue that closed between the last sync and this migration would have stayed in our list as open. Nobody would have seen an error.
+
+### Red: score again, but not too often
+
+One issue gets a new text, the other only a new comment:
+
+```python
+edited = replace(an_issue(7), body="Now with steps to reproduce it.")
+another_comment = replace(an_issue(12), comments=99)
+storage.save_issues(session, "pytorch/ignite", [another_comment, edited])
+again = score_user_issues(session, chat, user, "pytorch/ignite")
+
+assert (again.scored, again.unchanged) == (1, 1)
+assert "steps to reproduce" in ollama.requests[-1]["messages"][-1]["content"]
+```
+
+```python
+def issue_hash(issue: github.Issue) -> str:
+    """The same for what the model reads of an issue (lesson 8.5)."""
+    return hashlib.sha256(describe(issue).encode()).hexdigest()
+```
+
+`describe` builds the text for the prompt, and the hash is taken from its result. Whoever changes the prompt's description later gets new scores without having to think of it.
+
+### The job
+
+`score_user_issues` gets a time limit, and reports what is left. The job kind `score_fits` gives each learner with a profile what remains of three minutes:
+
+```python
+for learner in learners:
+    left = SCORING_SECONDS - (time.monotonic() - started)
+    summary = score_user_issues(session, ctx.chat, learner, repo.full_name, seconds=left)
+    if summary.remaining:
+        raise MoreWorkRemains(f"{summary.remaining} issues remain for a learner")
+```
+
+`MoreWorkRemains` puts the job back into the queue without counting it as a failure. The scheduler queues `score_fits` with the other four kinds. Between two issues the transaction is committed, so none is open while the model thinks (lesson 7.4).
+
+### The list
+
+The web UI gets a tab "For you", which shows `GET /users/me/fits`: best score first, with the model's reasons and a first step. Those texts were written by a model that read a stranger's issue, so they go into the page as text nodes. A reason `<b>knows</b> pytest` shows exactly these characters.
+
+The agent gets the text as well. `create_run` puts the first 6,000 characters of the issue into the task.
+
+## Does the text help?
+
+A learner writes: "I know Python and pytest well. I have trained a few small PyTorch models. I have never worked on distributed training." Two issues, with and without their text:
+
+| Issue | Read | `qwen3:1.7b` | `qwen3:8b` |
+|---|---|---|---|
+| HitRate crashes when there are fewer items than top_k | title | 3 | 5 |
+| | title and text | 3 | 5 |
+| all_gather returns broken strings | title | | 3 |
+| | title and text | | 3 |
+
+The small model gave a 3 to every issue I tried, four of them, with text or without. **A score that never changes is not a score.** It writes sensible reasons and can't weigh them. The larger one can: it ranks the issue that suits the learner above the one that needs what they never did.
+
+And the text? It changed **no score at all**. It changed the reasons. From the title, the larger model said about the second issue: "may require understanding distributed training concepts". With the text: "It requires debugging and testing with multiple processes, which may be new to them." The first is a guess that happened to be right. The second is something a learner can use. (It also wrote that the learner "hasn't mentioned" distributed training. They had, in so many words. Read reasons as opinions.)
+
+The text matters most for the agent, which can't investigate "broken strings" without knowing which.
+
+This is a look at a few examples, not an evaluation. But it settles one question: for ranking, use at least the 8b model, or a paid one. The price is time: 26 to 44 seconds per issue here, against 9 for the small one.
+
+## Common mistakes
+
+- **Hashing the row instead of the prompt.** Every new comment costs a model call per learner.
+- **Not storing failures.** The same hopeless issue is tried every hour.
+- **One job that runs for two hours.** Everything behind it waits.
+- **Showing the score as a fact.** It's an opinion, and the page says so.
+- **Letting the model choose the issue for the person.** It ranks, a person decides. They have to understand and defend the work.
+
+## Check yourself
+
+**1.** Why does the hash cover the text cut to 2,000 characters, and not the whole issue?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The model reads only those. A change after that can't change the answer, so scoring again would cost money for nothing.
+:::
+
+**2.** The worker is killed after 25 of 40 issues. What does the next run do?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It finds 25 current scores and does the other 15. Each score was committed when it was made.
+:::
+
+**3.** Why is one job per repository enough, with a loop over learners inside? Why not a job per learner?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It's the simplest thing that works for few learners. With many, the first ones in the loop get their scores first every time. Then a job per learner and repository is fairer, and several workers can share the work.
+:::
+
+## Exercise
+
+What does it cost? 100 learners, 40 open issues, a new profile each. One score takes about 400 tokens in and 120 out. Look up your provider's prices. What makes the real bill different?
+
+::: {.callout-tip collapse="true" title="Solution"}
+4,000 scores: 1.6 million tokens in, 480,000 out. With prices of 4 dollars per million in and 20 out: 6.40 + 9.60 = 16 dollars.
+
+A model that thinks before it answers writes several times as many tokens, and thinking is billed as output. So measure one real call (`atlas llm-usage`) and multiply. After that first time, only new and changed issues cost anything, which is the point of the two hashes. And ask whether a cheaper model ranks as well: that's a question for an evaluation (lesson 8.9).
+:::
+
+## Stretch
+
+Most of the 40 issues have nothing to do with a learner's profile. Score only the ten nearest, by embeddings (lesson 6.4), before a chat model reads anything.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+def closest(
+    embedder: EmbeddingProvider, profile: str, issues: list[github.Issue], keep: int
+) -> list[github.Issue]:
+    wanted = embedder.embed([profile], "query")[0]
+    vectors = embedder.embed([describe(issue) for issue in issues], "document")
+
+    def similarity(pair: tuple[github.Issue, list[float]]) -> float:
+        return sum(a * b for a, b in zip(wanted, pair[1], strict=True))
+
+    ranked = sorted(zip(issues, vectors, strict=True), key=similarity, reverse=True)
+    return [issue for issue, _ in ranked[:keep]]
+```
+
+With six issues of Ignite, "I know how learning rate schedules and optimizers work" puts "Learning rate falls below min_lr" first, and "I want to work on logging and notebooks" puts "TerminateOnNan prints its warning several times" first.
+
+Similar words aren't the same as a good fit: "I have *never* worked on distributed training" is close to issues about distributed training. So use it to leave out what's clearly unrelated, and keep enough for the model to judge.
+:::
+
+## What changed in the project
+
+`issues.body`, `issue_fits.issue_hash`, scores that may be empty (migration 0018); `atlas/fit.py` reads the text and stops in time; the job kind `score_fits`; runs start with the issue's text; the "For you" tab. Commit: `feat: Added issue texts and fit scores that keep themselves up to date`.

@@ -26,6 +26,8 @@ logger = logging.getLogger("atlas.worker")
 # committing and sending, or Redis lost its data. The scheduler re-sends it.
 STUCK_AFTER = timedelta(minutes=5)
 
+SCHEDULED = ("sync_repo", "sync_issues", "snapshot_repo", "embed_repo", "score_fits")
+
 
 def work(
     ctx: WorkerContext,
@@ -61,7 +63,7 @@ def schedule_once(ctx: WorkerContext) -> tuple[int, int]:
         repo_ids = list(session.scalars(select(Repo.id)))
         new_job_ids = []
         for repo_id in repo_ids:
-            for kind in ("sync_repo", "sync_issues", "snapshot_repo", "embed_repo"):
+            for kind in SCHEDULED:
                 job_id, created = create_job(session, kind, repo_id)
                 if created:
                     new_job_ids.append(job_id)

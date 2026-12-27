@@ -15,7 +15,7 @@ Everything Atlas knows about people, why, and when it goes (lesson 7.11). Update
 | Idempotency keys, with a copy of the answer | Safe retries | 1 day |
 | Finished jobs (an error text may quote data) | Finding out what went wrong | 30 days |
 | Deleted accounts: number and time only | Deleting them again after a restore | 90 days |
-| Authors of public GitHub issues | Shown with the issue | The issue closes on GitHub |
+| Authors and texts of public GitHub issues | Shown with the issue | The issue closes on GitHub |
 
 Model calls (`llm_calls`) hold sizes and costs, never text or a user.
 

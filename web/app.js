@@ -159,6 +159,7 @@ document.querySelectorAll("[role=tab]").forEach((tab) => {
       panel.hidden = panel.dataset.panel !== tab.dataset.tab;
     });
     if (tab.dataset.tab === "issues") loadIssues(true);
+    if (tab.dataset.tab === "fits") loadFits();
     if (tab.dataset.tab === "saved") loadSaved();
   });
 });
@@ -407,6 +408,31 @@ async function loadSaved() {
   const ids = new Set(saved.map((issue) => issue.id));
   $("#saved").replaceChildren(...saved.map((issue) => issueItem(issue, ids)));
   if (saved.length === 0) $("#saved").textContent = "Nothing saved yet.";
+}
+
+// ---------- For you: issues scored against my profile ----------
+
+function fitItem(fit, savedIds) {
+  const item = issueItem(fit.issue, savedIds);
+  const score = document.createElement("strong");
+  score.textContent = `${fit.score}/5 `;
+  item.prepend(score);
+  // The model's words: text nodes, like every text Atlas didn't write itself.
+  const why = document.createElement("p");
+  why.textContent = fit.reasons.join("; ");
+  const start = document.createElement("p");
+  start.textContent = `Start with: ${fit.first_step}`;
+  item.append(why, start);
+  return item;
+}
+
+async function loadFits() {
+  const [fits, savedIds] = await Promise.all([api("/users/me/fits"), savedIssueIds()]);
+  $("#fits").replaceChildren(...fits.map((fit) => fitItem(fit, savedIds)));
+  if (fits.length === 0) {
+    $("#fits").textContent =
+      "Nothing yet. Describe your skills in the Profile tab; scores follow within the hour.";
+  }
 }
 
 // ---------- Profile ----------

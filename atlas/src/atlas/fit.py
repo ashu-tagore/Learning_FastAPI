@@ -11,11 +11,13 @@ fix; a second failure gives up on that issue instead of guessing.
 import hashlib
 import json
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import delete, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, undefer
 
 from atlas import github
 from atlas.llm import ChatProvider, ChatRequest, ChatResult, Message, user
@@ -25,6 +27,8 @@ from atlas.models import Issue, IssueFit, Repo, User
 logger = logging.getLogger("atlas.fit")
 
 ATTEMPTS = 2
+# Enough to see what an issue asks for. Every issue is read once per learner.
+BODY_CHARS = 2_000
 
 SYSTEM = """You help newcomers to open source choose an issue to work on.
 Given a learner's description of their skills and one GitHub issue, rate how well the
@@ -55,7 +59,10 @@ class FitError(Exception):
 
 def describe(issue: github.Issue) -> str:
     labels = ", ".join(issue.labels) or "none"
-    return f"Issue #{issue.number}: {issue.title}\nLabels: {labels}\nComments: {issue.comments}"
+    body = issue.body.strip()
+    if len(body) > BODY_CHARS:
+        body = body[:BODY_CHARS] + "\n[cut off]"
+    return f"Issue #{issue.number}: {issue.title}\nLabels: {labels}\n\n{body or '(no description)'}"
 
 
 def score_issue(
@@ -102,11 +109,18 @@ def profile_hash(profile: str) -> str:
     return hashlib.sha256(profile.strip().encode()).hexdigest()
 
 
+def issue_hash(issue: github.Issue) -> str:
+    """The same for what the model reads of an issue (lesson 8.5)."""
+    return hashlib.sha256(describe(issue).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class FitSummary:
     scored: int
     failed: int
     unchanged: int
+    # Left for the next time, because this one was out of time.
+    remaining: int = 0
 
 
 def score_user_issues(
@@ -115,6 +129,8 @@ def score_user_issues(
     learner: User,
     repo_full_name: str,
     limit: int | None = None,
+    seconds: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> FitSummary:
     """Score the repository's open issues for a learner, skipping scores still current.
 
@@ -126,25 +142,26 @@ def score_user_issues(
         return FitSummary(scored=0, failed=0, unchanged=0)
     current = profile_hash(profile)
 
-    up_to_date = set(
-        session.scalars(
-            select(IssueFit.issue_id).where(
-                IssueFit.user_id == learner.id, IssueFit.profile_hash == current
-            )
-        )
+    started = clock()
+    fits = session.scalars(
+        select(IssueFit).where(IssueFit.user_id == learner.id, IssueFit.profile_hash == current)
     )
+    scored_versions = {(fit.issue_id, fit.issue_hash) for fit in fits}
     issues = session.scalars(
         select(Issue)
         .join(Issue.repo)
         .where(Repo.full_name == repo_full_name)
-        .options(selectinload(Issue.labels))
+        .options(selectinload(Issue.labels), undefer(Issue.body))
         .order_by(Issue.number.desc())
     ).all()
     # Plain values, not ORM objects: a commit expires those, and reading one again would
     # open a new transaction just before a model call.
     learner_id = learner.id
+    candidates = [(issue.id, as_github_issue(issue)) for issue in issues]
     to_score = [
-        (issue.id, as_github_issue(issue)) for issue in issues if issue.id not in up_to_date
+        (issue_id, issue)
+        for issue_id, issue in candidates
+        if (issue_id, issue_hash(issue)) not in scored_versions
     ][:limit]
     unchanged = len(issues) - len(to_score)
     # No transaction stays open while the model works: a call can take minutes, and Postgres
@@ -154,15 +171,14 @@ def score_user_issues(
     scored = 0
     failed = 0
     for issue_id, issue in to_score:
+        if seconds is not None and clock() - started > seconds:
+            break
+        fit: FitScore | None = None
         try:
             fit, calls = score_issue(chat, profile, issue)
         except FitError as error:
             logger.warning("fit scoring failed", extra={"issue": issue.number, "error": str(error)})
-            for call in error.calls:
-                record(session, call)
-            session.commit()
-            failed += 1
-            continue
+            calls = error.calls
         for call in calls:
             record(session, call)
         session.execute(
@@ -172,16 +188,21 @@ def score_user_issues(
             IssueFit(
                 user_id=learner_id,
                 issue_id=issue_id,
-                score=fit.score,
-                reasons=fit.reasons,
-                first_step=fit.first_step,
+                score=fit.score if fit else None,
+                reasons=fit.reasons if fit else [],
+                first_step=fit.first_step if fit else "",
                 model=calls[-1].model,
                 profile_hash=current,
+                issue_hash=issue_hash(issue),
             )
         )
         session.commit()
-        scored += 1
-    return FitSummary(scored=scored, failed=failed, unchanged=unchanged)
+        if fit is None:
+            failed += 1
+        else:
+            scored += 1
+    remaining = len(to_score) - scored - failed
+    return FitSummary(scored, failed, unchanged, remaining)
 
 
 def as_github_issue(issue: Issue) -> github.Issue:
@@ -193,4 +214,5 @@ def as_github_issue(issue: Issue) -> github.Issue:
         labels=tuple(sorted(label.name for label in issue.labels)),
         comments=issue.comments,
         created_at=issue.created_at,
+        body=issue.body,
     )

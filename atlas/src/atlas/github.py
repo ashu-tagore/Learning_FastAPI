@@ -25,6 +25,10 @@ class RateLimited(GitHubError):
         self.retry_at = retry_at
 
 
+# Some issues have a whole log file pasted in. What an issue is about comes first.
+MAX_BODY = 20_000
+
+
 @dataclass(frozen=True)
 class Issue:
     number: int
@@ -34,6 +38,8 @@ class Issue:
     labels: tuple[str, ...]
     comments: int
     created_at: datetime
+    # What the author wrote, in Markdown. Empty is common.
+    body: str = ""
 
 
 @dataclass(frozen=True)
@@ -89,6 +95,8 @@ def parse_issue(item: dict[str, Any]) -> Issue:
         labels=tuple(label["name"] for label in item["labels"]),
         comments=item["comments"],
         created_at=datetime.fromisoformat(item["created_at"]),
+        # GitHub sends null for an empty one. Its Windows line ends would only cost tokens.
+        body=(item.get("body") or "").replace("\r\n", "\n")[:MAX_BODY],
     )
 
 

@@ -36,6 +36,9 @@ ALLOWED_FROM = {
 # One user can't fill the queue for everybody, or spend without a limit.
 MAX_UNFINISHED = 3
 
+# The model reads the task again at every turn.
+BODY_CHARS = 6_000
+
 # A run whose worker vanished is taken over after this long. Longer than the slowest step:
 # a model may take 5 minutes to answer (llm/ollama.py).
 LEASE = timedelta(minutes=10)
@@ -109,7 +112,8 @@ def create_run(session: Session, user_id: int, issue: Issue, limits: RunLimits) 
         raise TooManyRuns
 
     labels = ", ".join(sorted(label.name for label in issue.labels)) or "none"
-    task = f"Issue #{issue.number}: {issue.title}\nLabels: {labels}"
+    body = issue.body[:BODY_CHARS].strip() or "(no description)"
+    task = f"Issue #{issue.number}: {issue.title}\nLabels: {labels}\n\n{body}"
     run = AgentRun(
         user_id=user_id,
         repo_id=issue.repo_id,

@@ -440,6 +440,7 @@ def apply_issue_changes(
             session.add(row)
 
         row.title = fetched.title
+        row.body = fetched.body
         row.url = fetched.url
         row.author = fetched.author
         row.comments = fetched.comments

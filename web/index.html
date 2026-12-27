@@ -37,6 +37,7 @@
         <button role="tab" data-tab="ask" aria-selected="true">Ask</button>
         <button role="tab" data-tab="search" aria-selected="false">Search</button>
         <button role="tab" data-tab="issues">Issues</button>
+        <button role="tab" data-tab="fits">For you</button>
         <button role="tab" data-tab="saved">Saved</button>
         <button role="tab" data-tab="profile">Profile</button>
       </nav>
@@ -66,13 +67,18 @@
         <button id="more-issues" type="button" class="secondary" hidden>More issues</button>
       </div>
 
+      <div data-panel="fits" class="panel" hidden>
+        <p class="meta">Issues a model thinks fit your skills profile, best first. Its opinion, not a fact.</p>
+        <ul id="fits" class="results"></ul>
+      </div>
+
       <div data-panel="saved" class="panel" hidden>
         <ul id="saved" class="results"></ul>
       </div>
 
       <div data-panel="profile" class="panel" hidden>
         <form id="profile-form">
-          <label>What are you comfortable with? Atlas uses this to rank issues for you (Part 6).
+          <label>What are you comfortable with? Atlas uses this to rank issues for you.
             <textarea id="skills" rows="4" maxlength="2000"></textarea>
           </label>
           <button type="submit">Save profile</button>

@@ -12,6 +12,7 @@ The rules (lessons 5.1 to 5.3):
 import asyncio
 import logging
 import random
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,8 +26,9 @@ from atlas import github, gitrepo, storage
 from atlas.config import Settings
 from atlas.embedding import embed_pending
 from atlas.events import EventStream
-from atlas.llm import EmbeddingProvider
-from atlas.models import Job, Repo
+from atlas.fit import score_user_issues
+from atlas.llm import ChatProvider, EmbeddingProvider
+from atlas.models import Job, Repo, User
 from atlas.queue import JobQueue
 from atlas.snapshots import SnapshotStore
 
@@ -36,6 +38,8 @@ MAX_ATTEMPTS = 5
 # A running job whose worker vanished (killed, crashed, lost its network) is taken over
 # once this lease ends. Longer than any real sync; shorter than a user's patience.
 LEASE = timedelta(minutes=10)
+# Scoring stops after this long and queues itself again, so that syncs get their turn too.
+SCORING_SECONDS = 180.0
 # The same condition as the partial unique index ix_jobs_one_pending, word for word.
 PENDING = text("status IN ('queued', 'running')")
 
@@ -51,6 +55,8 @@ class WorkerContext:
     events: EventStream
     embedder: EmbeddingProvider
     github_transport: httpx.AsyncBaseTransport | None = None
+    # Only for scoring (lesson 8.5).
+    chat: ChatProvider | None = None
 
 
 def backoff_seconds(attempts: int, base: float = 30, cap: float = 3600) -> float:
@@ -217,6 +223,8 @@ def _run_handler(ctx: WorkerContext, job: Job) -> None:
         snapshot_repo(ctx, job, repo)
     elif job.kind == "embed_repo":
         embed_repo(ctx, job)
+    elif job.kind == "score_fits":
+        score_fits(ctx, job, repo)
     else:
         sync_issues(ctx, job, repo)
 
@@ -234,6 +242,21 @@ def embed_repo(ctx: WorkerContext, job: Job) -> None:
     summary = embed_pending(ctx.session_factory, ctx.embedder, job.repo_id)
     if summary.remaining:
         raise MoreWorkRemains(f"embedded {summary.embedded}; {summary.remaining} chunks remain")
+    with ctx.session_factory() as session, session.begin():
+        session.execute(mark_succeeded(job))
+
+
+def score_fits(ctx: WorkerContext, job: Job, repo: Repo) -> None:
+    """Score this repository's new and changed issues for everybody with a profile (8.5)."""
+    assert ctx.chat is not None  # every worker has one; only tests leave it out
+    started = time.monotonic()
+    with ctx.session_factory() as session:
+        learners = session.scalars(select(User).where(User.skills_profile != "")).all()
+        for learner in learners:
+            left = SCORING_SECONDS - (time.monotonic() - started)
+            summary = score_user_issues(session, ctx.chat, learner, repo.full_name, seconds=left)
+            if summary.remaining:
+                raise MoreWorkRemains(f"{summary.remaining} issues remain for a learner")
     with ctx.session_factory() as session, session.begin():
         session.execute(mark_succeeded(job))
 
