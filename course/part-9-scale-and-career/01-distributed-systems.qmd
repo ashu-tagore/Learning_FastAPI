@@ -1,0 +1,417 @@
+---
+title: "9.1 Distributed systems: lost replies, late workers, clocks and CAP"
+description: "Atlas has been a distributed system since lesson 5.1. Learn the four ways such systems lie to you, freeze a worker and watch it undo finished work when it wakes up, fix that with one number, and cut the network between two databases to see what CAP really asks."
+---
+
+::: {.lesson-meta}
+Part 9 · Lesson 1 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", the theory, and "One number stops it". The network cut is ten minutes of commands, and the best way to understand CAP. The trade-offs section *(deep dive)* covers consensus and when to avoid all this.
+:::
+
+::: {.callout-note title="Analogy: the chef who fell asleep"}
+A chef starts order 12, sits down for a moment and falls asleep. After a while the manager says: "He must have gone home. Anna, take over order 12." Anna cooks it. The guest eats, pays and leaves.
+
+Then the first chef wakes up. For him, no time has passed. He looks at his half-finished pan, sees that it's burnt, and calls out: "Order 12 failed! Put it back on the list!"
+
+Nobody lied, and nobody did anything stupid. He said something that was true an hour ago. What the kitchen needs is a rule: **only the one who has the order now may say how it ended.**
+:::
+
+## The problem
+
+Lesson 5.1 gave each job a lease of ten minutes. If a worker dies, another one takes its job over. We tested that: the first worker is dead, the second finishes, all is well.
+
+But what if the first worker isn't dead?
+
+A process can stop for minutes and then go on as if nothing had happened. A laptop goes to sleep. A cloud provider moves a virtual machine. The memory is full and the system swaps. You can cause it yourself: `kill -STOP` freezes a process, `kill -CONT` lets it go on.
+
+So I froze a real worker in the middle of `git clone`, let its lease end, let a second worker do the whole job, and woke the first one up. Its clone had failed in the meantime:
+
+```text
+A paused:   running   | 1 |
+B finished: succeeded | 2 |
+A woke up:  queued    | 1 | CalledProcessError: Command '['git', 'clone', '--quiet', '--
+```
+
+The columns are status, attempts and the beginning of the last error. **The job was finished. Now it's waiting again, with an error, and it says that only one attempt was made.** The sleeping chef put the order back on the list.
+
+Then I did it again, and this time the scheduler had already queued the next sync:
+
+```text
+A paused:   running   | 1 |
+B finished: succeeded | 2 |
+A woke up:  succeeded | 2 |
+A is dead
+
+sqlalchemy.exc.IntegrityError: duplicate key value violates unique constraint
+DETAIL:  Key (kind, repo_id)=(sync_repo, 1) already exists.
+```
+
+Now two unfinished jobs would exist for the same work. Lesson 5.1's unique index forbids that, so the late worker's update failed, and the worker crashed.
+
+This mistake sat in Atlas for four parts of the course, with more than 570 passing tests.
+
+## Theory
+
+A **distributed system** is several processes that work together by sending messages. Atlas is one: the API, the workers, Postgres, Redis and GitHub. It's different from one program in four ways.
+
+### 1. No answer tells you nothing
+
+You send a request and get no reply. What happened?
+
+```{mermaid}
+sequenceDiagram
+  participant C as Client
+  participant S as Server
+  C-xS: request lost
+  Note over C: no answer. Nothing happened.
+  C->>S: request
+  Note over S: saves the note
+  S--xC: reply lost
+  Note over C: no answer. It happened!
+```
+
+From the client's side, both look the same. **A timeout means "I don't know", never "it failed".** You have to choose what to do next, and each choice has a price. This script saves 1,000 notes over a network that loses one message in ten:
+
+```python
+def try_to_save(server: Server, note: int, key: int | None = None) -> bool:
+    """Whether the client got an answer. False says nothing about what the server did."""
+    request_lost = random.random() < 0.1
+    if request_lost:
+        return False
+    server.save(note, key)
+    reply_lost = random.random() < 0.1
+    return not reply_lost
+```
+
+```text
+give up at once   missing 113   extra copies   0
+retry             missing   0   extra copies 123
+retry, with a key missing   0   extra copies   0
+```
+
+- **At most once**: never retry. Things get lost.
+- **At least once**: retry until you get an answer. Things happen twice.
+- **At least once, and the receiver recognises copies**: the only one of the three that is right.
+
+The third is often sold as "exactly once". The message still arrives several times. Its *effect* happens once, because the receiver remembers a key. You have built this three times: the `Idempotency-Key` header (4.16), the unique key of a notification (5.6), and the number of a run's step (8.3).
+
+### 2. Slow and dead look the same
+
+How long do you wait before you say that a worker is dead? A short time, and you replace healthy workers that were only slow. A long time, and real failures wait. **There's no correct number, so sooner or later you'll replace somebody who is still alive.** The design has to survive that.
+
+### 3. There is no "now"
+
+Every computer has a clock, and they disagree: by milliseconds when they are synchronised well, by minutes when nobody looks. A clock can also jump backwards when it's corrected.
+
+- Use `time.monotonic()` to measure how long something took. It never jumps. Atlas's timings do.
+- Never compare times that were written by two different machines, unless you can live with a wrong answer.
+- If the order matters, let one place decide it: a number counted by the database, or the database's own clock.
+
+Lesson 5.3 already obeyed this. The watermark of a sync is GitHub's time, never ours.
+
+### 4. Copies differ
+
+Lesson 7.5's replica was late by less than a millisecond, and 73% of the notes were missing when their author looked. The words for this:
+
+- **Strong consistency** (the strict form is called *linearizability*): everybody sees every finished write at once, as if there were one copy.
+- **Eventual consistency**: copies may differ, and become equal when no more writes come.
+
+And what if the copies can't talk to each other at all? That is a **network partition**, and the **CAP theorem** is about it. While the network between two copies is cut, a copy that is asked has two options:
+
+- **Refuse**, because its answer could be wrong. It chose *consistency* (C).
+- **Answer**, and risk that it's outdated. It chose *availability* (A).
+
+It can't have both. *Partition tolerance* (P) isn't a third option to pick, although it's often drawn as one. Networks break whether you choose it or not. So CAP asks one question: **when the network is cut, would you rather give a wrong answer or none?** On all other days it doesn't ask anything.
+
+## In the project
+
+### Red first: a worker that comes back
+
+The new `tests/test_late_workers.py` needs a worker that is stuck while others go on. A request to GitHub is a good place to be stuck. The fake answers only after something else has happened:
+
+```python
+def test_a_late_failure_does_not_reopen_a_finished_job(worker: WorkerContext) -> None:
+    job_id = queue_job(worker, "sync_issues", add_repo(worker))
+
+    def second_worker_finishes() -> None:
+        end_lease(worker, job_id)
+        assert run_job(worker, job_id) == "succeeded"
+
+    pause_during_request(worker, second_worker_finishes, then=connection_lost)
+
+    assert run_job(worker, job_id) == "lost"
+    job = load_job(worker, job_id)
+    assert (job.status, job.attempts, job.last_error) == ("succeeded", 2, None)
+```
+
+Three more follow: the collision with the next job, a late worker that *succeeds* with outdated data, and a worker whose clock is wrong. All four failed.
+
+### One number stops it
+
+Why could the late worker write at all? Because every one of these updates only asked for the job's id:
+
+```python
+update(Job).where(Job.id == job.id).values(status="queued", ...)
+```
+
+It never asked "is this still mine?". The proof is already in the table. Every takeover raises `attempts`. The first worker holds attempt 1. After the takeover, the job is at attempt 2. In `jobs.py`, there's now one function through which every ending has to go:
+
+```python
+def finish_attempt(session: Session, job: Job, **values: object) -> None:
+    """Write how this attempt ended, in the caller's transaction, if the job is still ours.
+
+    The attempt's number is the proof: a takeover raises it, so a worker that comes back
+    late holds an old one. It finds no row, and raising undoes the whole transaction, with
+    everything else the late worker was about to write.
+    """
+    still_ours = session.scalar(
+        update(Job)
+        .where(Job.id == job.id, Job.status == "running", Job.attempts == job.attempts)
+        .values(**values)
+        .returning(Job.id)
+    )
+    if still_ours is None:
+        raise JobLost
+```
+
+This is called a **fencing token**: a number that grows with every new owner. Whoever is asked to store something compares it, and refuses the old one. It's a fence around the data, and yesterday's owner stands outside.
+
+Two details do the work:
+
+- **The check and the write are one statement.** Asking first and writing afterwards leaves a gap, in which the job can change hands (lesson 3.7).
+- **The exception undoes everything.** `sync_issues` writes issues and "succeeded" in one transaction. A late worker with a list from before the pause would have brought a closed issue back. Now its issues are rolled back with its ending.
+
+`run_job` turns `JobLost` into a new outcome, `"lost"`, and the worker goes on with the next job. The frozen worker again, with the fix:
+
+```text
+A paused:   running   | 1 |
+B finished: succeeded | 2 |
+A woke up:  succeeded | 2 |
+A still runs
+
+{"level": "WARNING", "logger": "atlas.jobs", "message": "job taken over by another worker", "job_id": 7}
+```
+
+Lesson 8.3 did this right from the start for agent runs: `UNIQUE (run_id, ordinal)` lets only one step 7 in. It's the same idea with another number. Nobody went back to look at the older code. When you learn a better way, ask where the old way is still in use.
+
+### Whose clock?
+
+The claim had a second mistake. Can you see it?
+
+```python
+now = datetime.now(UTC)
+is_abandoned = (Job.status == "running") & (Job.started_at < now - LEASE)
+```
+
+`started_at` was written by one worker, with its own clock. `now` is another worker's clock. Suppose the second one is eleven minutes fast. For it, every running job is abandoned, one second after it started. The test gives one worker such a clock:
+
+```text
+E       AssertionError: assert ['succeeded'] == ['skipped']
+```
+
+It took a job from a healthy worker. It would do that with every job, all day, and all work would be done twice. The fix is to ask one clock for both times:
+
+```python
+is_abandoned = (Job.status == "running") & (Job.started_at < func.now() - LEASE)
+```
+
+`func.now()` runs inside Postgres. Postgres may be wrong about the time too, but it's wrong for everybody in the same way, and only the *difference* matters here.
+
+### Cut the network
+
+Lesson 7.5's replica, a table with one value, and a cut cable. Do it yourself:
+
+```bash
+cd atlas && docker compose --profile replica up -d --wait
+```
+
+```bash
+docker compose exec db psql -U atlas -c "CREATE TABLE demo (value text)" -c "INSERT INTO demo VALUES ('before')"
+```
+
+```bash
+docker network disconnect atlas_default atlas-db-replica-1
+```
+
+```bash
+docker compose exec db psql -U atlas -c "UPDATE demo SET value = 'after'"
+```
+
+Now read the value on `db` and on `db-replica`:
+
+```text
+main: after    replica: before
+```
+
+The write took no longer than usual, and the replica went on answering, with an old value. That's the *available* choice, and it's Postgres's default. Connect it again (`docker network connect --alias db-replica atlas_default atlas-db-replica-1`), and a few seconds later the replica says `after`. Eventual consistency, live.
+
+Postgres can choose the other side. `synchronous_commit = remote_apply` makes each write wait until the replica has it too:
+
+```bash
+docker compose exec db psql -U atlas -c "ALTER SYSTEM SET synchronous_standby_names = '*'" -c "ALTER SYSTEM SET synchronous_commit = 'remote_apply'" -c "SELECT pg_reload_conf()"
+```
+
+With the cable in, an update took as long as before. With the cable cut, it didn't return. `pg_stat_activity` (lesson 7.4) shows what it waits for, and for how many seconds:
+
+```text
+active|SyncRep|10|UPDATE demo SET value = 'sync, cut'
+```
+
+It would have waited for ever. The main database is healthy, and nobody can write, because it can't promise that the copy is equal. That's the *consistent* choice.
+
+Then I cancelled the waiting update, as an impatient client would. Look closely at what Postgres says:
+
+```text
+WARNING:  canceling wait for synchronous replication due to user request
+DETAIL:  The transaction has already committed locally, but might not have been
+replicated to the standby.
+```
+
+**Cancelled, and saved.** The value was there. No answer tells you nothing, even inside one database.
+
+Undo the experiment before you go on, or your next write will hang:
+
+```bash
+docker compose exec db psql -U atlas -c "ALTER SYSTEM RESET synchronous_standby_names" -c "ALTER SYSTEM RESET synchronous_commit" -c "SELECT pg_reload_conf()" -c "DROP TABLE demo"
+```
+
+```bash
+docker network connect --alias db-replica atlas_default atlas-db-replica-1
+```
+
+### What Atlas chose
+
+The question isn't answered once for a whole system. It's answered for each piece of data:
+
+| When this can't be reached | Atlas | Because |
+|---|---|---|
+| The replica is late or away | answers, perhaps outdated, or asks the main database (7.5) | A search result from a minute ago is fine |
+| Redis, for rate limits | answers without a limit (5.5) | Better too many requests than none |
+| The main database, for writes | refuses with an error | A note that may be lost must not look saved |
+| A run that two workers hold | one of them is refused (8.3) | Two different step 7s can't be repaired |
+
+## Trade-offs *(deep dive)*
+
+**Who decides when the decider is gone?** All our answers end with "Postgres decides". If the main database dies, somebody has to make the replica the new one. If two servers both think they are the main one, the data splits in two; this is called **split brain**. Agreeing on one leader, while machines and networks fail, is called **consensus**. Algorithms such as Raft solve it by majority: with three servers, two must agree, and a server that is cut off alone knows that it isn't a majority. Don't write one. Use a system that has it: etcd, or a managed database with automatic failover.
+
+**A lease isn't a lock.** "I hold the lease, so I may write" is wrong, because the lease can end between the check and the write. You can't close this gap with a shorter pause or a check just before. Only the side that stores the data can refuse.
+
+**What the fence doesn't cover.** The late worker still made requests and wrote files in its own clone. Embedding saves its vectors batch by batch, in transactions of their own, so finished batches stay. That's fine: the same text gives the same vector. The fence protects one place, the database. If a job wrote directly to object storage, the storage would have to compare the number. Our snapshots are named by commit, so a late one writes the same file again. That's *idempotent*, and needs no fence.
+
+**The best distributed system is the one you don't need.** All of this exists because Atlas has more than one process and more than one copy. Each new service in the next lessons adds more of it. That's the price to compare with what you gain.
+
+## Common mistakes
+
+- **Reading a timeout as a failure**, and telling the user "not saved".
+- **Retrying something that isn't idempotent.** First add the key, then the retry.
+- **`UPDATE ... WHERE id = ...` after a long pause.** Ask: could somebody else own this row now?
+- **Comparing `datetime.now()` with a time from another machine.**
+- **Testing only the crash.** A dead worker is the easy case. Test the one that comes back.
+- **"We chose CA."** You can't choose that the network never breaks.
+
+## Check yourself
+
+**1.** A client saves a payment, gets a timeout and shows "Payment failed, please try again". What's wrong, and what would you do?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It doesn't know that the payment failed. The user tries again and may pay twice. The client should retry by itself with the same idempotency key. If it still gets no answer, it should say the truth: "We don't know yet, we're checking", and look up the payment by its key.
+:::
+
+**2.** A rate limit gives back its attempt: `attempts` goes from 2 to 1 (lesson 5.3). So the number doesn't only grow. Can the late worker with attempt 1 now write?
+
+::: {.callout-tip collapse="true" title="Answer"}
+No. When the attempt is given back, the job is `queued`, and `finish_attempt` also asks for `running`. The next claim makes it 2 again. So whenever the job is running after a takeover, its number is higher than the late worker's. Both conditions together are the fence. If you change one, think it through again, or use a separate counter that never goes down.
+:::
+
+**3.** Your team wants to replace Postgres with an "always available" database for the notes. Which question do you ask first?
+
+::: {.callout-tip collapse="true" title="Answer"}
+"What does it do with two different changes to the same note, made on both sides of a cut?" Being always available means accepting both. Many such databases keep the one with the later time, by the clock of some machine, and silently drop the other. Somebody loses a text they saw being saved. That may be fine for a counter of likes.
+:::
+
+## Exercise
+
+Save the delivery experiment as `lost_replies.py`:
+
+```python
+"""Save 1,000 notes over a network that loses one message in ten, in either direction."""
+
+import random
+
+
+class Server:
+    def __init__(self) -> None:
+        self.notes: list[int] = []
+        self.answered: set[int] = set()
+
+    def save(self, note: int, key: int | None = None) -> None:
+        if key is not None and key in self.answered:
+            return
+        self.notes.append(note)
+        if key is not None:
+            self.answered.add(key)
+
+
+def try_to_save(server: Server, note: int, key: int | None = None) -> bool:
+    """Whether the client got an answer. False says nothing about what the server did."""
+    request_lost = random.random() < 0.1
+    if request_lost:
+        return False
+    server.save(note, key)
+    reply_lost = random.random() < 0.1
+    return not reply_lost
+
+
+def send_all(retry: bool, use_keys: bool) -> None:
+    random.seed(9)
+    server = Server()
+    for note in range(1000):
+        key = note if use_keys else None
+        while not try_to_save(server, note, key) and retry:
+            pass
+    saved = len(set(server.notes))
+    print(f"missing {1000 - saved:3}   extra copies {len(server.notes) - saved:3}")
+
+
+for name, retry, use_keys in [
+    ("give up at once", False, False),
+    ("retry", True, False),
+    ("retry, with a key", True, True),
+]:
+    print(f"{name:18}", end="")
+    send_all(retry, use_keys)
+```
+
+The server keeps its keys in memory and its notes on disk. Before one save in twenty, let it restart: the keys are gone, the notes aren't. What happens to the last line? Then find the rule, and say where Atlas follows it.
+
+::: {.callout-tip collapse="true" title="Solution"}
+At the beginning of `save`:
+
+```python
+if random.random() < 0.05:  # restarted: the notes are on disk, the keys were not
+    self.answered.clear()
+```
+
+```text
+give up at once   missing 102   extra copies   0
+retry             missing   0   extra copies 124
+retry, with a key missing   0   extra copies   6
+```
+
+(The other lines changed a little because the random numbers are used in another order.)
+
+Six copies. A copy needs a lost reply *and* a restart before the retry, so it's rare, and you'd search for it for weeks. **The memory of what was done must be stored together with what was done**: in the same database, in the same transaction. Atlas does this in `idempotency.remember`, which adds its row to the session that saves the note. Both exist, or neither.
+:::
+
+## Stretch
+
+- Freeze a worker yourself. Start one, add a repository whose clone takes a few seconds, and `kill -STOP` both the worker and its `git` process. End the lease with SQL (`UPDATE jobs SET started_at = now() - interval '11 minutes' WHERE status = 'running'`). Start a second worker with another `REPOS_DIR`, and run `atlas scheduler` for a moment: it sends abandoned jobs again. Then kill the frozen `git` and send `kill -CONT` to the worker. What does its log say?
+- `RedisQueue` still uses each worker's own clock for its deadlines. Which mistakes can a fast clock cause there, and why doesn't any of them do harm? Then ask Redis for the time instead (its `TIME` command), and decide whether the change is worth it.
+- Read the documentation of any database that calls itself "distributed", and find out which side it takes during a partition, by default and with other settings.
+
+## What changed in the project
+
+`atlas/jobs.py`: `finish_attempt` and `JobLost`; every ending of a job checks the attempt's number, and a worker that lost its job reports `"lost"`. Leases are decided by the database's clock, in `worker.py` too. New `tests/test_late_workers.py`. Commit: `fix: Kept late workers from overwriting jobs that others took over`.

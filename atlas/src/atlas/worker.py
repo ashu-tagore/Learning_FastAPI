@@ -68,7 +68,8 @@ def schedule_once(ctx: WorkerContext) -> tuple[int, int]:
                 if created:
                     new_job_ids.append(job_id)
 
-        now = datetime.now(UTC)
+        # The database's clock, as for the lease itself (lesson 9.1).
+        now = func.now()
         # A retry waiting out its backoff is due later, and must not be sent early.
         is_overdue = (Job.status == "queued") & (
             func.coalesce(Job.due_at, Job.created_at) < now - STUCK_AFTER

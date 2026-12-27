@@ -7,6 +7,9 @@ The rules (lessons 5.1 to 5.3):
 - A failed attempt is retried after a random, growing delay; after MAX_ATTEMPTS it is dead.
 - A GitHub rate limit is not the job's fault: it waits until the limit resets, and the
   attempt is not counted.
+- A worker may write a job's end only while the job is still its own. One that was paused
+  past its lease finds the job taken over, and its transaction is undone (lesson 9.1).
+- The database's clock decides when a lease is over: the workers' clocks may disagree.
 """
 
 import asyncio
@@ -18,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
-from sqlalchemy import Float, Select, Update, case, cast, func, select, text, update
+from sqlalchemy import Float, Select, case, cast, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -125,13 +128,23 @@ def run_job(ctx: WorkerContext, job_id: int) -> str:
     "deferred": GitHub's rate limit is used up; queued again for when it resets.
     "continued": did part of its work and is queued again at once (lesson 6.4).
     "dead": failed MAX_ATTEMPTS times; a person needs to look at last_error.
+    "lost": another worker took the job over meanwhile; how this run ended was not saved.
     """
     job = _claim(ctx, job_id)
     if job is None:
         return "skipped"
+    try:
+        return _run_attempt(ctx, job)
+    except JobLost:
+        logger.warning("job taken over by another worker", extra={"job_id": job.id})
+        return "lost"
 
+
+def _run_attempt(ctx: WorkerContext, job: Job) -> str:
     try:
         _run_handler(ctx, job)
+    except JobLost:
+        raise
     except github.RateLimited as error:
         delay = (error.retry_at - datetime.now(UTC)).total_seconds() + 1
         _requeue(ctx, job, str(error), delay, undo_attempt=True)
@@ -151,12 +164,29 @@ def run_job(ctx: WorkerContext, job_id: int) -> str:
     return "succeeded"
 
 
-def mark_succeeded(job: Job) -> Update:
-    return (
+class JobLost(Exception):
+    """The job's lease ended while this worker was busy, and another worker has it now."""
+
+
+def finish_attempt(session: Session, job: Job, **values: object) -> None:
+    """Write how this attempt ended, in the caller's transaction, if the job is still ours.
+
+    The attempt's number is the proof: a takeover raises it, so a worker that comes back
+    late holds an old one. It finds no row, and raising undoes the whole transaction, with
+    everything else the late worker was about to write.
+    """
+    still_ours = session.scalar(
         update(Job)
-        .where(Job.id == job.id)
-        .values(status="succeeded", finished_at=datetime.now(UTC), last_error=None)
+        .where(Job.id == job.id, Job.status == "running", Job.attempts == job.attempts)
+        .values(**values)
+        .returning(Job.id)
     )
+    if still_ours is None:
+        raise JobLost
+
+
+def mark_succeeded(session: Session, job: Job) -> None:
+    finish_attempt(session, job, status="succeeded", finished_at=func.now(), last_error=None)
 
 
 def describe(error: Exception) -> str:
@@ -169,14 +199,15 @@ def _claim(ctx: WorkerContext, job_id: int) -> Job | None:
     One UPDATE decides: a duplicate delivery of a job that is running (with a live lease)
     or already finished matches no row, so exactly one worker runs each attempt.
     """
-    now = datetime.now(UTC)
     is_waiting = Job.status == "queued"
-    is_abandoned = (Job.status == "running") & (Job.started_at < now - LEASE)
+    # func.now() is the database's clock. With each worker's own, one that ran ten minutes
+    # fast took jobs away from healthy workers (lesson 9.1).
+    is_abandoned = (Job.status == "running") & (Job.started_at < func.now() - LEASE)
     with ctx.session_factory() as session, session.begin():
         job = session.scalar(
             update(Job)
             .where(Job.id == job_id, is_waiting | is_abandoned)
-            .values(status="running", started_at=now, attempts=Job.attempts + 1)
+            .values(status="running", started_at=func.now(), attempts=Job.attempts + 1)
             .returning(Job)
         )
         if job is not None:
@@ -189,12 +220,10 @@ def _requeue(
 ) -> None:
     attempts = job.attempts - 1 if undo_attempt else job.attempts
     delay = max(delay, 0)
-    due_at = datetime.now(UTC) + timedelta(seconds=delay)
+    due_at = func.now() + timedelta(seconds=delay)
     with ctx.session_factory() as session, session.begin():
-        session.execute(
-            update(Job)
-            .where(Job.id == job.id)
-            .values(status="queued", attempts=attempts, last_error=error, due_at=due_at)
+        finish_attempt(
+            session, job, status="queued", attempts=attempts, last_error=error, due_at=due_at
         )
     # After the commit: a worker receiving this id must find the job queued again.
     ctx.queue.send(job.id, delay_seconds=delay)
@@ -202,11 +231,7 @@ def _requeue(
 
 def _mark_dead(ctx: WorkerContext, job: Job, error: str) -> None:
     with ctx.session_factory() as session, session.begin():
-        session.execute(
-            update(Job)
-            .where(Job.id == job.id)
-            .values(status="dead", last_error=error, finished_at=datetime.now(UTC))
-        )
+        finish_attempt(session, job, status="dead", last_error=error, finished_at=func.now())
 
 
 def _run_handler(ctx: WorkerContext, job: Job) -> None:
@@ -243,7 +268,7 @@ def embed_repo(ctx: WorkerContext, job: Job) -> None:
     if summary.remaining:
         raise MoreWorkRemains(f"embedded {summary.embedded}; {summary.remaining} chunks remain")
     with ctx.session_factory() as session, session.begin():
-        session.execute(mark_succeeded(job))
+        mark_succeeded(session, job)
 
 
 def score_fits(ctx: WorkerContext, job: Job, repo: Repo) -> None:
@@ -258,7 +283,7 @@ def score_fits(ctx: WorkerContext, job: Job, repo: Repo) -> None:
             if summary.remaining:
                 raise MoreWorkRemains(f"{summary.remaining} issues remain for a learner")
     with ctx.session_factory() as session, session.begin():
-        session.execute(mark_succeeded(job))
+        mark_succeeded(session, job)
 
 
 def sync_repo(ctx: WorkerContext, job: Job, repo: Repo) -> None:
@@ -283,7 +308,7 @@ def sync_repo(ctx: WorkerContext, job: Job, repo: Repo) -> None:
             # First sync, or history was rewritten upstream: nothing to diff against.
             storage.index_folder(session, repo.full_name, path)
         repo.indexed_commit = head
-        session.execute(mark_succeeded(job))
+        mark_succeeded(session, job)
 
 
 def snapshot_repo(ctx: WorkerContext, job: Job, repo: Repo) -> None:
@@ -302,7 +327,7 @@ def snapshot_repo(ctx: WorkerContext, job: Job, repo: Repo) -> None:
         ctx.snapshots.upload(repo.full_name, commit, path)
         ctx.snapshots.prune(repo.full_name, keep=ctx.settings.snapshots_kept)
     with ctx.session_factory() as session, session.begin():
-        session.execute(mark_succeeded(job))
+        mark_succeeded(session, job)
 
 
 def sync_issues(ctx: WorkerContext, job: Job, repo: Repo) -> None:
@@ -319,7 +344,7 @@ def sync_issues(ctx: WorkerContext, job: Job, repo: Repo) -> None:
     )
 
     with ctx.session_factory() as session, session.begin():
-        session.execute(mark_succeeded(job))
+        mark_succeeded(session, job)
         if changes.not_modified:
             return
 
