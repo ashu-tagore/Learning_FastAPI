@@ -8,6 +8,8 @@ Each constant is passed to create_engine as connect_args, so every connection st
 its limits already set.
 """
 
+import asyncio
+
 from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
 from sqlalchemy.exc import OperationalError
 
@@ -22,6 +24,21 @@ WORKER_LIMITS = {"options": "-c lock_timeout=10s -c statement_timeout=5min"}
 # than the API does: requests queued behind it are then late, not refused. No statement
 # limit, because building an index on a large table can rightly take many minutes.
 MIGRATION_LIMITS = {"options": "-c lock_timeout=2s"}
+
+
+# asyncio itself keeps no hold on a task, so one that nobody waits for could vanish half done.
+_stopping: set[asyncio.Task[None]] = set()
+
+
+def stop_without_waiting(task: asyncio.Task[None]) -> None:
+    """Cancel work on a database that has gone silent, without waiting for the end of it.
+
+    The limits above are kept by Postgres, so a frozen one doesn't keep them. And cancelling
+    takes ten seconds then: psycopg first asks the server, politely, to stop the query.
+    """
+    task.cancel()
+    _stopping.add(task)
+    task.add_done_callback(_stopping.discard)
 
 
 def hit_lock_timeout(error: OperationalError) -> bool:

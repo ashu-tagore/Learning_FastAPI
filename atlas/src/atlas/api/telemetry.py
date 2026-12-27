@@ -8,6 +8,9 @@ Neither may hold what a user typed. Metrics carry route templates, never paths, 
 carry SQL with placeholders, never the values.
 """
 
+import asyncio
+import logging
+import math
 import time
 from collections.abc import Iterator, MutableMapping
 from typing import Any
@@ -19,12 +22,17 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import StatusCode
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 from sqlalchemy import event
 from sqlalchemy.engine import ExceptionContext
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from atlas.jobs import oldest_waiting_seconds
 from atlas.llm import ChatEvent, TextDelta
+from atlas.timeouts import stop_without_waiting
+
+logger = logging.getLogger("atlas.api")
 
 # From a cache hit to a long answer on a CPU. A percentile can't be more exact than the
 # bucket it falls in, so the bounds are close together where alerts and people care.
@@ -57,6 +65,11 @@ DEPENDENCY_CALLS = Counter(
 STOLEN_TOKENS = Counter(
     "atlas_refresh_tokens_reused", "Refresh tokens used a second time, so probably stolen"
 )
+# Asked of the database at every GET /metrics, not kept in this process: a worker that died
+# can't report anything, but the jobs it doesn't take grow old (lesson 7.15).
+OLDEST_WAITING_JOB = Gauge(
+    "atlas_oldest_waiting_job_seconds", "How long the job at the head of the queue is overdue"
+)
 
 tracer = trace.get_tracer("atlas")
 
@@ -66,6 +79,26 @@ def observe_request(scope: Any, status: int, seconds: float) -> None:
     # series of its own, and a scanner trying random URLs could create millions.
     route = getattr(scope.get("route"), "path", "unmatched")
     REQUESTS.labels(scope["method"], route, status).observe(seconds)
+
+
+async def observe_waiting_jobs(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    async def ask() -> None:
+        async with session_factory() as session:
+            overdue = await session.scalar(oldest_waiting_seconds())
+        OLDEST_WAITING_JOB.set(max(0.0, overdue or 0.0))
+
+    # Unknown until the answer is there, which is not the same as zero.
+    OLDEST_WAITING_JOB.set(math.nan)
+    question = asyncio.create_task(ask())
+    # The other metrics matter most when the database is in trouble, and Prometheus takes
+    # an API that doesn't answer it in time for a dead one.
+    finished, _ = await asyncio.wait({question}, timeout=2)
+    if not finished:
+        stop_without_waiting(question)
+    elif isinstance(question.exception(), SQLAlchemyError):
+        logger.warning("couldn't ask how long jobs have been waiting")
+    else:
+        await question
 
 
 def observe_answer(events: Iterator[ChatEvent], purpose: str) -> Iterator[ChatEvent]:

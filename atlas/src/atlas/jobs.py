@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
-from sqlalchemy import Update, select, text, update
+from sqlalchemy import Float, Select, Update, case, cast, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -93,6 +93,21 @@ def create_job(session: Session, kind: str, repo_id: int) -> tuple[int, bool]:
         # The pending job finished between the two statements: try once more.
         return create_job(session, kind, repo_id)
     return existing_id, False
+
+
+def oldest_waiting_seconds() -> Select[float | None]:
+    """How long the job at the head of the queue should have been running by now.
+
+    Nothing at all without unfinished jobs, and negative while none of them is due yet.
+    """
+    # Behind a job that says "running" there may be no worker any more. Once its lease is
+    # over, it waits like the others.
+    should_run_at = case(
+        (Job.status == "queued", func.coalesce(Job.due_at, Job.created_at)),
+        else_=Job.started_at + LEASE,
+    )
+    age = func.extract("epoch", func.now() - func.min(should_run_at))
+    return select(cast(age, Float)).where(Job.status.in_(["queued", "running"]))
 
 
 def run_job(ctx: WorkerContext, job_id: int) -> str:

@@ -106,6 +106,7 @@ Writing rules for lessons:
 - Fakes replace only what crosses the process boundary, and are as strict as the real service. Atlas's own code is never mocked.
 - Every new test is seen failing once (red first, or break the code on purpose) before it's trusted.
 - Every alert has a severity (`page` or `ticket`), a promtool test and a section with its name in `atlas/monitoring/runbooks.md`; its summary says what happens next, not only what failed.
+- Every service Atlas needs has a restart policy (`<<: *after-a-crash`), and every wait for another service has a limit kept by the side that waits (7.15).
 - Coverage is reported in CI, not enforced; read the `Missing` column for blind spots. Async code needs `concurrency = ["greenlet", "thread"]` to be measured correctly.
 - `tests/api_contract.json` pins paths, methods and status codes; refresh it with `UPDATE_CONTRACT=1` only for deliberate changes, and review the diff.
 

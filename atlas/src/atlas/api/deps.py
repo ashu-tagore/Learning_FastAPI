@@ -6,14 +6,17 @@ FastAPI sees CurrentUser, runs get_current_user (which itself needs a session an
 settings), and passes the result in. Tests replace any of these with app.dependency_overrides.
 """
 
+import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import Depends, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.datastructures import State
 
 from atlas.api.errors import ApiError
 from atlas.api.guard import Guard
@@ -23,8 +26,15 @@ from atlas.models import User
 from atlas.queue import JobQueue
 from atlas.security import InvalidToken, decode_access_token
 from atlas.snapshots import SnapshotStore
+from atlas.timeouts import stop_without_waiting
 
 logger = logging.getLogger("atlas.api")
+
+# How long the replica may stay silent while somebody waits for it. One that hangs would
+# otherwise hold every list and search for ever: found in the game day of lesson 7.15.
+REPLICA_SILENCE = 1.0
+# Then it is left alone for a while, or every request would wait that second again.
+REPLICA_PAUSE = 30.0
 
 # tokenUrl tells the interactive docs where to send the login form.
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
@@ -45,22 +55,48 @@ async def get_replica_session(request: Request) -> AsyncIterator[AsyncSession]:
     """A session for reads that may be slightly late, on the replica (lesson 7.5).
 
     Only for data the user asking didn't just change: a write reaches the replica a moment
-    after it is committed. If the replica can't be reached, the main database answers.
+    after it is committed. If the replica doesn't answer, the main database does.
     """
-    replica_factory = request.app.state.replica_session_factory
-    if replica_factory is not None:
-        async with replica_factory() as session:
-            try:
-                await session.connection()
-                # Only a check: a route may do slow work before its first query (lesson 7.4).
-                await session.rollback()
-            except OperationalError:
-                logger.warning("replica unreachable; reading from the main database")
-            else:
-                yield session
-                return
-    async with request.app.state.session_factory() as session:
+    state = request.app.state
+    session_factory = state.session_factory
+    if state.replica_session_factory is not None and time.monotonic() >= state.replica_paused_until:
+        if await replica_answers(state):
+            session_factory = state.replica_session_factory
+        else:
+            logger.warning("replica unreachable; reading from the main database")
+            state.replica_paused_until = time.monotonic() + REPLICA_PAUSE
+    async with session_factory() as session:
         yield session
+
+
+async def replica_answers(state: State) -> bool:
+    async def connect() -> None:
+        # Only a check, on a connection that goes straight back to the pool: a route may do
+        # slow work before its first query (lesson 7.4).
+        async with state.replica_session_factory() as session:
+            await session.connection()
+        state.replica_answered_at = time.monotonic()
+
+    check = asyncio.create_task(connect())
+    while not check.done():
+        waiting_since = time.monotonic()
+        await asyncio.wait({check}, timeout=REPLICA_SILENCE)
+        # Under load, a request may wait long for a free connection. As long as others get
+        # their answers, the replica is busy, not gone, and its load is not for the main one.
+        others_got_answers = state.replica_answered_at >= waiting_since
+        if not check.done() and not others_got_answers:
+            stop_without_waiting(check)
+            return False
+    try:
+        await check
+    except OperationalError:
+        return False
+    return True
+
+
+def get_session_factory(request: Request) -> async_sessionmaker[AsyncSession]:
+    factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    return factory
 
 
 def get_queue(request: Request) -> JobQueue:
@@ -95,6 +131,7 @@ def get_snapshots(request: Request) -> SnapshotStore:
 
 SettingsDep = Annotated[ApiSettings, Depends(get_settings)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+SessionFactoryDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 ReplicaSessionDep = Annotated[AsyncSession, Depends(get_replica_session)]
 QueueDep = Annotated[JobQueue, Depends(get_queue)]
 SnapshotsDep = Annotated[SnapshotStore, Depends(get_snapshots)]

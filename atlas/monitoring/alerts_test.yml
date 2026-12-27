@@ -187,3 +187,23 @@ tests:
             exp_annotations:
               summary: Only 15% of /volumes/backups is free
               first_step: docker compose exec db du -sh /backups/base /backups/wal
+
+  - name: jobs that nobody takes are noticed, a busy worker is not
+    interval: 1m
+    input_series:
+      # Grows by a minute each minute until minute 12, when the worker is free again. From
+      # minute 20 on, nobody takes the job.
+      - series: atlas_oldest_waiting_job_seconds
+        values: 0+60x12 0x7 0+60x30
+    alert_rule_test:
+      - alertname: JobsWaiting
+        eval_time: 19m
+        exp_alerts: []
+      - alertname: JobsWaiting
+        eval_time: 45m
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: A job has been waiting for 24m 0s; new issues and code don't arrive
+              first_step: docker compose ps -a worker, then docker compose logs worker

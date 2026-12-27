@@ -84,7 +84,7 @@ Part 7 can't be written before Parts 5 and 6 exist: its lessons deploy their cod
 | 7.12 | Performance | A guess about the bottleneck that was wrong | Load testing, profiling, capacity planning, cost per request | Load test results and a profile |
 | 7.13 | Incident response | A real outage from the 7.15 drill, replayed | On-call, runbooks, blameless postmortems | A written postmortem |
 | 7.14 | Shipping it (optional) | Works on my machine, nowhere else | The same image on a free host with managed Postgres; environment config, migrations on deploy | A public URL serving Atlas |
-| 7.15 | Review and practice | | Game-day failure drill | |
+| 7.15 | Review and practice | A system nobody has ever broken on purpose | Game-day failure drill: six faults, found with the runbooks | A repaired fault nobody told you about |
 
 Found while building 7.1, fixed in 7.9 (`jobs.due_at` and the scheduler): when Redis lost its data (a restarted container, no volume), jobs waiting to retry stayed `queued` forever. Their queue messages were gone, and the scheduler re-sends only jobs that never started (lesson 5.2). Jobs 27, 29 and 31 had to be re-sent by hand.
 

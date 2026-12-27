@@ -78,6 +78,17 @@ groups:
           summary: "One question in 20 waits {{ $value | humanizeDuration }} for a first word"
           first_step: Open a slow trace of POST /ask and see which step grew
 
+      - alert: JobsWaiting
+        # Workers have no address to ask, and a dead one says nothing. Its work grows old,
+        # though (lesson 7.15). Longer than the longest job, so that a busy worker is fine.
+        expr: atlas_oldest_waiting_job_seconds > 15 * 60
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A job has been waiting for {{ $value | humanizeDuration }}; new issues and code don't arrive"
+          first_step: docker compose ps -a worker, then docker compose logs worker
+
   - name: protection-stopped
     rules:
       - alert: ReplicaNotFollowing

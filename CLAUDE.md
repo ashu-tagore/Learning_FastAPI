@@ -33,6 +33,7 @@ cd atlas && docker compose --profile app up -d --build     # the whole system fr
 cd atlas && OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile app --profile monitoring up -d  # plus Prometheus :9090, Grafana :3000, Jaeger :16686 (7.8)
 cd atlas && docker compose --profile monitoring run --rm --no-deps --entrypoint promtool prometheus test rules /etc/prometheus/alerts_test.yml  # alert rule tests (7.8)
 cd atlas && docker compose --profile app run --rm --no-deps -e RATE=20 loadtest  # load test against the running app profile (7.12)
+cd atlas && drill/gameday.sh start                         # breaks the running app + monitoring profiles at random; then reveal, repair (7.15)
 cd atlas && docker build -t atlas .                        # the production image alone (7.1); add --build-context web=../web to put the web UI inside, as CI does (7.14)
 cd atlas && uv run atlas check-site https://...            # check a deployed site from outside (7.14)
 export TEST_DATABASE_URL=postgresql+psycopg://atlas:atlas-dev-password@localhost:5432/atlas_test

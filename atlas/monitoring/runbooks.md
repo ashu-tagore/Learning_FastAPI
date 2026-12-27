@@ -9,6 +9,8 @@ One section for each alert in `alerts.yml`, with the same name. Written for some
 3. Write down what you do, with the time.
 4. No progress after 30 minutes? Get help. That's not a failure, it's the procedure.
 
+A container that runs isn't always one that answers. When its status is `Up`, or `Up (Paused)`, and everything that needs it waits, treat it as broken. A restart cures both: `docker compose restart db-replica`, for example.
+
 If something was deployed in the last hour, go back to the image before it. That's the fix more often than anything below.
 
 ## ApiDown
@@ -24,8 +26,10 @@ If something was deployed in the last hour, go back to the image before it. That
 **Users:** some or all actions fail. Reading can work while everything else is broken, because lists and searches come from the replica. Don't judge by the start page.
 
 1. `curl -s localhost:8000/ready`. If it says `database_unavailable`, look at `docker compose ps -a db` and `docker compose logs --tail 20 db`.
-2. The log says `No space left on device`: go to BackupsFailing.
-3. The database runs: `docker compose logs api | grep ERROR | tail -3`. All the same error? Then it's one cause. Its `trace_id` opens the trace.
+2. `db` is healthy, and `/ready` still fails: look at what stands between them, `docker compose ps -a pgbouncer`.
+3. The log says `No space left on device`: go to BackupsFailing.
+4. Users get "The database is busy" (status 503): somebody holds a lock. Lesson 7.4's query shows who: `docker compose exec db psql -U atlas -c "SELECT pid, now() - xact_start AS open_for, pg_blocking_pids(pid) AS waits_for, left(query, 60) FROM pg_stat_activity WHERE state <> 'idle' ORDER BY xact_start"`. End the one everybody waits for with `SELECT pg_terminate_backend(pid)`.
+5. The database runs: `docker compose logs api | grep ERROR | tail -3`. All the same error? Then it's one cause. Its `trace_id` opens the trace.
 
 ## RequestsSlow
 
@@ -56,6 +60,15 @@ Same steps as AnswersFailing. It can wait until morning if answers work.
 
 1. Open a slow trace of `POST /ask`: did reading the prompt take longer, or waiting for a free thread?
 2. Many questions at once is normal for a local model. Nothing to repair, but something to plan.
+
+## JobsWaiting
+
+**Users:** everything works, but it's yesterday's: no new issues, no new code, no notifications.
+
+1. `docker compose ps -a worker`. Stopped: `docker compose --profile app up -d worker`.
+2. Running: `docker compose logs --tail 20 worker`. The same job failing again and again is about that job. No new lines for minutes means that it hangs: restart it. It finishes what it started, and its jobs are safe.
+3. Is Redis there? `docker compose ps -a redis`. After it comes back, the scheduler sends lost jobs again within minutes.
+4. No alert, but old data all the same: then no job was *created*. `docker compose ps -a scheduler`.
 
 ## ReplicaNotFollowing
 

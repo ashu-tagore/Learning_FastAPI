@@ -28,7 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from atlas import __version__
-from atlas.api.deps import SessionDep
+from atlas.api.deps import SessionDep, SessionFactoryDep
 from atlas.api.errors import ApiError
 from atlas.api.guard import Guard
 from atlas.api.limits import RateLimiter, ResponseCache
@@ -49,6 +49,7 @@ from atlas.api.schemas import ErrorResponse
 from atlas.api.telemetry import (
     is_a_probe,
     observe_request,
+    observe_waiting_jobs,
     send_to,
     start_tracing,
     trace_queries,
@@ -171,6 +172,8 @@ def create_app(
         app.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
         # Without a replica, reads that could use one go to the main database (lesson 7.5).
         app.state.replica_session_factory = None
+        app.state.replica_paused_until = 0.0
+        app.state.replica_answered_at = 0.0
         replica_engine = None
         if settings.replica_database_url:
             replica_engine = create_async_engine(
@@ -193,7 +196,11 @@ def create_app(
         app.state.snapshots = SnapshotStore(make_s3_client(settings), settings.snapshot_bucket)
         # The asyncio flavour of the same client library: rate limits and the cache are
         # checked on every request, so they mustn't block the event loop (lesson 5.5).
-        async_redis = redis.asyncio.Redis.from_url(settings.redis_url)
+        # Half a second, not the library's five: they are extras, and several per request. A
+        # Redis that hung added 15 seconds to a search (lesson 7.15).
+        async_redis = redis.asyncio.Redis.from_url(
+            settings.redis_url, socket_timeout=0.5, socket_connect_timeout=0.5
+        )
         app.state.limiter = RateLimiter(async_redis)
         # Embeds search queries for semantic and hybrid search (lesson 6.6).
         app.state.embedder = make_embeddings(settings)
@@ -316,8 +323,9 @@ def create_app(
     if settings.serve_metrics:
 
         @app.get("/metrics", include_in_schema=False)
-        async def metrics() -> Response:
+        async def metrics(session_factory: SessionFactoryDep) -> Response:
             """Every metric's current value, in the text format Prometheus reads."""
+            await observe_waiting_jobs(session_factory)
             return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     for module in (

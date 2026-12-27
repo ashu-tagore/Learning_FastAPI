@@ -114,6 +114,7 @@ website:
           - part-7-production/12-performance.qmd
           - part-7-production/13-incident-response.qmd
           - part-7-production/14-shipping-it.qmd
+          - part-7-production/15-review-and-practice.qmd
       - section: "Part 8: AI engineering: Atlas Agents"
         href: part-8-atlas-agents/index.qmd
         contents:

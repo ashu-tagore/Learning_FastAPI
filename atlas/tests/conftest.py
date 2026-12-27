@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -91,6 +92,7 @@ from atlas.api.deps import (  # noqa: E402
     get_queue,
     get_replica_session,
     get_session,
+    get_session_factory,
 )
 from atlas.api.limits import RateLimiter, ResponseCache, get_cache, get_limiter  # noqa: E402
 from atlas.config import ApiSettings  # noqa: E402
@@ -233,6 +235,7 @@ def api_app(
     # Every route that asks for a database session gets the test's rolled-back one.
     app.dependency_overrides[get_session] = test_session
     app.dependency_overrides[get_replica_session] = test_session
+    app.dependency_overrides[get_session_factory] = lambda: asynccontextmanager(test_session)
     app.dependency_overrides[get_queue] = lambda: sent_jobs
     limiter, cache = api_redis
     app.dependency_overrides[get_limiter] = lambda: limiter

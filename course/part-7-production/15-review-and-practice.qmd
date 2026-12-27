@@ -1,0 +1,417 @@
+---
+title: "7.15 Review and practice"
+description: "Pull Part 7 together in a game day: a script breaks the running system without telling you how, and you find and repair it. Then review three planted mistakes, and build the alert that notices a dead worker."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 15 · About 5 hours
+:::
+
+## Recap
+
+Atlas started this part as code that works. It ends as a system you can run: it is built the same way every time, watched, backed up, and understood when it breaks.
+
+| Idea | One line | Lesson |
+|---|---|---|
+| Containers | One image, the same everywhere; no root, no tools it doesn't need | [7.1](01-production-containers.qmd) |
+| Continuous integration | A robot checks every change, with its own tools pinned | [7.2](02-continuous-integration.qmd) |
+| Postgres inside | Updates leave dead rows; `VACUUM` cleans; statistics show the slow queries | [7.3](03-postgres-under-the-hood.qmd) |
+| Locks | Every wait has a limit; no transaction stays open during outside work | [7.4](04-locks-in-production.qmd) |
+| Replication | Reads that may be late go to a copy; your own changes don't | [7.5](05-replication.qmd) |
+| Backups | A backup counts once it has been restored; a replica isn't one | [7.6](06-backups-and-restore.qmd) |
+| Pooling | Many workers share few connections; schema changes don't block | [7.7](07-databases-under-load.qmd) |
+| Observability | Metrics say *that* something is wrong, traces say *where* | [7.8](08-observability.qmd) |
+| Reliability | Timeouts, few retries, a breaker: trouble stays where it started | [7.9](09-reliability.qmd) |
+| Security | Ask what an attacker could do at every entrance; patch, scan, rotate | [7.10](10-security.qmd) |
+| Privacy | Know where personal data is, and let it go on time | [7.11](11-privacy.qmd) |
+| Performance | Measure under load before changing anything | [7.12](12-performance.qmd) |
+| Incidents | Stop the damage first; runbooks before, a blameless postmortem after | [7.13](13-incident-response.qmd) |
+| Shipping | The checked image, somewhere public; test it from outside | [7.14](14-shipping-it.qmd) |
+
+## Game day
+
+::: {.callout-note title="Analogy: the fire drill"}
+A school doesn't find out whether its emergency exits work during a fire. It picks a normal Tuesday, rings the bell, and watches. Somebody finds that one door is locked and that nobody can hear the bell in the gym.
+
+The drill isn't there to test the children. It tests the building.
+:::
+
+A **game day** is that drill for software: a team breaks a running system on purpose, at an announced time, and responds as if it were real. In lesson 7.13 you read about an outage. Now you have one, and nobody tells you what it is.
+
+### The map
+
+These are the parts you have to suspect. An arrow means "needs":
+
+```{mermaid}
+flowchart LR
+    V[Visitor] --> A[API]
+    A -->|sign in, save| P[PgBouncer]
+    P --> D[(Postgres)]
+    A -->|lists, search| R[(Replica)]
+    R -->|copies| D
+    A -->|cache, limits, queue| Q[(Redis)]
+    A -->|answers, embeddings| O[Ollama]
+    W[Worker] --> Q
+    W --> D
+    W --> O
+    S[Scheduler] --> Q
+    S --> D
+```
+
+### Play
+
+Start everything, and look at it while it's healthy. You can't recognise "strange" without knowing "normal":
+
+```bash
+cd atlas && docker compose --profile app --profile monitoring up -d --wait
+```
+
+Open `http://localhost:8000/app/`, the dashboard at `http://localhost:3000` and the alerts at `http://localhost:9090/alerts`. Sign in, search, ask something. Then:
+
+```bash
+drill/gameday.sh start
+```
+
+```text
+05:52:37 something is broken. Good luck.
+```
+
+The script picked one of six faults at random. It only stops, freezes or blocks things; it deletes nothing. **Don't read the script.** The rules:
+
+1. Write down the time of everything you notice and everything you do.
+2. Find out first what *visitors* can't do any more. Sign in, search, save a note, ask.
+3. Use `atlas/monitoring/runbooks.md`, word by word. Where it doesn't help, note that: you've found a gap.
+4. Repair it yourself. Check it as a visitor, not by looking at a container.
+5. Then compare, and clean up:
+
+```bash
+drill/gameday.sh reveal
+```
+
+```bash
+drill/gameday.sh repair
+```
+
+Play at least three rounds, until you've had a fault that announces itself and one that doesn't. If you have a partner, let them choose the number (`drill/gameday.sh start 4`) and watch you silently. For each round, fill in one line:
+
+| Noticed at | By (alert, or by hand?) | Visitors couldn't | Cause | Found by | Repaired at |
+|---|---|---|---|---|---|
+
+Then write a postmortem for your worst round, in the form of lesson 7.13. "I didn't know where to look" is not a cause. "The runbook doesn't mention the pooler" is one.
+
+::: {.callout-tip collapse="true" title="The six faults (after you've played)"}
+Measured on the reference project. The times are for one request, a second after the fault.
+
+| Fault | Visitors | How to find it |
+|---|---|---|
+| 1. Worker killed | Notice nothing. Data gets old | `docker compose ps -a`: `Exited (137)`. Or the alert `JobsWaiting`, much later |
+| 2. PgBouncer killed | Lists and search fine (200). Sign-up, notes and answers: 500 | `/ready` fails while `db` is healthy: something stands between them |
+| 3. Replica frozen | First lists and searches take 1.05 s, then normal | API log: `replica unreachable; reading from the main database` |
+| 4. Forgotten lock on `users` | Everything that needs to know who you are: 503 after 3 s | The query from lesson 7.4: who is open longest, and who waits for it |
+| 5. Redis frozen | Everything works; search takes 1.5 s | API log: `rate limiter unavailable`, `cache unavailable`. The worker keeps restarting |
+| 6. Model server frozen | Search takes 5 s, then falls back to keywords. Answers: "unavailable" | API log: `embeddings unavailable; searching by keyword` |
+
+Repairs: `docker compose start` for a killed container, `unpause` for a frozen one (`docker compose ps -a` shows `(Paused)`), and `pg_terminate_backend` for the lock.
+
+Three of the six leave the start page looking perfect. That's why rule 2 asks you to *do* things as a visitor.
+:::
+
+## What the drill found in Atlas
+
+The first game day was played on the reference project, before this lesson was written. It found three things that fourteen lessons and 366 tests had missed.
+
+**A frozen replica stopped every list and search, for ever.** Lesson 7.5 promised that the API reads from the main database when the replica can't be reached. That was tested with a replica that *refuses* connections. One that accepts and then says nothing is different:
+
+```text
+                 /issues                    /search
+before           no answer after 25 s       no answer after 25 s
+after, first     200 in 1.05 s              200 in 1.07 s
+after, then      200 in 0.04 s              200 in 0.06 s
+```
+
+`statement_timeout` didn't help, because Postgres keeps that limit, and Postgres was what had frozen. **A limit kept by the other side is no limit when the other side is gone.** The obvious repair, `asyncio.timeout(1)`, still took 11 seconds: cancelling a query makes psycopg ask the server, politely and for ten seconds, to stop it. So Atlas now cancels without waiting for the end of it (`stop_without_waiting` in `timeouts.py`), and leaves the replica alone for half a minute.
+
+One more trap is in `replica_answers` in `deps.py`. Under heavy load a request can wait more than a second for a free connection, although the replica is fine. Taking that for a frozen replica would send all its load to the main database, at the worst moment. So a replica only counts as gone if *nobody* got an answer from it in that second.
+
+**A frozen Redis added 15 seconds to a search.** Redis is an extra there (a cache and a limit), and each of three calls waited for the client library's default of 5 seconds. With `socket_timeout=0.5`, the same search takes 1.6 seconds.
+
+**It also killed the worker, and nobody started it again.** The worker lost its connection to the queue and exited. No container of Atlas had a restart policy, so one crash was the end. And no alert said so: every alert watched something visitors ask for, and visitors never ask the worker. The first half is repaired in `compose.yml`:
+
+```yaml
+# After a crash, Docker starts it again, waiting longer each time (lesson 7.15). Not after a
+# stop on purpose, and not when the laptop starts: a server would say "unless-stopped".
+x-restart: &after-a-crash
+  restart: on-failure
+```
+
+In the next round with a frozen Redis, Docker started the worker eight times in little more than a minute, and it was back two seconds after Redis. `docker compose kill` counts as "on purpose", so fault 1 still works.
+
+The second half, the missing alert, is yours: see "Build it alone".
+
+## Mixed practice
+
+No step-by-step hints; each relates to several lessons.
+
+1. **A seventh fault.** Add one to `drill/gameday.sh`, with its description and its repair. It must be something the runbooks don't cover yet. Let somebody else play it, then write the missing runbook step. (Which test tells you if you forget the repair?)
+2. **How much was lost?** During fault 2, sign-ups failed for a few minutes. Using only Prometheus, find out how many requests failed. Then say what share of a month's requests that would be at your real traffic, and whether you'd stop building features for it (lesson 7.8).
+3. **Restore under pressure.** Set a timer. A colleague ran `DELETE FROM notes` two minutes ago. Bring the notes back, next to the running database, without losing what was written since. How long did it take, and what would you do first next time (lesson 7.6)?
+4. **Which wait is longest?** List every timeout a `POST /ask` passes through, from the browser to the model, in order. Is there a pair where the inner one is longer than the outer one? What would a visitor see then (lessons 7.4, 7.7 and 7.9)?
+5. **A test for a script.** Nothing in `tests/` runs `postgres/archive-wal.sh`. Solve the review below first, then write the test that would have caught change 3.
+
+## Review: three planted mistakes
+
+Three changes someone might propose, each with a reasonable argument. For each: what goes wrong, who would notice, and does a test catch it? The answers come from planting each change in the reference code and running the whole suite.
+
+**Change 1**, in `telemetry.py`, "the template hides *which* issue is slow; the path shows it":
+
+```python
+route = scope["path"]
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+Every distinct label value is a time series of its own, and this histogram keeps 16 buckets and more for each. With 400 issues that's thousands of series; with a scanner trying random addresses there is no limit. Memory grows in the API and in Prometheus until one of them stops. The question "which issue?" belongs to a trace or a log line, where one more value costs nothing.
+
+Two tests catch it, and say why:
+
+```text
+FAILED tests/test_telemetry.py::test_requests_are_counted_by_route_not_by_path
+FAILED tests/test_telemetry.py::test_unknown_paths_share_one_label
+```
+:::
+
+**Change 2**, in `personal_data.py`, "a used refresh token is worthless, so delete it the same day; less data is more privacy":
+
+```python
+Rule("refresh tokens", RefreshToken, RefreshToken.revoked_at, timedelta(0)),
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+A used token has one job left: if it comes back, it was stolen, and Atlas signs its owner out everywhere (lesson 4.10). After this change, a thief only has to wait for the nightly cleanup. The stolen token is then merely *unknown*, and nobody is warned. Tokens that were never used have no `revoked_at`, so they'd now stay for ever: less privacy, not more.
+
+One test fails, but by luck:
+
+```text
+FAILED tests/test_personal_data.py::test_more_rows_than_one_batch - assert 0 == 5
+```
+
+That test is about deleting in batches. It happens to use expired tokens as its example. Someone in a hurry would "repair" it by changing the example, and the theft check would be gone. When a test fails, first ask whether it's telling you what you think it is. Better still, write the test that says it: *a used token that hasn't expired survives the cleanup*.
+:::
+
+**Change 3**, in `postgres/archive-wal.sh`, "ten lines for copying one file; one will do":
+
+```bash
+gzip --stdout "$1" > "/backups/wal/$2.gz"
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+The whole suite passes. On a normal day the one line does the same as the ten. Two other days, tried with both versions:
+
+```text
+                                    one line                     reference
+second server, same file name       exit 0, file overwritten     exit 1, first file kept
+disk full halfway                   half a file, final name      half a file, ends in .unfinished
+```
+
+The first row is the bad one. After a restore, two servers can both believe that they own the archive. The one-line version lets the second overwrite the first one's history, and reports success. You'd find out during the next restore, which is when you need that history.
+
+The second row is milder: Postgres tries again and replaces the half file. Until then, it looks finished to anyone who counts or copies the archive.
+
+Code that handles rare days looks like clutter on all the others. Before you simplify a script, find out which day each line is for. The comments here say it; that is what "why" comments are for.
+:::
+
+## Build it alone: notice a dead worker
+
+A worker has no address that Prometheus could ask, and a dead one says nothing. But its work grows old, and *that* can be measured from outside.
+
+### Spec
+
+- `GET /metrics` has a new number, `atlas_oldest_waiting_job_seconds`: how long the job at the head of the queue should have been running by now.
+- A queued job waits since it was created. A retry waits since its `due_at`; until then it doesn't wait at all.
+- A job that says `running`, but whose lease is over (lesson 5.1), waits since the end of the lease. Its worker is probably dead.
+- Nothing waiting: 0. Database gone or frozen: `NaN` ("not a number"), which means *unknown*. The other metrics still answer, within Prometheus's 5 seconds.
+- An alert `JobsWaiting` fires as a `ticket` when a job has waited longer than 15 minutes, for 5 minutes. It has a promtool test and a section in `runbooks.md`.
+
+### Acceptance tests
+
+Your implementation is done when these pass (they're in `tests/test_waiting_jobs.py`, where `add_job` stores one job for a new repository, `minutes_ago` is what it says, and `oldest_waiting_job` reads the number from `/metrics`):
+
+```python
+async def test_with_nothing_to_do_nothing_waits(client: httpx.AsyncClient) -> None:
+    assert await oldest_waiting_job(client) == 0
+
+
+async def test_a_job_nobody_takes_grows_old(
+    client: httpx.AsyncClient, async_session: AsyncSession
+) -> None:
+    await add_job(async_session, Job(status="queued", created_at=minutes_ago(30)))
+
+    assert await oldest_waiting_job(client) == pytest.approx(30 * 60, abs=5)
+
+
+async def test_a_retry_that_isnt_due_yet_doesnt_wait(
+    client: httpx.AsyncClient, async_session: AsyncSession
+) -> None:
+    retry = Job(status="queued", created_at=minutes_ago(30), due_at=minutes_ago(-10))
+    await add_job(async_session, retry)
+
+    assert await oldest_waiting_job(client) == 0
+
+
+async def test_a_job_whose_worker_died_waits_once_its_lease_is_over(
+    client: httpx.AsyncClient, async_session: AsyncSession
+) -> None:
+    abandoned = Job(status="running", created_at=minutes_ago(26), started_at=minutes_ago(25))
+    await add_job(async_session, abandoned)
+
+    assert await oldest_waiting_job(client) == pytest.approx(15 * 60, abs=5)
+
+
+async def test_a_finished_job_doesnt_wait(
+    client: httpx.AsyncClient, async_session: AsyncSession
+) -> None:
+    await add_job(async_session, Job(status="succeeded", created_at=minutes_ago(300)))
+
+    assert await oldest_waiting_job(client) == 0
+```
+
+The last one runs twice, with a database that refuses and one that freezes:
+
+```python
+@pytest.mark.parametrize("database", [FrozenSession, BrokenSession])
+async def test_without_a_database_the_other_metrics_still_answer(
+    client: httpx.AsyncClient, api_app: FastAPI, database: type
+) -> None:
+    @asynccontextmanager
+    async def open_session() -> AsyncIterator[object]:
+        yield database()
+
+    api_app.dependency_overrides[get_session_factory] = lambda: open_session
+
+    async with asyncio.timeout(4):  # Prometheus asks every five seconds
+        assert math.isnan(await oldest_waiting_job(client))
+```
+
+Then the real test. Start round 1 of the game day (`drill/gameday.sh start 1`), and go and do something else until your alert calls you back.
+
+::: {.callout-tip collapse="true" title="Hints, if you're stuck"}
+- Which moment should each kind of job have started? One SQL expression can say it for both, with `CASE`. The oldest is its `min`.
+- Why should the API measure this, and not the scheduler or the worker?
+- What does a frozen database do to a route that waits for it? "What the drill found" has the tool.
+- For the alert test, write the number as Prometheus would see it: `0+60x30` starts at 0 and grows by 60 at each step.
+:::
+
+::: {.callout-tip collapse="true" title="The reference solution"}
+The question, in `jobs.py`, next to the lease it depends on:
+
+```python
+def oldest_waiting_seconds() -> Select[float | None]:
+    """How long the job at the head of the queue should have been running by now.
+
+    Nothing at all without unfinished jobs, and negative while none of them is due yet.
+    """
+    # Behind a job that says "running" there may be no worker any more. Once its lease is
+    # over, it waits like the others.
+    should_run_at = case(
+        (Job.status == "queued", func.coalesce(Job.due_at, Job.created_at)),
+        else_=Job.started_at + LEASE,
+    )
+    age = func.extract("epoch", func.now() - func.min(should_run_at))
+    return select(cast(age, Float)).where(Job.status.in_(["queued", "running"]))
+```
+
+Asking it, in `telemetry.py`. It's asked at every `GET /metrics`, not kept in memory, so that it's right in every process and after every restart:
+
+```python
+async def observe_waiting_jobs(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    async def ask() -> None:
+        async with session_factory() as session:
+            overdue = await session.scalar(oldest_waiting_seconds())
+        OLDEST_WAITING_JOB.set(max(0.0, overdue or 0.0))
+
+    # Unknown until the answer is there, which is not the same as zero.
+    OLDEST_WAITING_JOB.set(math.nan)
+    question = asyncio.create_task(ask())
+    # The other metrics matter most when the database is in trouble, and Prometheus takes
+    # an API that doesn't answer it in time for a dead one.
+    finished, _ = await asyncio.wait({question}, timeout=2)
+    if not finished:
+        stop_without_waiting(question)
+    elif isinstance(question.exception(), SQLAlchemyError):
+        logger.warning("couldn't ask how long jobs have been waiting")
+    else:
+        await question
+```
+
+The route in `app.py` calls that before it answers. It gets the *factory*, not a session: a session from `SessionDep` is closed when the request ends, and here the query may still be hanging then.
+
+The alert:
+
+```yaml
+- alert: JobsWaiting
+  # Workers have no address to ask, and a dead one says nothing. Its work grows old,
+  # though (lesson 7.15). Longer than the longest job, so that a busy worker is fine.
+  expr: atlas_oldest_waiting_job_seconds > 15 * 60
+  for: 5m
+  labels:
+    severity: ticket
+  annotations:
+    summary: "A job has been waiting for {{ $value | humanizeDuration }}; new issues and code don't arrive"
+    first_step: docker compose ps -a worker, then docker compose logs worker
+```
+
+Why 15 minutes? The longest job, a slice of embedding, takes about 3 (lesson 6.4), so a busy worker stays below it. Why a ticket? Everything works for visitors; the data is old, and no more. Waking someone for that teaches them to ignore the next alert.
+
+All seven pass. In a real round, the worker was killed at 05:59:43. A minute later, at 06:00:51, `/metrics` already said:
+
+```text
+atlas_oldest_waiting_job_seconds 121.106494
+```
+
+More than a minute, because the job at the head of the queue was already overdue when the worker died. The number keeps growing until somebody starts the worker again.
+:::
+
+## From earlier parts
+
+**1.** (Part 5) The worker was dead for twenty minutes, and the scheduler kept running. Why aren't there now twenty copies of the same sync in the queue?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The unique partial index `ix_jobs_one_pending` (lesson 5.2): at most one queued or running job for each kind and repository. The scheduler's further attempts insert nothing. The *queue* in Redis may hold the same id several times, because the scheduler sends overdue jobs again. That's harmless: claiming a job is one `UPDATE`, and only the first one matches (lesson 5.1).
+:::
+
+**2.** (Part 4) During fault 4, `/issues` answered at once, and `/users/me` got a 503 after 3 seconds. The lock is on `users`. Why does saving a *note* fail too?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A route that needs a signed-in user loads that user from the database first: the token says who you are, not whether you still exist (lesson 4.8). So everything behind `CurrentUser` reads `users`. `LOCK TABLE` without a mode takes the strongest lock, which blocks even reads (lesson 3.7). The 3 seconds are the API's `lock_timeout` (lesson 7.4).
+:::
+
+**3.** (Part 2) A killed container and a frozen one behave very differently for whoever calls them. What happens to the network connection in each case?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Killed: nobody listens on the port any more, so the kernel refuses new connections at once, and closes the old ones. The caller gets an error within milliseconds. Frozen: the process is stopped, but its kernel isn't. It still completes the TCP handshake and accepts bytes, and nobody ever reads them (lesson 2.2). The caller sees a perfect connection and silence. Only the caller's own timeout ends that.
+:::
+
+**4.** (Part 6) With the model server frozen, search still answers and `/ask` doesn't. Why is that the right choice for both?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Hybrid search joins two lists (lesson 6.6). Without embeddings, the keyword list alone is still useful, and `X-Search-Mode` says that it happened. An answer without a model would be nothing but the sources, or worse, something made up. Saying "unavailable" is honest, and the visitor can still search.
+:::
+
+## Self-check
+
+Without notes, you should be able to:
+
+- Build a small image that doesn't run as root, and say what CI checks before it's used.
+- Explain dead rows, `VACUUM`, locks and timeouts, and find the session that blocks the others.
+- Decide for each read whether it may come from a replica.
+- Restore a database to a point in time, and say how much you'd lose and how long it takes.
+- Read an alert, a dashboard and a trace, and say what each can't tell you.
+- Name a timeout for every outside call, and say who keeps it.
+- List who could attack Atlas and where, and where personal data is stored.
+- Load-test before you optimise, and find the real bottleneck.
+- Lead a small incident: stop the damage, write the timeline, write a postmortem without blame.
+
+A good sign that you're there: you broke something in the game day, and you were curious instead of nervous.
+
+## What changed in the project
+
+Checkpoint 7: Atlas runs from one checked image, is watched, backed up and restorable, survives the failures you tried, and comes back after a crash. New in this lesson: `drill/gameday.sh`; restart policies in `compose.yml`; a time limit on the replica (`deps.py`, `timeouts.py`) and a shorter one on Redis (`app.py`); `atlas_oldest_waiting_job_seconds`, the alert `JobsWaiting` and its runbook; `tests/test_waiting_jobs.py`, and new tests for the replica, restarts and the drill itself. Commit: `feat: Added a game day, and the repairs it led to`.

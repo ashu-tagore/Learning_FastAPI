@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D44. A game day, crashes that repair themselves, and limits kept on our side (2026-12-27)
+**Decision:** `atlas/drill/gameday.sh` breaks a running Atlas in one of six ways without saying which; it deletes nothing. Every service Atlas needs has `restart: on-failure`. The API gives the replica one second of silence, then leaves it alone for 30 seconds, and gives Redis half a second instead of five. `/metrics` asks the database how long the oldest job is overdue, and `JobsWaiting` (a ticket) fires on it.
+**Why:** in the first round, a replica that accepted connections and never answered held every list and search for ever: `statement_timeout` is kept by Postgres, which was what had frozen. A frozen Redis added 15 seconds to a search and ended the worker, which stayed dead, and no alert said so.
+**Rejected:** `asyncio.timeout` around the check (11 s: psycopg waits ten seconds for the server to cancel); treating a full connection pool as a dead replica (it would move the load to the main database under pressure); a heartbeat written by the worker (the age of the work also notices a worker that runs and does nothing); a queue-length alert (long is normal after a first sync).
+**Known limit:** a query already running on the replica when it freezes still hangs; only the next requests are protected.
+
 ### D43. The optional public host is Render, with Postgres at Neon (2026-12-27)
 **Decision:** `render.yaml` describes the API and Redis on Render's free plan; the database is a free Neon project. CI publishes the very image it checked, migrates, then deploys it by commit name. All of it is off until the owner sets `DEPLOY` and two secrets. `CLIENT_ADDRESS_HEADER` names the header with the visitor's address, `SERVE_METRICS=false` hides `/metrics`, and `atlas check-site` tests both on the real site. The health check is `/health`, so a free database can sleep.
 **Why:** prices and limits read on both hosts' own pages on 2026-12-27: Render needs no payment for a container, and says what happens without a card; its free Postgres is deleted after 30 days (plus 14 of grace), Neon's isn't. Behind a proxy as it was, one visitor's 21 logins locked out everyone; trusting X-Forwarded-For let one visitor log in without limit.

@@ -12,8 +12,14 @@ x-logging: &short-memory
     max-size: 10m
     max-file: "5"
 
+# After a crash, Docker starts it again, waiting longer each time (lesson 7.15). Not after a
+# stop on purpose, and not when the laptop starts: a server would say "unless-stopped".
+x-restart: &after-a-crash
+  restart: on-failure
+
 services:
   db:
+    <<: *after-a-crash
     logging: *short-memory
     # Postgres 17 with the pgvector extension (lesson 6.4); same major version as before.
     image: pgvector/pgvector:pg17
@@ -68,6 +74,7 @@ services:
   # A read-only copy of db that follows it continuously (lesson 7.5):
   #   docker compose --profile replica up -d
   db-replica:
+    <<: *after-a-crash
     logging: *short-memory
     profiles: ["app", "replica"]
     image: pgvector/pgvector:pg17
@@ -136,6 +143,7 @@ services:
   # Shares a few database connections among many API processes (lesson 7.7), on port 6432:
   #   docker compose --profile pooler up -d
   pgbouncer:
+    <<: *after-a-crash
     logging: *short-memory
     profiles: ["app", "pooler"]
     image: edoburu/pgbouncer:v1.26.2-p0
@@ -155,6 +163,7 @@ services:
 
   # The job queue (lesson 5.1); also the cache and rate limiter in lesson 5.5.
   redis:
+    <<: *after-a-crash
     image: redis:7.4-alpine
     ports:
       - "127.0.0.1:6379:6379"
@@ -214,6 +223,7 @@ services:
         condition: service_healthy
 
   api:
+    <<: *after-a-crash
     logging: *short-memory
     profiles: ["app"]
     image: atlas:local
@@ -256,6 +266,7 @@ services:
       retries: 10
 
   worker:
+    <<: *after-a-crash
     logging: *short-memory
     profiles: ["app"]
     image: atlas:local
@@ -269,6 +280,7 @@ services:
     depends_on: *after-migrations
 
   scheduler:
+    <<: *after-a-crash
     logging: *short-memory
     profiles: ["app"]
     image: atlas:local
@@ -277,6 +289,7 @@ services:
     depends_on: *after-migrations
 
   notifier:
+    <<: *after-a-crash
     logging: *short-memory
     profiles: ["app"]
     image: atlas:local

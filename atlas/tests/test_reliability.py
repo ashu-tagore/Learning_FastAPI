@@ -259,6 +259,22 @@ def test_docker_waits_longer_than_the_api_does() -> None:
     assert uvicorn_seconds < docker_seconds
 
 
+# ---------- Crashes ----------
+
+
+def test_everything_atlas_needs_comes_back_after_a_crash() -> None:
+    """Without a restart policy, a crash is the end: nobody is there to start it again."""
+    compose = (ATLAS / "compose.yml").read_text(encoding="utf-8")
+    services = dict(re.findall(r"(?m)^  ([a-z-]+):\n((?:(?:    .*)?\n)+)", compose))
+    needed = {name for name, body in services.items() if '["app"' in body} | {"db", "redis"}
+    needed.remove("migrate")  # it ends, and a failed migration needs a person
+
+    fragile = {name for name in needed if "<<: *after-a-crash" not in services[name]}
+
+    assert {"api", "worker", "scheduler", "notifier", "pgbouncer", "db-replica"} <= needed
+    assert fragile == set()
+
+
 def number_in(file: str, pattern: str) -> int:
     match = re.search(pattern, (ATLAS / file).read_text(encoding="utf-8"))
     assert match is not None, f"{pattern} not found in {file}"

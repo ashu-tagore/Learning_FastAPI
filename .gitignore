@@ -26,3 +26,6 @@ wheels/
 course/_site/
 course/.quarto/
 /.quarto/
+
+# Which fault the game day has caused (lesson 7.15)
+atlas/drill/.current
