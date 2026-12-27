@@ -361,13 +361,17 @@ The alert:
 
 Why 15 minutes? The longest job, a slice of embedding, takes about 3 (lesson 6.4), so a busy worker stays below it. Why a ticket? Everything works for visitors; the data is old, and no more. Waking someone for that teaches them to ignore the next alert.
 
-All seven pass. In a real round, the worker was killed at 05:59:43. A minute later, at 06:00:51, `/metrics` already said:
+All seven pass. And in a real round:
 
 ```text
-atlas_oldest_waiting_job_seconds 121.106494
+05:59:43  something is broken. Good luck.        (the worker is killed)
+06:13:57  JobsWaiting is pending                 (a job has waited 15 minutes)
+06:18:58  JobsWaiting fires                      (atlas_oldest_waiting_job_seconds 1208)
+06:19:00  the worker is started
+06:19:12  JobsWaiting is gone
 ```
 
-More than a minute, because the job at the head of the queue was already overdue when the worker died. The number keeps growing until somebody starts the worker again.
+Nineteen minutes sounds slow. Before, the answer was "never", and the issues arrive only every 15 minutes anyway (lesson 5.2). In all that time, `/ready` and `/issues` answered 200: no visitor would have told you.
 :::
 
 ## From earlier parts
