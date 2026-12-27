@@ -21,6 +21,7 @@ atlas llm-usage
 atlas fit --email ada@example.com --repo pytorch/ignite --limit 5
 atlas embed --repo pytorch/ignite
 atlas ask "How do I stop training early?" --repo pytorch/ignite
+atlas agent "Which handler saves checkpoints, and when?" --repo pytorch/ignite
 atlas eval --cases ../evals/ignite.jsonl --thresholds ../evals/thresholds.json
 """
 
@@ -42,6 +43,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from atlas import answer, digest, evals, fit, issue_cache, storage, worker
+from atlas.agent.codebase import Codebase
+from atlas.agent.loop import code_tools, run_agent
 from atlas.config import Settings
 from atlas.embedding import embed_pending
 from atlas.events import EventStream
@@ -153,6 +156,11 @@ def build_parser() -> argparse.ArgumentParser:
     ask_parser = commands.add_parser("ask", help="answer a question from the indexed code")
     ask_parser.add_argument("question")
     ask_parser.add_argument("--repo", default=DEFAULT_REPO)
+
+    agent_parser = commands.add_parser("agent", help="let a model look for the answer itself")
+    agent_parser.add_argument("question")
+    agent_parser.add_argument("--repo", default=DEFAULT_REPO)
+    agent_parser.add_argument("--max-turns", type=int, default=10)
 
     eval_parser = commands.add_parser("eval", help="measure retrieval and answers (lesson 6.8)")
     # evals/ sits next to atlas/ in the course repository; commands run from atlas/.
@@ -603,6 +611,33 @@ def run_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_agent_command(args: argparse.Namespace) -> int:
+    """An agent in the terminal, showing every tool it asks for (lesson 8.1)."""
+    settings = Settings()
+    if settings.database_url is None:
+        open_database()  # prints the explanation
+        return 1
+    factory = sessionmaker(worker_engine(settings.database_url))
+    codebase = Codebase(factory, make_embeddings(settings), args.repo)
+    try:
+        result = run_agent(make_chat(settings), code_tools(codebase), args.question, args.max_turns)
+    except LLMError as error:
+        print(f"atlas: {error}", file=sys.stderr)
+        return 1
+    with factory() as session, session.begin():
+        for call in result.calls:
+            record(session, call)
+
+    for turn, reply in enumerate(result.calls, start=1):
+        asked = [f"{call.name} {json.dumps(call.arguments)}" for call in reply.tool_calls]
+        what = "; ".join(asked) or "answer"
+        cost = f"{reply.input_tokens} in, {reply.output_tokens} out"
+        print(f"{turn:>2}  {reply.latency_ms / 1000:>5.1f} s  {cost:<18}  {what}", file=sys.stderr)
+    print(result.answer)
+    print(f"stopped: {result.stopped}", file=sys.stderr)
+    return 0 if result.stopped == "answered" else 1
+
+
 def run_eval(args: argparse.Namespace) -> int:
     session = open_database()
     if session is None:
@@ -848,6 +883,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return run_embed(args)
     if args.command == "ask":
         return run_ask(args)
+    if args.command == "agent":
+        return run_agent_command(args)
     if args.command == "eval":
         return run_eval(args)
     return run_issue_stats(args)

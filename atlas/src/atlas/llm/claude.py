@@ -16,10 +16,20 @@ from typing import Any
 import anthropic
 from anthropic.types.beta import BetaMessage
 
-from atlas.llm import ChatEvent, ChatRequest, ChatResult, LLMError, StopReason, TextDelta
+from atlas.llm import (
+    ChatEvent,
+    ChatRequest,
+    ChatResult,
+    LLMError,
+    Message,
+    StopReason,
+    TextDelta,
+    ToolCall,
+)
 
 STOP_REASONS: dict[str, StopReason] = {
     "end_turn": "end",
+    "tool_use": "tool_use",
     "max_tokens": "max_tokens",
     "refusal": "refusal",
 }
@@ -85,11 +95,23 @@ class ClaudeChat:
         params: dict[str, Any] = {
             "model": self.model,
             "max_tokens": request.max_tokens,
-            "messages": [{"role": m.role, "content": m.content} for m in request.messages],
+            "messages": as_claude_messages(request.messages),
             "output_config": {"effort": self.effort},
         }
         if request.system:
             params["system"] = request.system
+        if request.tools:
+            params["tools"] = [
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    # strict: the arguments always match the schema's shape. As with parse(),
+                    # limits such as minimum move into the description; Pydantic checks them.
+                    "input_schema": anthropic.transform_schema(tool.arguments),
+                    "strict": True,
+                }
+                for tool in request.tools
+            ]
         if self.model in MODELS_WITH_FALLBACK:
             # "default" lets the API choose the fallback model by refusal category.
             params["betas"] = [FALLBACK_BETA]
@@ -109,7 +131,55 @@ class ClaudeChat:
             stop_reason=STOP_REASONS.get(message.stop_reason or "", "other"),
             latency_ms=round((time.perf_counter() - started) * 1000, 1),
             purpose=request.purpose,
+            tool_calls=tuple(
+                ToolCall(block.id, block.name, dict(block.input))
+                for block in message.content
+                if block.type == "tool_use"
+            ),
+            # exclude_unset: only what the API sent, so it goes back exactly as it came.
+            provider_content=[
+                block.model_dump(mode="json", exclude_unset=True) for block in message.content
+            ],
         )
+
+
+def as_claude_messages(messages: list[Message]) -> list[dict[str, Any]]:
+    """Atlas's messages in Claude's shape: tool results are blocks inside a user message."""
+    converted: list[dict[str, Any]] = []
+    for message in messages:
+        if message.answers is None:
+            converted.append({"role": message.role, "content": claude_content(message)})
+            continue
+        block = {
+            "type": "tool_result",
+            "tool_use_id": message.answers.id,
+            "content": message.content,
+            "is_error": message.is_error,
+        }
+        # All results of one reply belong in one user message.
+        previous = converted[-1]["content"]
+        is_after_a_result = isinstance(previous, list) and previous[0]["type"] == "tool_result"
+        if is_after_a_result:
+            previous.append(block)
+        else:
+            converted.append({"role": "user", "content": [block]})
+    return converted
+
+
+def claude_content(message: Message) -> str | list[dict[str, Any]]:
+    if message.provider_content is not None:
+        return message.provider_content
+    if not message.tool_calls:
+        return message.content
+    # Another provider's reply, from before the model was changed.
+    blocks: list[dict[str, Any]] = []
+    if message.content:
+        blocks.append({"type": "text", "text": message.content})
+    for call in message.tool_calls:
+        blocks.append(
+            {"type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments}
+        )
+    return blocks
 
 
 def raise_if_no_credentials(error: TypeError) -> None:

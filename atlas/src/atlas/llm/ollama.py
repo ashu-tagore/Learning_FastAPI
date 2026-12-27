@@ -18,12 +18,19 @@ from atlas.llm import (
     ChatResult,
     EmbeddingPurpose,
     LLMError,
+    Message,
     StopReason,
     TextDelta,
+    ToolCall,
 )
 
 # Ollama's done_reason values, in Atlas's words.
 STOP_REASONS: dict[str, StopReason] = {"stop": "end", "length": "max_tokens"}
+
+# Ollama gives a model room for 4,096 tokens unless told otherwise, and silently drops the
+# oldest messages beyond that. A conversation with tools grows with every result: the first
+# thing to go would be the task itself (lesson 8.1). More room costs memory.
+TOOLS_CONTEXT_TOKENS = 16_384
 
 # Transient failures worth another try: the server restarting, or busy loading a model.
 RETRYABLE_STATUS = {500, 502, 503, 504}
@@ -83,7 +90,7 @@ class OllamaChat:
                     yield self._result(request, data, "".join(parts), started)
 
     def _body(self, request: ChatRequest, stream: bool) -> dict[str, Any]:
-        messages = [{"role": m.role, "content": m.content} for m in request.messages]
+        messages = [as_ollama_message(message) for message in request.messages]
         if request.system:
             messages.insert(0, {"role": "system", "content": request.system})
         body: dict[str, Any] = {
@@ -98,6 +105,19 @@ class OllamaChat:
         if request.output_schema is not None:
             # Ollama constrains generation to this JSON schema (structured outputs).
             body["format"] = request.output_schema.model_json_schema()
+        if request.tools:
+            body["options"]["num_ctx"] = TOOLS_CONTEXT_TOKENS
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.arguments.model_json_schema(),
+                    },
+                }
+                for tool in request.tools
+            ]
         return body
 
     def _post(self, body: dict[str, Any]) -> httpx.Response:
@@ -124,16 +144,37 @@ class OllamaChat:
     def _result(
         self, request: ChatRequest, data: dict[str, Any], text: str, started: float
     ) -> ChatResult:
+        stop_reason = STOP_REASONS.get(data.get("done_reason", ""), "other")
+        calls = tuple(
+            ToolCall(call["id"], call["function"]["name"], call["function"]["arguments"])
+            for call in data["message"].get("tool_calls", [])
+        )
+        # Ollama says "stop" whether the model answered or asked for a tool.
+        if calls and stop_reason == "end":
+            stop_reason = "tool_use"
         return ChatResult(
             text=text,
             provider=self.provider,
             model=self.model,
             input_tokens=data.get("prompt_eval_count", 0),
             output_tokens=data.get("eval_count", 0),
-            stop_reason=STOP_REASONS.get(data.get("done_reason", ""), "other"),
+            stop_reason=stop_reason,
             latency_ms=round((time.perf_counter() - started) * 1000, 1),
             purpose=request.purpose,
+            tool_calls=calls,
         )
+
+
+def as_ollama_message(message: Message) -> dict[str, Any]:
+    if message.answers is not None:
+        return {"role": "tool", "tool_name": message.answers.name, "content": message.content}
+    as_sent: dict[str, Any] = {"role": message.role, "content": message.content}
+    if message.tool_calls:
+        as_sent["tool_calls"] = [
+            {"type": "function", "function": {"name": call.name, "arguments": call.arguments}}
+            for call in message.tool_calls
+        ]
+    return as_sent
 
 
 # nomic-embed-text was trained with these prefixes, and works best when given them: the

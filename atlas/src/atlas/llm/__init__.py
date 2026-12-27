@@ -11,19 +11,49 @@ provider is a setting, not a rewrite. Inside each provider, that provider's own 
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
 
 @dataclass(frozen=True)
+class ToolSpec:
+    """A tool as a model sees it: when to use it, and what to fill in (lesson 8.1)."""
+
+    name: str
+    description: str
+    arguments: type[BaseModel]
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A model asking for a tool to be run. Nothing happens until Atlas runs it."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class Message:
-    role: Literal["user", "assistant"]
+    role: Literal["user", "assistant", "tool"]
     content: str
+    # On an assistant message: the tools it asked for.
+    tool_calls: tuple[ToolCall, ...] = ()
+    # On a tool message: the call it answers, and whether the tool failed.
+    answers: ToolCall | None = None
+    is_error: bool = False
+    # An assistant message exactly as its provider sent it. Claude's replies hold thinking
+    # blocks that must be sent back unchanged for it to go on after a tool (lesson 8.1).
+    provider_content: list[dict[str, Any]] | None = None
 
 
 def user(content: str) -> Message:
     return Message("user", content)
+
+
+def tool_result(call: ToolCall, content: str, is_error: bool = False) -> Message:
+    return Message("tool", content, answers=call, is_error=is_error)
 
 
 @dataclass(frozen=True)
@@ -36,12 +66,14 @@ class ChatRequest:
     # Ask for JSON matching this model's schema (lesson 6.3). The provider constrains the
     # output; the caller still validates it, because constrained isn't the same as correct.
     output_schema: type[BaseModel] | None = None
+    # Tools the model may ask for (lesson 8.1). It decides whether and which.
+    tools: tuple[ToolSpec, ...] = ()
     # What the call is for, recorded in the cost log: "fit_score", "answer", ...
     purpose: str = "chat"
 
 
 # Why generation stopped, in Atlas's words; each provider maps its own onto these.
-StopReason = Literal["end", "max_tokens", "refusal", "other"]
+StopReason = Literal["end", "tool_use", "max_tokens", "refusal", "other"]
 
 
 @dataclass(frozen=True)
@@ -54,6 +86,17 @@ class ChatResult:
     stop_reason: StopReason
     latency_ms: float
     purpose: str = "chat"
+    tool_calls: tuple[ToolCall, ...] = ()
+    provider_content: list[dict[str, Any]] | None = None
+
+    def as_message(self) -> Message:
+        """This reply as part of the conversation, for the next request."""
+        return Message(
+            "assistant",
+            self.text,
+            tool_calls=self.tool_calls,
+            provider_content=self.provider_content,
+        )
 
 
 @dataclass(frozen=True)

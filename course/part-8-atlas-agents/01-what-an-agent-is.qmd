@@ -1,0 +1,310 @@
+---
+title: "8.1 What an agent is: the loop, tools, stopping, and when not to build one"
+description: "Let a model decide what to look up next. Build the smallest useful agent (a model, two tools and a loop), watch it find an answer and watch it go wrong, and learn when a fixed sequence of steps is the better choice."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 1 · About 2.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The section on when not to build an agent matters more than any code here.
+:::
+
+::: {.callout-note title="Analogy: a detective on the telephone"}
+A detective is locked in an office with a telephone. They can't visit anything. They can call an assistant: "look in the archive for the red car", "read me page 4 of that file". The assistant does it and reads the result aloud. The detective thinks, and calls again. At some point they say: "I know who did it."
+
+The detective is the model. It can only talk. The assistant is your program: it does the work, and it can refuse. The telephone calls are **tool calls**. And somebody has to decide when the detective has phoned enough for one day.
+:::
+
+## The problem
+
+`POST /ask` (lesson 6.7) searches once, with your words, and answers from the five chunks it found. That fits a question whose answer is in one place.
+
+An issue isn't like that. "The restored metric has lost its state" needs a search for the metric, a look at its class, a second search for the base class it inherits from, a look at that. **What to look up second depends on what the first look showed.** No fixed sequence of steps knows that in advance.
+
+So let the model choose the next step. That is all an agent is.
+
+## Theory
+
+### A model that asks
+
+A model can only write text. To let it *do* something, you describe some functions in the request: a name, when to use it, and a JSON schema for its arguments. The model may then answer with a **tool call** instead of an answer:
+
+```json
+{"name": "search_codebase", "arguments": {"query": "CohenKappa state_dict"}}
+```
+
+Nothing has happened yet. This is a request, written by the model, to your program. You decide whether to run it. If you do, you add the result to the conversation and send everything again.
+
+An **agent** is a model that uses tools in a loop, and decides itself which tool to use next and when it is done.
+
+```{mermaid}
+flowchart TD
+    Q[Question] --> M[Send the whole conversation<br/>to the model]
+    M --> S{Why did it stop?}
+    S -->|it wants a tool| T[Your program runs the tool]
+    T --> A[Add the result to the conversation]
+    A --> L{Turns left?}
+    L -->|yes| M
+    L -->|no| O[Stop: out of turns]
+    S -->|it answered| D[Done]
+    S -->|cut off, refused| X[Stop: run nothing]
+```
+
+### The model remembers nothing
+
+Each request stands alone (lesson 6.1). The loop sends the question, every tool call and every result again, each turn. Two consequences:
+
+- **Cost grows faster than the number of turns.** If each turn adds 1,000 tokens, ten turns read 1,000 + 2,000 + ... + 10,000 = 55,000 tokens, not 10,000.
+- **It has to fit.** A model reads at most its **context window**. Ollama uses 4,096 tokens unless you ask for more, and when a conversation is longer it drops the oldest part without an error. In an agent, the oldest part is the question.
+
+### Stopping is your job
+
+A model that wants to be thorough can search for ever. Every agent needs limits kept by the program, not by the prompt:
+
+- a maximum number of turns (this lesson),
+- a budget in tokens or money, and a time limit (lesson 8.3),
+- an end that only a person can declare, for anything that matters (lesson 8.7).
+
+### When not to build one
+
+An agent is slower, costs more and is harder to test than a fixed sequence of steps, often called a **workflow**. Prefer the simplest thing that works:
+
+| You need | Use | In Atlas |
+|---|---|---|
+| One judgment on given text | One model call | Fit scores (6.3) |
+| Steps you can write down in advance | A workflow: your code calls the model at fixed points | `/ask` (6.7) |
+| Steps that depend on what was found | An agent | Investigating an issue |
+
+Ask four questions before you build one. Do the steps really depend on what turns up? Is the result worth minutes and many model calls? Can the model do it at all? And when it's wrong, does somebody notice before it does harm? One "no" is enough to choose the workflow.
+
+If you need an agent, you may still not need to write the loop. Providers offer **hosted agents**: you describe the tools, they run the loop, keep the state and provide a sandbox. For many products that's the right choice. Atlas writes its own for two reasons: it must also run on a local model, and you are here to see how it works.
+
+## In the project
+
+### Red: what must be true of a loop
+
+The model is fake, so each test decides exactly what "the model" asks for. The loop is real:
+
+```python
+def test_the_model_sees_what_its_tools_returned(chat: OllamaChat, fake_ollama: FakeOllama) -> None:
+    fake_ollama.replies += [
+        asks_for(("look", {"box": "red"}), ("look", {"box": "blue"})),
+        "The key is in the blue box.",
+    ]
+    contents = {"red": "nothing", "blue": "a key"}
+    look = Tool("look", Look, lambda wanted: contents[wanted.box])
+
+    result = run_agent(chat, [look], "Where is the key?")
+
+    assert (result.stopped, result.answer) == ("answered", "The key is in the blue box.")
+    seen = [m["content"] for m in fake_ollama.requests[1]["messages"] if m["role"] == "tool"]
+    assert seen == ["nothing", "a key"]
+```
+
+One reply can ask for several tools at once, as here. The other two tests: a model that never answers is stopped, and a tool call in a reply that was cut off is **not** run. Half a file name is still a file name.
+
+### Tools in the model interface
+
+`atlas.llm` (lesson 6.2) learns four things: a `ToolSpec` to send, a `ToolCall` to receive, a `tool_result` message, and the stop reason `tool_use`. Each provider translates:
+
+| | Ollama | Claude |
+|---|---|---|
+| Asking | `message.tool_calls`, and the stop reason still says `stop` | `tool_use` blocks, stop reason `tool_use` |
+| Result | a message with the role `tool` | a `tool_result` block inside a *user* message |
+| Arguments follow the schema | usually | always, with `strict: true` |
+
+Claude adds one rule that is easy to break. It thinks before it asks for a tool, and its reply holds those **thinking blocks**, signed. They have to be sent back exactly as they came. So a `Message` can carry `provider_content`, the reply in its provider's own form, and nobody in Atlas looks inside:
+
+```python
+# exclude_unset: only what the API sent, so it goes back exactly as it came.
+provider_content=[
+    block.model_dump(mode="json", exclude_unset=True) for block in message.content
+],
+```
+
+### The loop
+
+`atlas/agent/loop.py`, without its docstrings:
+
+```python
+def run_agent(
+    chat: ChatProvider, tools: list[Tool], question: str, max_turns: int = 10
+) -> AgentResult:
+    tools_by_name = {tool.name: tool for tool in tools}
+    conversation = [user(question)]
+    calls: list[ChatResult] = []
+
+    # Never `while True`: a model that keeps asking for one more search would never stop.
+    for _ in range(max_turns):
+        reply = chat.complete(
+            ChatRequest(
+                messages=conversation,
+                system=SYSTEM,
+                max_tokens=MAX_TOKENS,
+                tools=tuple(tool.spec for tool in tools),
+                purpose="agent",
+            )
+        )
+        calls.append(reply)
+        conversation.append(reply.as_message())
+        if reply.stop_reason == "end":
+            return AgentResult(reply.text, "answered", calls)
+        # Cut off or refused: a tool call in such a reply may be incomplete, so none is run.
+        if reply.stop_reason != "tool_use":
+            return AgentResult(reply.text, "cut_off", calls)
+        for call in reply.tool_calls:
+            tool = tools_by_name[call.name]
+            output = tool.run(tool.arguments(**call.arguments))
+            conversation.append(tool_result(call, output))
+
+    return AgentResult("", "out_of_turns", calls)
+```
+
+That's a whole agent. The rest of Part 8 is about what this version gets wrong: it crashes on a misspelt tool name (8.2), it loses everything when the process dies (8.3), and it can only look (8.4, 8.6).
+
+### Two tools
+
+`atlas/agent/codebase.py` offers what a person would do: search, then read.
+
+```python
+class ReadFile(BaseModel):
+    """Read part of one file, with line numbers. Use paths exactly as search_codebase returns
+    them. Returns at most 120 lines; ask again for the next part."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=300, description="For example ignite/engine/engine.py")
+    start_line: int = Field(ge=1, description="The first line to read, counting from 1")
+    end_line: int = Field(ge=1, description="The last line to read")
+```
+
+The class *is* the schema, and its docstring is the description the model reads. The tool reads from Atlas's index in Postgres, never from a disk. A model that asks for `../.env` gets "There is no file ../.env", because no such document was ever indexed.
+
+### Watching it work, and go wrong
+
+`atlas agent "..."` prints one line per turn: its number, seconds, tokens, and what the model did. With the small local model of Part 6 and Ignite's code indexed:
+
+```bash
+cd atlas && uv run atlas agent "Which class saves checkpoints during training, and how does it decide which old files to delete?"
+```
+
+```text
+ 1    9.9 s  381 in, 87 out      search_codebase {"query": "class that saves checkpoints"}; search_codebase {"query": "decides which old files to delete"}
+ 2   11.0 s  1104 in, 103 out    answer
+The class `ModelCheckpoint` saves checkpoints during training. It decides which old files to
+delete by keeping the latest checkpoint and removing older ones based on the saved
+checkpoint's timestamp or other criteria, typically managed by the `remove` method [...]
+stopped: answered
+```
+
+The loop did its job. The model split the question into two searches by itself. But then it read no file, and guessed: "timestamp or other criteria" is wrong. Ignite keeps the `n_saved` checkpoints with the highest priority.
+
+A larger model, `CHAT_MODEL=qwen3:8b`, does read:
+
+```text
+ 1   12.2 s  381 in, 25 out      search_codebase {"query": "checkpoint saving and file deletion"}
+ 2   16.0 s  695 in, 44 out      read_file {"end_line": 535, "path": "ignite/handlers/checkpoint.py", "start_line": 519}
+ 3   15.9 s  1007 in, 39 out     read_file {"path": "ignite/handlers/checkpoint.py", "start_line": 905, "end_line": 922}
+ 4   31.0 s  1324 in, 96 out     answer
+The `DiskSaver` class in `ignite/handlers/checkpoint.py` saves checkpoints during training. [...]
+The exact logic for deletion depends on the specific subclass of `BaseSaveHandler`.
+stopped: answered
+```
+
+It read lines that are close by, but not the ones that answer the question, and it didn't look again. Now the workflow of lesson 6.7, with the *small* model:
+
+```text
+The class that saves checkpoints during training is `ModelCheckpoint`, which is a subclass of
+`Checkpoint`. It decides which old files to delete by specifying the `n_saved` argument, which
+determines the number of objects to keep on disk. [...] [4]
+qwen3:1.7b: 1626 tokens in, 82 out, 17.3 s, stopped: end
+```
+
+Right, with a source, in one call. **The fixed sequence beat both agents**, because this question needs one good search and nothing after it. That's the table above, measured. (One run each: enough to show what can happen, not to rank models. Lesson 8.9 measures properly.)
+
+### The question that disappeared
+
+The context limit deserves its own look. This conversation starts with "Remember the code word: PELICAN", continues with a long file, and ends with "What was the code word?". Sent to Ollama twice:
+
+| `num_ctx` | Tokens the model read | Answer |
+|---|---|---|
+| not set (4,096) | 34 | The code word is **"SECRET"**. |
+| 16,384 | 6,624 | PELICAN |
+
+No error, no warning, and a confident invention. Only `prompt_eval_count` in the reply gives it away: 34 tokens is just the last question. So Atlas asks for 16,384 tokens whenever it sends tools. On a computer with little memory that costs speed, and lesson 8.3 adds a limit on the total.
+
+## Common mistakes
+
+- **Building an agent for steps you could write down.** You pay for the freedom at every turn.
+- **`while True`.** The model decides when it's done; the program decides when it has had enough.
+- **Running the tools of a cut-off reply.** The arguments may be incomplete and still look valid.
+- **Forgetting that the conversation is sent again each turn.** Long tool results are paid for many times.
+- **Leaving Ollama's context at its default.** Beyond it, the start of the conversation disappears silently.
+- **Changing what the model said before sending it back.** Claude refuses to go on.
+
+## Check yourself
+
+**1.** Who runs a tool: the model, the provider or your program? Why does it matter for safety?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Your program. The model only writes a name and arguments. Whatever a model was talked into asking for, nothing happens unless your code does it, so your code is the place for rules.
+:::
+
+**2.** An agent took 10 turns and its last request had 10,000 input tokens. Why is the bill about 55,000 input tokens?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Each turn sends the whole conversation so far. If it grows evenly, the turns read 1,000, 2,000, ... 10,000 tokens: 55,000 together. The last request alone shows only the largest.
+:::
+
+**3.** Summarising an issue's comments: one call, a workflow or an agent?
+
+::: {.callout-tip collapse="true" title="Answer"}
+One call: the text is given and nothing has to be looked up. If there are too many comments for one request, a workflow (summarise parts, then the summaries). Never an agent: no step depends on what an earlier one found.
+:::
+
+## Exercise
+
+Give the agent a third tool, `list_files`, that lists the indexed files under a folder. It must return at most 50 paths, and say so when there are more.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+class ListFiles(BaseModel):
+    """List the files under a folder of the project, for example ignite/handlers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(min_length=1, max_length=300)
+
+
+def list_files(self, wanted: ListFiles) -> str:
+    prefix = wanted.folder.strip("/") + "/"
+    with self.session_factory() as session:
+        paths = session.scalars(
+            select(Document.path)
+            .join(Document.repo)
+            # startswith with autoescape: a % or _ in the folder's name means itself.
+            .where(Repo.full_name == self.repo, Document.path.startswith(prefix, autoescape=True))
+            .order_by(Document.path)
+            .limit(51)
+        ).all()
+    if not paths:
+        return f"There is no folder {wanted.folder}."
+    listed = "\n".join(paths[:50])
+    return listed + "\n[more files left out]" if len(paths) > 50 else listed
+```
+Add `Tool("list_files", ListFiles, codebase.list_files)` to `code_tools`. On the indexed Ignite, `ignite/engine` lists 5 files and `tests/ignite` lists 50 and says that more were left out. Not in the reference code: two tools that overlap make a small model hesitate between them.
+:::
+
+## Stretch
+
+Count what the loop costs. For the run above, add up the input tokens of all turns, and compare with a single `/ask` for the same question.
+
+::: {.callout-tip collapse="true" title="Solution"}
+Add up the `in` column of the output. For the run with the larger model: 381 + 695 + 1,007 + 1,324 = 3,407 input tokens for a conversation that ended at 1,324. The single `/ask` read 1,626, and took 17 seconds instead of 75.
+:::
+
+## What changed in the project
+
+`atlas.llm`: `ToolSpec`, `ToolCall`, `tool_result`, `ChatRequest.tools`, the stop reason `tool_use`, in both providers; new `atlas/agent/` (`loop.py`, `codebase.py`); `atlas agent`; `tests/test_agent_loop.py`. Commit: `feat: Added a minimal agent loop with two read-only tools`.

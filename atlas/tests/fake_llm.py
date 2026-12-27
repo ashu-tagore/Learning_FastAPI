@@ -14,11 +14,23 @@ import httpx
 import httpx2
 
 
+def asks_for(*calls: tuple[str, dict[str, Any]], text: str = "") -> dict[str, Any]:
+    """A reply that asks for tools, as Ollama sends it: (name, arguments) for each."""
+    return {
+        "role": "assistant",
+        "content": text,
+        "tool_calls": [
+            {"id": f"call_{index}", "function": {"index": index, "name": name, "arguments": args}}
+            for index, (name, args) in enumerate(calls)
+        ],
+    }
+
+
 class FakeOllama:
     """Answers /api/chat like Ollama, with the replies a test queues."""
 
     def __init__(self) -> None:
-        self.replies: list[str] = []
+        self.replies: list[str | dict[str, Any]] = []
         self.requests: list[dict[str, Any]] = []
         # Status codes to answer with before the next reply, to exercise retries.
         self.failures: list[int] = []
@@ -29,7 +41,12 @@ class FakeOllama:
         self.requests.append(body)
         if self.failures:
             return httpx.Response(self.failures.pop(0), json={"error": "model is loading"})
-        text = self.replies.pop(0)
+        reply = self.replies.pop(0)
+        if isinstance(reply, dict):
+            counts = {"prompt_eval_count": 42, "eval_count": 7}
+            answer = {"message": reply, "done": True, "done_reason": self.done_reason, **counts}
+            return httpx.Response(200, json=answer)
+        text = reply
         counts = {"prompt_eval_count": 42, "eval_count": len(text.split())}
         final = {"done": True, "done_reason": self.done_reason, **counts}
         if not body["stream"]:

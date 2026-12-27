@@ -7,16 +7,26 @@ import anthropic
 import httpx
 import httpx2
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from atlas.llm import ChatRequest, ChatResult, LLMError, TextDelta, user
+from atlas.llm import (
+    ChatRequest,
+    ChatResult,
+    LLMError,
+    Message,
+    TextDelta,
+    ToolCall,
+    ToolSpec,
+    tool_result,
+    user,
+)
 from atlas.llm.calls import cost_usd, record
 from atlas.llm.claude import ClaudeChat
 from atlas.llm.ollama import OllamaChat
 from atlas.models import LlmCall
-from tests.fake_llm import FakeOllama, claude_message, claude_transport
+from tests.fake_llm import FakeOllama, asks_for, claude_message, claude_transport
 
 
 class Answer(BaseModel):
@@ -219,3 +229,109 @@ def test_claude_without_credentials_says_how_to_fix_it(monkeypatch: pytest.Monke
 
     with pytest.raises(LLMError, match="ANTHROPIC_API_KEY"):
         ClaudeChat(client=client).complete(request())
+
+
+# ---------- Tools (lesson 8.1) ----------
+
+
+class ReadLines(BaseModel):
+    path: str
+    first: int = Field(ge=1)
+
+
+READ_LINES = ToolSpec("read_lines", "Read lines of a file.", ReadLines)
+
+
+def test_ollama_is_given_the_tools_and_room_for_their_results(
+    local_chat: OllamaChat, ollama: FakeOllama
+) -> None:
+    ollama.replies.append(asks_for(("read_lines", {"path": "a.py", "first": 1})))
+
+    result = local_chat.complete(request(tools=(READ_LINES,)))
+
+    assert result.stop_reason == "tool_use"
+    assert result.tool_calls == (ToolCall("call_0", "read_lines", {"path": "a.py", "first": 1}),)
+    sent = ollama.requests[0]
+    assert sent["tools"][0]["function"]["name"] == "read_lines"
+    assert sent["tools"][0]["function"]["parameters"]["required"] == ["path", "first"]
+    # Ollama's default of 4,096 tokens would silently drop the start of the conversation.
+    assert sent["options"]["num_ctx"] == 16_384
+
+
+def test_ollama_reads_the_whole_exchange_back(local_chat: OllamaChat, ollama: FakeOllama) -> None:
+    call = ToolCall("call_0", "read_lines", {"path": "a.py", "first": 1})
+    asked = Message("assistant", "", tool_calls=(call,))
+    ollama.replies.append("It is empty.")
+
+    exchange = [user("What is in a.py?"), asked, tool_result(call, "(nothing)")]
+    local_chat.complete(ChatRequest(messages=exchange, tools=(READ_LINES,)))
+
+    function = {"name": "read_lines", "arguments": {"path": "a.py", "first": 1}}
+    assert ollama.requests[0]["messages"][1:] == [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"type": "function", "function": function}],
+        },
+        {"role": "tool", "tool_name": "read_lines", "content": "(nothing)"},
+    ]
+
+
+def claude_asks_twice() -> dict[str, Any]:
+    """Claude thinks, then asks for two tools in one reply."""
+    message = claude_message("", stop_reason="tool_use")
+    message["content"] = [
+        {"type": "thinking", "thinking": "", "signature": "signed-by-the-api"},
+        {"type": "tool_use", "id": "toolu_1", "name": "read_lines", "input": {"path": "a.py"}},
+        {"type": "tool_use", "id": "toolu_2", "name": "read_lines", "input": {"path": "b.py"}},
+    ]
+    return message
+
+
+def test_claude_gets_strict_tools_and_its_own_words_back_unchanged() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def respond(body: dict[str, Any], http: httpx2.Request) -> httpx2.Response:
+        seen.append(body)
+        is_first = len(seen) == 1
+        reply = claude_asks_twice() if is_first else claude_message("Both are empty.")
+        return httpx2.Response(200, json=reply)
+
+    chat = claude(respond)
+    asked = chat.complete(request(tools=(READ_LINES,)))
+    results = [tool_result(asked.tool_calls[0], "(nothing)")]
+    results.append(tool_result(asked.tool_calls[1], "no such file", is_error=True))
+    exchange = [user("What is an Engine?"), asked.as_message(), *results]
+    answer = chat.complete(ChatRequest(messages=exchange, tools=(READ_LINES,)))
+
+    assert (asked.stop_reason, answer.stop_reason) == ("tool_use", "end")
+    tool = seen[0]["tools"][0]
+    assert (tool["strict"], tool["input_schema"]["additionalProperties"]) == (True, False)
+    # Without its thinking blocks, exactly as sent, the API refuses to go on.
+    assert seen[1]["messages"][1] == {
+        "role": "assistant",
+        "content": claude_asks_twice()["content"],
+    }
+    # Both results in one user message: split over two, they teach it to ask one at a time.
+    blocks = seen[1]["messages"][2]["content"]
+    assert [(b["tool_use_id"], b["is_error"]) for b in blocks] == [
+        ("toolu_1", False),
+        ("toolu_2", True),
+    ]
+
+
+def test_claude_can_go_on_with_another_models_conversation() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def respond(body: dict[str, Any], http: httpx2.Request) -> httpx2.Response:
+        seen.append(body)
+        return httpx2.Response(200, json=claude_message("Empty."))
+
+    call = ToolCall("call_0", "read_lines", {"path": "a.py", "first": 1})
+    asked = Message("assistant", "", tool_calls=(call,))
+    exchange = [user("What is in a.py?"), asked, tool_result(call, "(nothing)")]
+    claude(respond).complete(ChatRequest(messages=exchange, tools=(READ_LINES,)))
+
+    assert seen[0]["messages"][1]["content"] == [
+        {"type": "tool_use", "id": "call_0", "name": "read_lines", "input": call.arguments}
+    ]

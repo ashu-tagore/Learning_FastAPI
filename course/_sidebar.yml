@@ -118,7 +118,7 @@ website:
       - section: "Part 8: AI engineering: Atlas Agents"
         href: part-8-atlas-agents/index.qmd
         contents:
-          []
+          - part-8-atlas-agents/01-what-an-agent-is.qmd
       - section: "Part 9: Scale and career"
         href: part-9-scale-and-career/index.qmd
         contents:
