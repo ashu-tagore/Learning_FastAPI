@@ -9,6 +9,7 @@
 ├── docs/context/           these documents
 ├── docs/design/            proposals for larger changes, before the code (lesson 9.2)
 ├── docs/postmortems/       what went wrong, why, and what changed (lesson 7.13)
+├── docs/images/            pictures for the README
 ├── course/                 Quarto site source (lessons as .qmd)
 ├── atlas/                  reference implementation (uv project)
 │   ├── src/atlas/          one package, grows by part
