@@ -45,4 +45,4 @@ Details are in [02-product.md](02-product.md).
 
 ## A note on the GSoC timeline
 
-GSoC applications usually open in early spring (verify dates on the official GSoC site). The course reaches agents late. The learner should **start contributing to PyTorch-Ignite by hand now**, in parallel with the course. Atlas becomes useful around Part 6; Atlas Agents around Part 8.
+Contributor applications for GSoC 2027 run from March 15 to 30; organizations are announced on February 18, and Ignite's participation isn't known before that (lesson 9.6). The course reaches agents late. The learner should **start contributing to PyTorch-Ignite by hand now**, in parallel with the course. Atlas becomes useful around Part 6; Atlas Agents around Part 8.

@@ -2,7 +2,7 @@
 
 A course that takes you from never having written code to building, running and operating a production AI backend, by building one real project that grows lesson by lesson.
 
-> Status: the course is being built. See the [roadmap](docs/context/05-roadmap.md) for what exists today.
+> Status: all 101 lessons are written. The [roadmap](docs/context/05-roadmap.md) has the history.
 
 ## What you will build
 
@@ -33,6 +33,7 @@ Full lesson list: [docs/context/04-curriculum.md](docs/context/04-curriculum.md)
 
 - **Read the course** on the course site (link added once GitHub Pages is live), or in `course/`.
 - **Write your own code** in your own repository, `my-atlas`, which you create in lesson 1.1.
+- **Build the capstone** from its spec in `courier/` (lesson 9.5), and don't open `courier/solution/` before yours works.
 - **Compare** with the reference implementation in `atlas/` at the matching checkpoint tag (`git checkout checkpoint-04`).
 
 ## Project documentation

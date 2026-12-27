@@ -1,0 +1,273 @@
+---
+title: "9.6 Telling your story"
+description: "Present your project so that a stranger understands it in a minute, make your first real contribution, and plan a GSoC application in your own words."
+---
+
+::: {.lesson-meta}
+Part 9 · Lesson 6 · About 6 hours, then a habit
+:::
+
+::: {.callout-tip title="Minimum path"}
+*The README* with its exercise, and *Contributing to Ignite*. If you want to apply for GSoC, read that section today: it has dates.
+:::
+
+::: {.callout-note title="Analogy: the label next to the painting"}
+In a museum, most visitors look at the label first: who, when, what it shows. Four lines. Then they decide whether to stay. The label doesn't make the painting better. But without it, many walk past a good one.
+
+You've been painting for a hundred lessons. Now you write the label.
+:::
+
+## The problem
+
+Somebody opens your repository: a mentor, a recruiter, a stranger with the same problem. They have ten other tabs open. They won't read your code first. They ask three questions, in this order:
+
+1. What is it?
+2. Does it work?
+3. How does this person think?
+
+Your code answers all three, but only after an hour. The README, a demo and a write-up answer them in a minute, three minutes and ten minutes.
+
+## Theory
+
+### Say what's yours
+
+You built Atlas in a course, with a reference solution next to it. Write that in the README. It's honest, and it's also clever: a reader who recognises the course and doesn't find a word about it will doubt everything else.
+
+Then show where you went further. That's what makes a project yours:
+
+- `courier`, which you built from a spec, without help (lesson 9.5).
+- Places where your code differs from the reference, and why.
+- Something you measured yourself, or a stretch exercise that you finished.
+
+### One claim, one proof
+
+"Scalable, robust and secure" says nothing, because anyone can write it. Compare:
+
+| Claim | With proof |
+|---|---|
+| Reliable event delivery | I killed the process in one case of ten: publishing after the commit lost 61 of 952 events, the outbox none |
+| Scalable architecture | One process answers about 180 requests a second, two about 370. Here is the test |
+| Well tested | The tests start the service, kill it at the worst moments, and count the emails |
+
+These numbers are from lessons 9.2, 9.3 and 9.5, on my machine. **Use your own.** Someone may ask how you measured them, and that's the best question you can get.
+
+### Limits are a strength
+
+End with what your project can't do. "The agent needs minutes for an issue on a laptop. The email service doesn't check addresses." Experienced readers look for this paragraph. It shows that you know where the edge is.
+
+## Diagram
+
+```{mermaid}
+flowchart LR
+    A[README<br/>1 minute] --> B[Demo<br/>3 minutes]
+    B --> C[Write-up<br/>10 minutes]
+    C --> D[Code and commits<br/>an hour]
+    D --> E[A conversation]
+```
+
+Each step only has to earn the next one.
+
+## In the project
+
+### The README
+
+Six parts, in this order. Answer the questions in your own words, with at most a few sentences each.
+
+| Part | The question it answers |
+|---|---|
+| The first sentence | What does it do, and for whom? No technology yet |
+| A picture | What does it look like when it works? One screenshot, or twenty seconds of screen recording |
+| Try it | Which commands start it, on a fresh computer? |
+| How it works | Which parts are there, and how does one request travel through them? One diagram |
+| Three decisions | What did you decide, what was the alternative, what did you measure? |
+| Limits, and what's yours | What can't it do? What came from the course? |
+
+An example of a first sentence. Before:
+
+> A FastAPI microservice backend with PostgreSQL, pgvector, Redis Streams, Docker and LLM agents.
+
+After:
+
+> Atlas helps newcomers find their way into an open-source project: it answers questions about the code, and shows the lines each answer comes from.
+
+The first is a shopping list. After the second, you know whether you want to read on. The list may come later.
+
+**Before you make a repository public**, look for secrets in its whole history, not only in today's files (lesson 7.10):
+
+```bash
+docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.30.1 git /repo --redact --no-banner
+```
+
+If it finds something, change that secret first. Deleting it isn't enough.
+
+### The demo
+
+Three minutes, one story. Not a tour of all tabs.
+
+| Time | What they see | What you say |
+|---|---|---|
+| 0:00 | The Issues tab | Who has the problem? "I want to help a project I don't know. Where do I start?" |
+| 0:30 | A question in the Ask tab, and its answer | "Each statement shows its lines." Click one |
+| 1:15 | The Runs tab, with a **finished** run | "It tried to reproduce the bug, in a sandbox without a network." |
+| 2:00 | The brief, and the field for the explanation | "I have to explain it in my own words before I get it. That's on purpose." |
+| 2:30 | One thing that doesn't work well | "Here it gets things wrong, and this is how I measure it" (lesson 6.8) |
+
+Three rules keep you out of trouble:
+
+- **Never wait for a model in front of people.** Start the run the day before.
+- **Practise three times with a clock.** The first time takes seven minutes.
+- **Record it.** On the day, the network will fail. A recording also goes into the README.
+
+### The write-up
+
+One page about *one* problem. Not "how I built Atlas", but "why my worker overwrote a finished job". You already have material: your postmortem (lesson 7.13), your design document (9.2), and the page about an outage (9.4).
+
+Go through these questions, and you have a draft:
+
+1. What did you see that you didn't understand?
+2. What did you believe at first, and why was it wrong?
+3. How did you find out? Show the command and the real output.
+4. What did you change, and what did you *not* change?
+5. What does it still not solve?
+
+Question 2 is the one most people leave out, and the one that readers remember.
+
+### Talking about it
+
+In an interview, you'll hear "tell me about a problem you solved". Take one from your write-ups. Two minutes: the situation, what was at stake, what *you* did, how it ended, with a number. Then stop, and let them ask. If you can answer three times "and why?" in a row, you know it well enough.
+
+## Contributing to Ignite
+
+Your project shows that you can build. A contribution shows that you can work with others, in code you didn't write, by rules you didn't make. Start small, and start now.
+
+1. **Be a user first.** Train a small model with Ignite, following its tutorials. You'll meet the first confusing sentence in the documentation soon. That's a contribution.
+2. **Set up the project** and run its checks before you change anything: `pre-commit run --all-files`, the tests of one area, `pyrefly check`. The commands are in every Issue Brief.
+3. **Choose one issue** (`good first issue` or `help wanted`). Read all of its comments. Is somebody working on it already?
+4. **Understand it.** Use Atlas to find the code and a reproduction. Then close Atlas, and explain the problem to somebody.
+5. **Write a comment** that you'd like to work on it, and what you plan. In your own words, two or three sentences.
+6. **Make the smallest change** that solves it, with a test. Extend an existing test if you can.
+7. **Open the pull request yourself**, and answer the review yourself. "I don't understand this comment, do you mean X?" is a good answer.
+
+### The rules about AI
+
+I read Ignite's rules again on 27 December 2026. They can change, so read [`CONTRIBUTING.md`](https://github.com/pytorch/ignite/blob/master/CONTRIBUTING.md) and [`AGENTS.md`](https://github.com/pytorch/ignite/blob/master/AGENTS.md) yourself, on the day you need them.
+
+- AI tools are allowed, but you must understand the code, and *you* are responsible for it.
+- Not accepted: AI-generated issues or descriptions of pull requests, automated submissions, and generated replies to reviewers.
+- Pull requests that break the rules are closed without a review.
+
+That's why Atlas ends with an explanation in your own words and has no button "create pull request". It isn't a missing feature.
+
+## Google Summer of Code
+
+In **Google Summer of Code** (GSoC), beginners work on an open-source project for a summer, with a mentor, and are paid a stipend. Projects take about 90, 175 or 350 hours. All facts here are from Google's pages for 2027, read on 27 December 2026. Look at the [timeline](https://developers.google.com/open-source/gsoc/timeline) again before you rely on a date.
+
+| When (2027) | What happens | What you do |
+|---|---|---|
+| Until February 18 | Organizations apply, Google chooses | Use Ignite, make first small contributions |
+| February 18 | The list of organizations is published | Check that Ignite is on it. Read its project ideas and its rules about AI |
+| February 18 to March 14 | Time for talking about ideas | Ask about one idea. Write a first version and ask for comments |
+| **March 15 to 30**, 18:00 UTC | Applications | Hand in early, improve until the deadline. It's never extended |
+| April 29 | Results | |
+| May 24 | Coding begins | |
+
+**Nobody knows yet whether Ignite takes part.** Plan with it, and have a second organization in mind. What you learn from contributing isn't lost in either case.
+
+**Can you apply?** You must be at least 18 when you register, allowed to work in the country where you live, and not live in a country under a US embargo. You must also be a student, or a beginner in open source. A few issues and pull requests (Google says fewer than ten) don't change that, and neither do contributions to a project that you joined to prepare for GSoC. You can hand in at most two proposals, and one can be accepted.
+
+### The proposal is yours
+
+This lesson contains no text for your proposal, and no assistant should write it either. Google's own answers say it plainly: don't use AI to write your proposal; it's obvious, and many mentors reject it immediately. Each organization also has its own rules.
+
+What you get here is questions. Answer them on paper, before you open an editor:
+
+1. **What is missing in the project**, and who notices it? Have you met the problem yourself?
+2. **What will exist at the end** that doesn't exist today? Which part is certain, and which only if there's time?
+3. **What happens in each week?** Where do reading, tests, documentation and mistakes have their place?
+4. **What have others done already?** Look for old issues and pull requests about it, and link them.
+5. **What's the riskiest part**, and what do you do if it fails?
+6. **What shows that you can do this?** Link your contributions, `courier`, and one write-up.
+7. **How many hours a week do you really have?** Name exams and holidays.
+
+If the organization has a template, use it exactly. Three to eight pages are enough. Too small a plan is a nuisance, says Google's guide, and an unfinished one is a disaster. So promise less, and finish it.
+
+### Until March
+
+| Weeks | Goal |
+|---|---|
+| Now to mid-January | Set up Ignite, run its tests, work through two tutorials. Your README |
+| To mid-February | One or two small contributions. Introduce yourself where the community talks |
+| February 18 to 28 | Read the ideas. Choose one or two, and ask one good question about each |
+| March 1 to 14 | A complete first version. Ask for comments, and give people a week |
+| March 15 to 25 | Hand in, improve, stop. Leave the last days for surprises |
+
+Two mistakes to avoid, both from Google's advice: a pull request as the very first contact, and messages to mentors on private channels such as LinkedIn. Use the channels the project names.
+
+## Trade-offs *(deep dive)*
+
+**One polished project or five small ones?** One. A reader looks at one anyway, and depth is rarer.
+
+**A public demo site?** It looks good while it works. It also costs attention: a broken demo is worse than none. Lesson 7.14 shows a free way. A recording never goes down.
+
+**Writing in public** feels like claiming to be an expert. You don't have to. "I didn't understand this, and here's what I found out" helps those who are one week behind you, and they are many.
+
+## Common mistakes
+
+- **A README that begins with the installation.** Nobody installs what they don't understand.
+- **"We" for things you did alone, "I" for things you did not.**
+- **Thirty technologies as badges.** Each one is an invitation to ask about it.
+- **A pull request on the first day,** with twenty files, without having asked.
+- **Waiting until the project is finished.** It never will be.
+
+## Check yourself
+
+**1.** An interviewer asks: "Did you build this yourself?" You followed this course. What do you say?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The truth, in two sentences: "I built it with a course that gives a design and a reference solution. The email service is my own, from a written spec, and I can show you where my version differs and why." Then offer to open any file. That you can explain it is worth more than having invented it.
+:::
+
+**2.** A mentor asks a question about your pull request, and you don't know the answer. An assistant would give you a good one in ten seconds. What now?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Use what you like to *understand* it: the code, the documentation, Atlas. Then write the reply yourself, and say what you're not sure about. In Ignite, a generated reply breaks the rules. And the mentor wants to know what *you* understand, because they'd like to work with you.
+:::
+
+**3.** Why does the demo show something that doesn't work well?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Everybody in the room knows that such systems make mistakes. If you show one yourself, together with how you measure it, people trust the rest. If they find it on their own, they start looking for more.
+:::
+
+## Exercise
+
+Write your README. Then give it to someone who writes software and doesn't know your project. Sit next to them and **say nothing** for five minutes. Note where they stop, scroll back, or ask.
+
+::: {.callout-tip collapse="true" title="How to know that it's good"}
+Close the README and ask them three things:
+
+- "What does it do?" Their sentence should be close to your first one.
+- "What was difficult about it?" They should name one of your three decisions.
+- "Would you know how to start it?" If they're unsure, follow your own commands in an empty folder, with a new database. Most READMEs fail here, on one forgotten variable.
+
+Change the README, not your explanation. You won't be sitting next to the next reader.
+:::
+
+## Stretch
+
+- Record the demo, and send it to one person with a single question: "At which second did you get bored?"
+- Review somebody else's open pull request, as a reader: does the description say why? Did you understand the test? You learn more about a project from ten reviews than from one change.
+- Read the write-up you'd be most afraid to publish. Publish that one.
+
+## What changed in the project
+
+Nothing in Atlas. In *your* repositories: a README, a demo, and a first page about one problem.
+
+This was the last lesson. In lesson 0.2, you opened a terminal, perhaps for the first time. Since then you've built a system that answers questions, survives crashes, forgets people when they ask, and is honest about what it doesn't know. You know why each part is there, because you've seen what happens without it.
+
+**Checkpoint 9.** Now build something that isn't in any course.
+
+**Sources** (read on 27 December 2026):
+
+- Google Summer of Code: [timeline](https://developers.google.com/open-source/gsoc/timeline), [questions and answers](https://developers.google.com/open-source/gsoc/faq), [guidance on AI tools](https://developers.google.com/open-source/gsoc/resources/ai_guidance), [guide to writing a proposal](https://google.github.io/gsocguides/student/writing-a-proposal), [presentation for 2027](https://developers.google.com/open-source/gsoc/resources/downloads/GSoC2027Presentation.pdf)
+- PyTorch-Ignite: [`CONTRIBUTING.md`](https://github.com/pytorch/ignite/blob/master/CONTRIBUTING.md) and [`AGENTS.md`](https://github.com/pytorch/ignite/blob/master/AGENTS.md)

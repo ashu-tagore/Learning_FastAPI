@@ -12,5 +12,5 @@ title: "Part 9: Scale and career"
 | 9.2 | [System design fundamentals: scaling, caching layers, partitioning, load balancing](02-system-design.qmd) | Load balancer, design doc |
 | 9.3 | [Services and events: splitting a service, the outbox pattern](03-services-and-the-outbox.qmd) | Outbox for run events |
 | 9.4 | [Case studies and interview practice](04-case-studies-and-interviews.qmd) |  |
-| 9.5 | Unguided capstone: build an email service for Atlas from a written spec *(coming soon)* | `courier/` service |
-| 9.6 | Telling your story: README, demo, write-up; contributing to open source; GSoC proposals *(coming soon)* | Portfolio |
+| 9.5 | [Unguided capstone: build an email service for Atlas from a written spec](05-capstone-courier.qmd) | `courier/` service |
+| 9.6 | [Telling your story: README, demo, write-up; contributing to open source; GSoC proposals](06-telling-your-story.qmd) | Portfolio |
