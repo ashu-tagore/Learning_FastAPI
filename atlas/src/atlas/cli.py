@@ -22,6 +22,7 @@ atlas fit --email ada@example.com --repo pytorch/ignite --limit 5
 atlas embed --repo pytorch/ignite
 atlas ask "How do I stop training early?" --repo pytorch/ignite
 atlas agent "Which handler saves checkpoints, and when?" --repo pytorch/ignite
+atlas mcp --repo pytorch/ignite
 atlas eval --cases ../evals/ignite.jsonl --thresholds ../evals/thresholds.json
 """
 
@@ -45,6 +46,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from atlas import answer, digest, evals, fit, issue_cache, storage, worker
 from atlas.agent.codebase import Codebase
 from atlas.agent.loop import code_tools, run_agent
+from atlas.agent.mcp_server import serve
 from atlas.config import Settings
 from atlas.embedding import embed_pending
 from atlas.events import EventStream
@@ -161,6 +163,9 @@ def build_parser() -> argparse.ArgumentParser:
     agent_parser.add_argument("question")
     agent_parser.add_argument("--repo", default=DEFAULT_REPO)
     agent_parser.add_argument("--max-turns", type=int, default=10)
+
+    mcp_parser = commands.add_parser("mcp", help="offer the agent's tools to an MCP client")
+    mcp_parser.add_argument("--repo", default=DEFAULT_REPO)
 
     eval_parser = commands.add_parser("eval", help="measure retrieval and answers (lesson 6.8)")
     # evals/ sits next to atlas/ in the course repository; commands run from atlas/.
@@ -638,6 +643,17 @@ def run_agent_command(args: argparse.Namespace) -> int:
     return 0 if result.stopped == "answered" else 1
 
 
+def run_mcp(args: argparse.Namespace) -> int:
+    """The same tools, for somebody else's agent, over standard input and output (8.2)."""
+    settings = Settings()
+    if settings.database_url is None:
+        open_database()  # prints the explanation
+        return 1
+    factory = sessionmaker(worker_engine(settings.database_url))
+    serve(code_tools(Codebase(factory, make_embeddings(settings), args.repo)))
+    return 0
+
+
 def run_eval(args: argparse.Namespace) -> int:
     session = open_database()
     if session is None:
@@ -885,6 +901,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return run_ask(args)
     if args.command == "agent":
         return run_agent_command(args)
+    if args.command == "mcp":
+        return run_mcp(args)
     if args.command == "eval":
         return run_eval(args)
     return run_issue_stats(args)

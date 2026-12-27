@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
 from atlas.agent.codebase import MAX_LINES, Codebase, ReadFile, SearchCodebase
-from atlas.agent.loop import Tool, run_agent
+from atlas.agent.loop import run_agent
+from atlas.agent.toolbox import Tool, ToolBox, ToolError
 from atlas.llm.ollama import OllamaChat
 from atlas.models import Document, Repo
 from atlas.storage import read_document
@@ -33,7 +34,7 @@ def test_the_model_sees_what_its_tools_returned(chat: OllamaChat, fake_ollama: F
     contents = {"red": "nothing", "blue": "a key"}
     look = Tool("look", Look, lambda wanted: contents[wanted.box])
 
-    result = run_agent(chat, [look], "Where is the key?")
+    result = run_agent(chat, ToolBox([look]), "Where is the key?")
 
     assert (result.stopped, result.answer) == ("answered", "The key is in the blue box.")
     seen = [m["content"] for m in fake_ollama.requests[1]["messages"] if m["role"] == "tool"]
@@ -45,7 +46,7 @@ def test_a_model_that_never_answers_is_stopped(chat: OllamaChat, fake_ollama: Fa
     fake_ollama.replies += [asks_for(("look", {"box": "red"})) for _ in range(10)]
     look = Tool("look", Look, lambda wanted: "nothing")
 
-    result = run_agent(chat, [look], "Where is the key?", max_turns=3)
+    result = run_agent(chat, ToolBox([look]), "Where is the key?", max_turns=3)
 
     assert (result.stopped, len(result.calls)) == ("out_of_turns", 3)
 
@@ -63,7 +64,7 @@ def test_a_tool_call_in_a_cut_off_reply_is_not_run(
 
     look = Tool("look", Look, look_inside)
 
-    result = run_agent(chat, [look], "Where is the key?")
+    result = run_agent(chat, ToolBox([look]), "Where is the key?")
 
     assert (result.stopped, opened) == ("cut_off", [])
 
@@ -109,6 +110,7 @@ def test_a_long_read_is_cut_and_a_wrong_path_says_what_to_do(codebase: Codebase)
     everything = codebase.read(ReadFile(path="engine.py", start_line=1, end_line=5000))
     assert len(everything.splitlines()) == MAX_LINES + 1
 
-    assert "no file ../.env" in codebase.read(ReadFile(path="../.env", start_line=1, end_line=9))
-    past_the_end = codebase.read(ReadFile(path="engine.py", start_line=900, end_line=950))
-    assert past_the_end == "engine.py has only 207 lines."
+    with pytest.raises(ToolError, match="no file ../.env"):
+        codebase.read(ReadFile(path="../.env", start_line=1, end_line=9))
+    with pytest.raises(ToolError, match="only 207 lines"):
+        codebase.read(ReadFile(path="engine.py", start_line=900, end_line=950))

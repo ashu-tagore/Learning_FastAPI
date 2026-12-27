@@ -1,0 +1,281 @@
+---
+title: "8.2 Designing tools: strict schemas, errors as data, MCP"
+description: "A tool is an interface for a reader that never saw your code and makes mistakes. Write names, schemas and descriptions for it, give it errors it can act on, cap what it gets back, and offer the same tools to other people's agents over MCP."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 2 · About 2.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Do "Errors are data" and the `ToolBox`. MCP is worth reading once, even if you never publish a server.
+:::
+
+::: {.callout-note title="Analogy: a form at a counter"}
+You hand in a form at a town hall. A good clerk says: "Box 4 is empty, I need your date of birth." You fill it in and you're done. A bad clerk throws the form away without a word. The worst one faints, and the building closes for the day.
+
+Lesson 8.1's agent has the third kind of clerk. A model that leaves out one argument crashes the program.
+:::
+
+## The problem
+
+A small local model was asked about some lines of a file. It picked the wrong tool, and gave it arguments that belong to the other one:
+
+```text
+search_codebase {"start_line": 20, "end_line": 60, "query": "ignite/handlers/terminate_on_nan.py"}
+```
+
+Replayed through the loop of lesson 8.1:
+
+```text
+pydantic_core._pydantic_core.ValidationError: 2 validation errors for SearchCodebase
+start_line
+  Extra inputs are not permitted [type=extra_forbidden, input_value=20, input_type=int]
+end_line
+  Extra inputs are not permitted [type=extra_forbidden, input_value=60, input_type=int]
+```
+
+The run is over, and everything it found is lost. Yet the message says exactly what is wrong. It just went to the wrong reader.
+
+## Theory
+
+### A tool is an interface
+
+You've designed interfaces for programs (an API, lesson 4.5) and for people. A model is a third kind of user. It sees *only* the name, the description and the schema. It can't open your code to see what you meant.
+
+What helps it:
+
+- **A name that says what it does.** `search_codebase`, not `query_db`. The model doesn't care where the data lives.
+- **A description that says when to use it**, what comes back, and what its limits are. "Returns at most 120 lines; ask again for the next part" saves a round.
+- **Few tools, with no overlap.** With two ways to do one thing, it has to guess.
+- **Arguments that can't be wrong.** A number with a minimum, a fixed list of choices, an example in the description. What the schema rules out needs no explanation.
+- **Results it can use in the next call.** `search_codebase` returns `path:start-end`, which is what `read_file` asks for.
+
+Descriptions steer behaviour more than you expect. `read_file` says "Use paths exactly as search_codebase returns them". Asked "What do lines 20 to 60 of `terminate_on_nan.py` do?", the small model therefore searched first, although it had the path already. With two vaguely described tools (`query_db`, `get`) it went straight to the file, but then forgot the path in another question. Neither is "the right prompt". The point is that you find such things only by watching real calls.
+
+### Strict schemas
+
+A schema in the request is a hint: the model usually follows it. **Strict** tools are a guarantee: the provider only lets the model write arguments that fit. Claude supports it with `strict: true` on the tool, and then every object needs `additionalProperties: false`. That's what `extra="forbid"` in our Pydantic models produces.
+
+Keep your own check anyway. Local models have no strict mode for tools, and no schema knows whether a file exists.
+
+### Errors are data
+
+There are two kinds of failure, and they need opposite treatment:
+
+| | The model can repair it | It can't |
+|---|---|---|
+| Examples | wrong tool name, missing argument, no such file | the database is gone, a bug in your tool |
+| What to do | send the message back as the tool's result, marked as an error | raise, as in any program |
+| Why | it reads the message and tries again | more turns would only cost money |
+
+A useful message says what is wrong *and what to do instead*: "There is no file ../.env. Use a path that search_codebase returned."
+
+### Results have a price
+
+Each result stays in the conversation and is sent again every turn (lesson 8.1). A tool that returns a 5,000-line file has made every later turn more expensive, and a small model has forgotten its task. So cut long results, and **say that you cut them**. Otherwise the model takes the part for the whole.
+
+### MCP: one plug for every agent
+
+Your tools now work in your agent. A colleague uses Claude Code, another an editor with its own agent. Without a standard, each pair of agent and tool needs its own glue.
+
+The **Model Context Protocol** (MCP) is that standard. An **MCP server** offers tools; an **MCP client** (the agent) asks for the list and calls them. The messages are JSON. They travel over HTTP, or over the server's standard input and output, when the client starts the server as a program on the same computer.
+
+```{mermaid}
+flowchart LR
+    A[Atlas's own agent] --> B[ToolBox<br/>checks, runs, explains]
+    C[Claude Code, an editor] -->|MCP over<br/>stdin and stdout| M[atlas mcp]
+    M --> B
+    B --> S[search_codebase]
+    B --> R[read_file]
+```
+
+MCP moves the calls. It doesn't make a tool safe or well described. That's still your work, and it happens in one place for everybody.
+
+## In the project
+
+### Red: every mistake gets an answer
+
+```python
+@pytest.mark.parametrize(
+    ("call", "says"),
+    [
+        (ToolCall("1", "lok", {}), "There is no tool named lok. The tools are: look."),
+        (ToolCall("1", "look", {"box": "red"}), "depth: Field required"),
+        (ToolCall("1", "look", {"box": "red", "depth": 0}), "depth: Input should be greater"),
+        (ToolCall("1", "look", {"box": "red", "depth": 1, "color": 2}), "color: Extra inputs"),
+        (ToolCall("1", "look", {"box": "missing", "depth": 1}), "The boxes are red and blue."),
+    ],
+)
+def test_a_mistake_is_explained_to_the_model(toolbox: ToolBox, call: ToolCall, says: str) -> None:
+    answer = toolbox.run(call)
+
+    assert says in answer.content
+    assert (answer.is_error, answer.answers) == (True, call)
+```
+
+And its opposite, which is as important: a `ConnectionError` in a tool must **not** become a message.
+
+```python
+def test_a_failure_the_model_cannot_repair_is_raised(toolbox: ToolBox) -> None:
+    with pytest.raises(ConnectionError):
+        toolbox.run(ToolCall("1", "look", {"box": "broken", "depth": 1}))
+```
+
+### The toolbox
+
+`atlas/agent/toolbox.py`. One method, and all the rules above are inside it:
+
+```python
+class ToolError(Exception):
+    """The tool couldn't do what was asked, and the model can do something about it."""
+
+
+class ToolBox:
+    def run(self, call: ToolCall) -> Message:
+        tool = self.tools.get(call.name)
+        if tool is None:
+            names = ", ".join(self.tools)
+            return failed(call, f"There is no tool named {call.name}. The tools are: {names}.")
+        try:
+            arguments = tool.arguments.model_validate(call.arguments)
+        except ValidationError as error:
+            return failed(call, explain(error))
+        try:
+            output = tool.run(arguments)
+        except ToolError as error:
+            return failed(call, str(error))
+        if len(output) > OUTPUT_CHARS:
+            output = output[:OUTPUT_CHARS] + "\n[cut off here: ask for less at a time]"
+        return tool_result(call, output)
+```
+
+`explain` turns Pydantic's error into one line. Its default text has links to documentation and types, which a model pays for and can't use. The call that crashed 8.1 now gives:
+
+```text
+The arguments are not valid. start_line: Extra inputs are not permitted; end_line: Extra inputs
+are not permitted
+```
+
+`failed` marks the message with `is_error`. Claude has a field for that; for Ollama the text has to say it.
+
+### The same tools over MCP
+
+`atlas/agent/mcp_server.py` uses the official `mcp` package. Two functions are the whole server, one for the list and one for a call:
+
+```python
+async def call_tool(
+    context: ServerRequestContext, params: types.CallToolRequestParams
+) -> types.CallToolResult:
+    call = ToolCall("mcp", params.name, params.arguments or {})
+    # The tools wait for a database and a model: on a thread, so the protocol goes on.
+    answer = await to_thread.run_sync(toolbox.run, call)
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=answer.content)],
+        is_error=answer.is_error,
+    )
+```
+
+The package also has a shorter way, with a decorator on each function. We don't use it, because our tools already have names, schemas and checks. Two descriptions of one tool would drift apart.
+
+A real client, started from a script, against the indexed Ignite:
+
+```text
+read_file {'path': 'ignite/metrics/cohen_kappa.py', 'start_line': 60, 'end_line': 64} is_error False
+ignite/metrics/cohen_kappa.py, lines 60-64 of 245
+   60      conf = torch.bincount(indices, minlength=num_classes**2)
+   61      conf = conf.reshape(num_classes, num_classes).to(dtype=double_dtype)
+   62
+   63      return _kappa_from_conf(conf, weights)
+   64
+
+read_file {'path': 'ignite/metrics/cohen_kappa.py', 'start_line': 1} is_error True
+The arguments are not valid. end_line: Field required
+
+read_file {'path': '../.env', 'start_line': 1, 'end_line': 5} is_error True
+There is no file ../.env. Use a path that search_codebase returned.
+```
+
+If you use Claude Code, this gives it Atlas's search:
+
+```bash
+claude mcp add --env DATABASE_URL="$DATABASE_URL" --transport stdio atlas -- uv run --directory "$PWD" atlas mcp --repo pytorch/ignite
+```
+
+One trap: with stdin and stdout as the wire, **a stray `print` breaks the protocol**. Logs must go to stderr.
+
+## Common mistakes
+
+- **Turning every exception into a tool result.** The model "retries" a dead database until its turns run out, and no alert fires.
+- **`"Error: invalid input"`.** Which input, and what would be valid?
+- **Cutting results silently.** The model concludes that the function isn't in the file.
+- **One tool per table, with the table's names.** Design for the task, not for the database.
+- **A tool with an argument nobody checks**, such as a path that goes straight to `open()`. Anything a model can write, someone can talk it into writing (lesson 8.8).
+- **Trusting any MCP server.** It runs on your computer with your rights, and its descriptions go into your model's prompt.
+
+## Check yourself
+
+**1.** `read_file` gets a path that doesn't exist. Message or exception? And when Postgres refuses the connection?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A message: the model can search for the right path. The refused connection is raised: no argument would fix it, and the program should fail loudly and try again later (lesson 8.3).
+:::
+
+**2.** Tools are strict, so arguments always fit the schema. Why validate again?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Not every provider has strict tools, and the calls may come from an MCP client you know nothing about. And a schema can't know facts such as whether a file has 300 lines.
+:::
+
+**3.** What does MCP add to safety?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Nothing. It carries calls and results in an agreed form. What a tool may do is decided in the tool.
+:::
+
+## Exercise
+
+Models often misspell a path by a little: `ignite/metrics/cohenkappa.py`. Make `read_file`'s error suggest up to three real paths that are close. Python's `difflib.get_close_matches` compares strings.
+
+::: {.callout-tip collapse="true" title="Solution"}
+Where `read_file` finds no document:
+
+```python
+def similar_paths(session: Session, repo: str, wanted: str) -> list[str]:
+    paths = session.scalars(select(Document.path).join(Repo).where(Repo.full_name == repo)).all()
+    return difflib.get_close_matches(wanted, paths, n=3)
+
+
+close = similar_paths(session, self.repo, wanted.path)
+hint = f"Did you mean {', '.join(close)}?" if close else "Use a path that search_codebase returned."
+raise ToolError(f"There is no file {wanted.path}. {hint}")
+```
+
+On Ignite, `ignite/metrics/cohenkappa.py` suggests the real `ignite/metrics/cohen_kappa.py` first, then the old copy under `ignite/contrib` and the test file. It reads every path of the repository, a few hundred strings, and only after a mistake.
+:::
+
+## Stretch
+
+Give the agent a way to say that a tool is missing: `report_missing_tool(what_i_needed)`, which only writes a log line. Why might this be the most useful tool you ever add?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+class MissingTool(BaseModel):
+    """Say what you needed and no tool could do. Then go on with the tools you have."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    needed: str = Field(min_length=5, max_length=300)
+
+
+def note_missing(wanted: MissingTool) -> str:
+    logger.info("tool missing", extra={"needed": wanted.needed})
+    return "Noted. Go on with the tools you have."
+```
+
+You learn what your users need from real work instead of guessing. Keep its text out of any decision: it's written by a model, and the model may be repeating what an issue told it to say. In Atlas's logs it would also need a second look, because only ids belong there (lesson 7.11).
+:::
+
+## What changed in the project
+
+New `atlas/agent/toolbox.py` (`Tool`, `ToolBox`, `ToolError`) and `atlas/agent/mcp_server.py`; `run_agent` takes a `ToolBox`; `atlas mcp`; the `mcp` package; `tests/test_agent_tools.py`. Commit: `feat: Added a tool registry that explains mistakes, and an MCP server`.

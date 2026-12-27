@@ -7,15 +7,12 @@ arguments. This loop runs the tool, adds what it returned to the conversation, a
 again, until the model answers instead of asking.
 """
 
-import inspect
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
-
-from pydantic import BaseModel
+from typing import Literal
 
 from atlas.agent.codebase import Codebase, ReadFile, SearchCodebase
-from atlas.llm import ChatProvider, ChatRequest, ChatResult, ToolSpec, tool_result, user
+from atlas.agent.toolbox import Tool, ToolBox
+from atlas.llm import ChatProvider, ChatRequest, ChatResult, user
 
 SYSTEM = """You investigate a software project's code to answer a question.
 Find facts with the tools; never answer from memory and never guess.
@@ -26,23 +23,13 @@ When you know the answer, reply in at most 120 words and name the files and line
 MAX_TOKENS = 4096
 
 
-@dataclass(frozen=True)
-class Tool:
-    name: str
-    # Its fields are the tool's arguments; its docstring is what the model reads to decide.
-    arguments: type[BaseModel]
-    run: Callable[[Any], str]
-
-    @property
-    def spec(self) -> ToolSpec:
-        return ToolSpec(self.name, inspect.getdoc(self.arguments) or "", self.arguments)
-
-
-def code_tools(codebase: Codebase) -> list[Tool]:
-    return [
-        Tool("search_codebase", SearchCodebase, codebase.search),
-        Tool("read_file", ReadFile, codebase.read),
-    ]
+def code_tools(codebase: Codebase) -> ToolBox:
+    return ToolBox(
+        [
+            Tool("search_codebase", SearchCodebase, codebase.search),
+            Tool("read_file", ReadFile, codebase.read),
+        ]
+    )
 
 
 @dataclass(frozen=True)
@@ -53,9 +40,8 @@ class AgentResult:
 
 
 def run_agent(
-    chat: ChatProvider, tools: list[Tool], question: str, max_turns: int = 10
+    chat: ChatProvider, toolbox: ToolBox, question: str, max_turns: int = 10
 ) -> AgentResult:
-    tools_by_name = {tool.name: tool for tool in tools}
     conversation = [user(question)]
     calls: list[ChatResult] = []
 
@@ -66,7 +52,7 @@ def run_agent(
                 messages=conversation,
                 system=SYSTEM,
                 max_tokens=MAX_TOKENS,
-                tools=tuple(tool.spec for tool in tools),
+                tools=toolbox.specs,
                 purpose="agent",
             )
         )
@@ -78,8 +64,6 @@ def run_agent(
         if reply.stop_reason != "tool_use":
             return AgentResult(reply.text, "cut_off", calls)
         for call in reply.tool_calls:
-            tool = tools_by_name[call.name]
-            output = tool.run(tool.arguments(**call.arguments))
-            conversation.append(tool_result(call, output))
+            conversation.append(toolbox.run(call))
 
     return AgentResult("", "out_of_turns", calls)

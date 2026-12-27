@@ -22,6 +22,7 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 | Files of a tracked repository | Its contributors | Links to files on the worker | Links are never followed; the worker has no signing key | `test_security.py` |
 | Repository name | An administrator | A path outside the clones folder | The `RepoFullName` type | `test_security.py` |
 | Issue and repository text, in prompts | Its authors | Prompt injection | Delimited as data; the model has no tools with side effects | Part 6, Part 8 |
+| `atlas mcp`, tool calls | An MCP client on the same computer | Reading files outside the index | Arguments checked; reads the index, never a disk; read-only tools | 8.2 |
 | Model output, in the browser | Indirectly, the above | A script that steals tokens | Text nodes only (6.7), and a content security policy | `test_security.py` |
 | Packages, images, actions | Their maintainers | Malicious or vulnerable versions | Lock file with hashes, pip-audit, Trivy, actions pinned by commit, read-only CI token | CI |
 

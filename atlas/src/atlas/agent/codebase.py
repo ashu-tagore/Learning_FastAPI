@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from atlas.agent.toolbox import ToolError
 from atlas.llm import EmbeddingProvider, LLMError
 from atlas.models import Chunk, Document, Repo
 from atlas.storage import search_chunks
@@ -83,9 +84,11 @@ class Codebase:
                 .where(Repo.full_name == self.repo, Document.path == wanted.path)
             )
             if document is None:
-                return f"There is no file {wanted.path}. Use a path that search_codebase returned."
+                raise ToolError(
+                    f"There is no file {wanted.path}. Use a path that search_codebase returned."
+                )
             if wanted.start_line > document.line_count:
-                return f"{wanted.path} has only {document.line_count} lines."
+                raise ToolError(f"{wanted.path} has only {document.line_count} lines.")
             last = min(
                 max(wanted.end_line, wanted.start_line),
                 wanted.start_line + MAX_LINES - 1,
