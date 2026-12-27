@@ -1,0 +1,356 @@
+---
+title: "9.4 Case studies and interview practice"
+description: "Three large outages, told by the people who had them, turn out to be mistakes you have already met in this course. Rebuild one in 40 lines, then practise the design interview: three problems against the clock, with a way to judge your own answer."
+---
+
+::: {.lesson-meta}
+Part 9 · Lesson 4 · About 3 hours, or one evening for each half
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read the first case and run its script, then do problem 1 with a real clock and a real pen. Problems 2 and 3 are worth more a week later than on the same evening.
+:::
+
+::: {.callout-note title="Analogy: how chess players train"}
+Strong chess players replay games of others. They cover the next move with a hand, choose one themselves, and only then look. A game in which somebody lost teaches more than one that was won.
+
+They also play against a clock, because knowing the right move after an hour doesn't help. The two exercises belong together: **replaying gives you patterns, and the clock teaches you to find them.** This lesson does both, with systems in place of chess games.
+:::
+
+## The problem
+
+You have built one system, and broken it carefully, in small and safe ways. Two things are missing.
+
+You haven't seen how the same mistakes look when they're a million times larger. And you know a lot that you've never said aloud. An interviewer asks "How would you design this?", you have 45 minutes, and everything you know tries to come out at once.
+
+## Theory
+
+### How to read about an outage
+
+Many companies publish what went wrong. Read the report of the company itself, not a summary: summaries drop the details that you could learn from. While reading, answer six questions:
+
+1. What **changed** just before? (Often something harmless.)
+2. What was **already wrong** before that? A weakness that waits for its day is called *latent*.
+3. Why did it **spread**?
+4. Why did the repair take **so long**?
+5. What did they **change** afterwards?
+6. **Where is this in my system?**
+
+The sixth is why you read it. Without it, you're only entertained.
+
+### What a design interview asks
+
+Nobody expects a finished system in 45 minutes. The interviewer wants to see how you think when things are unclear. One way to use the time:
+
+| Minutes | Do | Say, for example |
+|---|---|---|
+| 0 to 8 | Ask. What must it do, for how many, and what may be missing? | "May an event arrive twice?" |
+| 8 to 13 | Estimate (lesson 9.2) | "That's about 30 a second. One machine is enough." |
+| 13 to 23 | Draw the simplest thing that works, and follow one request through it | "The user clicks, then..." |
+| 23 to 40 | Go deep where it's difficult. Break it yourself | "What if this process dies here?" |
+| 40 to 45 | Sum up, and say what you'd watch and what you'd do next | "The weakest point is..." |
+
+Three habits do more than any knowledge:
+
+- **Say the choice and its price.** "I'd use a queue. The user then doesn't see the result at once, so we need a status."
+- **Break your own design before they do.** You have practised this since Part 5: kill it here, here and here.
+- **Say what you don't know.** "I haven't used Kafka. I know what a log with consumer groups does, from Redis Streams." This is an honest and a strong answer.
+
+## Three cases
+
+All three reports are by Amazon Web Services about its own outages. The links are at the end.
+
+### Case 1: the plan that came too late (DynamoDB, October 2025)
+
+DynamoDB is a database that a large part of AWS itself uses. Its address, a DNS name, points to a changing set of load balancers. One program, the *planner*, writes numbered plans of which balancers to use. Three independent *enactors* carry the plans out, so that one may fail.
+
+Cover the rest with your hand. Three processes, each applying the newest plan. What can go wrong? You know it from lesson 9.1.
+
+This happened: one enactor was unusually slow. It had checked that its plan was newer than the one in use, and then got stuck. Meanwhile the planner wrote many newer plans, and a second enactor applied one of them. Then the slow one went on and wrote its old plan over the new one. In the report's words, its check "was stale by this time".
+
+It's the chef who fell asleep. And it gets worse: the second enactor cleaned up, and deleted plans that were much older than its own. One of them was now in use. The name `dynamodb.us-east-1.amazonaws.com` pointed to nothing, and the automation couldn't repair it.
+
+You can rebuild it in 40 lines. The `yield` lets us decide who works when:
+
+```python
+"""Two processes apply numbered plans to a list of names. One of them is slow."""
+
+from collections.abc import Generator
+
+NAMES = ["a.example", "b.example", "main.example"]
+
+
+class NameServer:
+    def __init__(self) -> None:
+        self.plans = {1: ["10.0.0.1"], 2: ["10.0.0.2"], 9: ["10.0.0.9"]}
+        self.used = dict.fromkeys(NAMES, 1)
+
+    def look_up(self, name: str) -> list[str]:
+        return self.plans.get(self.used[name], [])
+
+    def delete_plans_older_than(self, number: int) -> None:
+        self.plans = {n: plan for n, plan in self.plans.items() if n >= number}
+
+
+def apply_plan(server: NameServer, number: int) -> Generator[None]:
+    """Stops at each `yield`, so that the script below decides who goes on."""
+    is_newer = number > max(server.used.values())
+    if not is_newer:
+        return
+    for name in NAMES:
+        yield
+        server.used[name] = number
+
+
+server = NameServer()
+slow = apply_plan(server, 2)
+next(slow)  # has checked that plan 2 is newer, and is delayed
+
+for _ in apply_plan(server, 9):
+    pass
+print("plan 9 applied:  ", server.look_up("main.example"))
+
+for _ in slow:
+    pass
+print("slow one woke up:", server.look_up("main.example"))
+
+server.delete_plans_older_than(9)
+print("after clean-up:  ", server.look_up("main.example"))
+```
+
+```text
+plan 9 applied:   ['10.0.0.9']
+slow one woke up: ['10.0.0.2']
+after clean-up:   []
+```
+
+Repair it before you read on. (The answer is in question 1 below.)
+
+**Why did it take so long?** DNS was right again after about two and a half hours. The whole event lasted more than fourteen. The system that manages the servers for new virtual machines holds a *lease* on each of them. During the outage, the leases ran out. Afterwards it tried to renew all of them at once, and there were so many that new leases ran out before the work was done. The report calls this "congestive collapse". Engineers had to slow down the incoming work, and there was no written procedure for it.
+
+And later that morning, health checks marked healthy load balancers as broken, so they were taken out of service. The engineers finally switched the automatic removal *off*. That's your nginx with `max_fails=1`, at the size of a data centre.
+
+| In the report | In this course |
+|---|---|
+| A check at the start, a write much later | Late workers, `finish_attempt` (9.1) |
+| A clean-up that deletes something in use | Retention that never touches unpublished events (9.3) |
+| Everyone comes back at once | Random waits between retries (5.1) |
+| Health checks remove what is healthy | The balancer (9.2) |
+
+### Case 2: more servers, less service (Kinesis, November 2020)
+
+Kinesis transports streams of events. Requests first reach a *front end* of many thousands of servers. Each of them knows where every stream lives, and talks to **every other front-end server** to keep this knowledge fresh. For each of the others, it has one thread of the operating system.
+
+AWS added a small number of servers. An hour or two later, errors began. Cover the rest: why would *more* servers cause an outage?
+
+With one server more, every existing server needs one thread more. The addition took all of them, at once, over the number of threads that the operating system allowed. They could no longer build their map of the streams, and couldn't route requests.
+
+Three details are worth remembering:
+
+- **The limit was invisible** until it was reached, by all servers together. There was no alarm on the number of threads. Afterwards there was.
+- **The first suspect was the wrong one.** There were so many kinds of errors that finding the cause took more than four hours. The new servers were removed as a precaution, but that didn't bring the others back.
+- **The restart took most of the day.** A starting server is busy building its map. Starting too many at once would have made them look unhealthy, and they would have been removed again. So they came back a few hundred per hour.
+
+Also, the team couldn't use its usual tool to tell customers about the outage. That tool needed Cognito for signing in, and Cognito needed Kinesis.
+
+Where is this in Atlas? In lesson 9.2, each API process opens up to 15 database connections. The sum is a limit that nobody sees, until the one process too many. That's why PgBouncer stands between them (7.7).
+
+### Case 3: a small typing mistake (S3, February 2017)
+
+S3 stores files, for AWS's customers and for many of AWS's own services. An engineer wanted to take a few servers of a billing system out of service, with a command from a written procedure. One input was wrong, and many more servers were removed, among them those that know where each file is.
+
+It would be easy to stop here: human error. The report doesn't. It asks better questions:
+
+- Why could the command remove so much, so fast? Now it works slowly, and refuses to go below the minimum that a system needs.
+- Why did recovery take more than four hours? These systems had to be restarted completely, and in the larger regions nobody had done this "for many years". Meanwhile they had grown enormously.
+- Why did customers see no message? The status page needed S3.
+
+**What you never practise, you can't do.** That's why Atlas's CI restores a backup on every push (7.6), and why the game day exists (7.15). And the command that deletes old data has a `--dry-run` (7.11).
+
+### What the three have in common
+
+None was caused by a hard algorithm, a rare machine or a stupid person. Each began with something routine: a plan, a few more servers, a maintenance command. The weakness had been there for years. And each time, the repair took longer than the damage, because **coming back is a different kind of work from running**, and nobody had measured it.
+
+## Practice
+
+Put a clock where you can see it. Take 45 minutes for each problem, a sheet of paper, and speak aloud, even if you're alone. Only then open the solution. It isn't *the* solution. Compare the reasons, not the boxes.
+
+### Problem 1: tell other people's servers
+
+> Teams want Atlas to call *their* server when a brief is ready. They register an address. There are 10,000 of them, and 200,000 events a day, each of interest to three addresses on average.
+
+::: {.callout-tip collapse="true" title="Questions you could have asked"}
+How late may a call be? (A minute is fine.) May it come twice? (Yes, if they can tell.) Does the order matter? (Within one run.) What if their server is down for a day? (Try for a day, then tell them.)
+:::
+
+::: {.callout-tip collapse="true" title="A solution"}
+**Estimate.** 600,000 calls a day. A fifth of them in the busiest hour makes 33 a second. That's little. But if one call in twenty waits ten seconds for an answer that never comes, then 33 x 0.05 x 10, about 17 calls, are waiting at any moment. **The difficulty isn't the volume. It's that the receivers are strangers.**
+
+**Simple version.** The outbox (9.3) has the event. A consumer looks up who wants it and writes one row per receiver: a *delivery*, with a status, attempts and the next time. Workers send them, as jobs with retries and growing, random waits (5.1).
+
+**Go deep.**
+
+- *One slow receiver blocks the others.* Limit how many calls to one address run at the same time, set a short timeout, and stop asking an address that has failed for an hour (the circuit breaker of 7.9).
+- *Is it really from us?* Sign each body with a secret per receiver, exactly as GitHub does for us (5.2). Send the event's id, so that they can recognise a copy.
+- *The address is an attack.* Somebody registers `http://localhost:6379` or an address inside our network, and our own server calls it. This is called *server-side request forgery*. Resolve the name, refuse private addresses, connect to exactly the address that was checked, and don't follow redirects.
+- *After a day without success*, stop, keep the deliveries, and tell the owner. Give them a button to send again.
+
+**Watch:** the age of the oldest delivery, and failures per receiver. **Weakest point:** after a long outage of ours, everything is sent at once. Send slowly.
+:::
+
+### Problem 2: what is everybody looking at?
+
+> Show the ten most viewed issues of the last 24 hours, over 1,000 projects. A million views a day.
+
+::: {.callout-tip collapse="true" title="Questions you could have asked"}
+Exact or roughly? (Roughly.) How fresh? (Five minutes.) What if we lose an hour of counts? (A pity, not a problem.) Should one person who clicks 1,000 times count 1,000 times? (No.)
+:::
+
+::: {.callout-tip collapse="true" title="A solution"}
+**The answers decide everything.** Roughly, five minutes old, and it may be lost: that's a job for Redis, not for Postgres.
+
+**Estimate.** 56 views a second in the busy hour. Even one database update per view would work. But a popular issue is a single row that everyone wants to change at once, so they'd wait for each other's locks.
+
+**Simple version.** One sorted set per hour (`ZINCRBY views:2026-12-27T14 1 issue-id`), which expires after 25 hours. Every five minutes, a job adds up the last 24 sets and stores the first ten. Everybody reads the stored ten.
+
+**Then measure.** I filled 24 sets with about 100,000 issues each. They took 190 MB, which is fine. Adding them up took **1.2 seconds**, which isn't: Redis does one thing at a time, so every rate limit and every cached search in Atlas would wait that long, every five minutes. Taking only the best 1,000 of each hour first (`ZRANGESTORE`), and adding up those, took 27 milliseconds in 25 steps, none longer than 3. The top ten were the same. An issue that is popular over the whole day is among the best 1,000 of some hours, and "roughly" was allowed.
+
+**Go deep.**
+
+- *The same person 1,000 times.* Count each user once per hour and issue: `SET seen:... NX` with an expiry (5.5). Without signing in, the address has to do, with its known weakness: a whole school is one address.
+- *The window jumps.* On the hour, a whole set drops out. Quarter-hour sets make the steps smaller, and there are four times as many.
+- *The number itself* isn't shown. Then nobody complains that it's wrong.
+
+**What you'd say no to:** Kafka and a stream processor. A million a day doesn't need them.
+:::
+
+### Problem 3: forget me, everywhere
+
+> A user deletes their account. Atlas now has several services, each with its own data. Everything about this person must be gone within 30 days, and you must be able to prove it.
+
+::: {.callout-tip collapse="true" title="Questions you could have asked"}
+Does the user have to wait? (No.) What about backups? (They count, 30 days.) What about a service that is down at that moment? What may the proof contain?
+:::
+
+::: {.callout-tip collapse="true" title="A solution"}
+**Estimate.** Perhaps a hundred a day. Volume is irrelevant. This is about never forgetting one.
+
+**Simple version.** Atlas deletes its own data at once, and in the same transaction writes the event `user.deleted` into the outbox. Each service deletes what it has, and reports back "done, user 7".
+
+**Go deep.**
+
+- *Who is missing?* An event says nothing about services that didn't hear it. So keep a table: one row per deletion and service, with the time it was confirmed. A daily job looks for rows without one, asks again, and raises an alert after some days. **You need a list of who has to answer. Without it, silence looks like success.**
+- *Twice, or late.* Deleting is idempotent. Harder: an older event "brief ready for user 7" arrives *after* the deletion, and a service stores data about the person again. It has to remember deleted ids for a while, or ask Atlas before it stores something.
+- *Backups* are not edited. They expire within 30 days, and after a restore, the list of deletions is applied again (7.11).
+- *The proof* contains a number and times. A name in the proof of deletion would be a mistake.
+- *The best answer* is to have less to delete: if services don't store the email address but ask for it, most of them have nothing (9.3).
+:::
+
+### Judge yourself
+
+One point for each "yes". Six or more is a good interview.
+
+- Did I ask at least three questions before drawing, and did an answer change my design?
+- Did I calculate something, and did the result decide something?
+- Did my first version work, and was it simple?
+- Did I follow one request from beginning to end?
+- Did I say what happens when a process dies, in at least two places?
+- Did I name the price of each choice?
+- Did I say no to something fashionable, with a reason?
+- Did I say how we'd notice that it's broken?
+
+### Short questions
+
+These come in the first ten minutes. Answer each in about a minute, with an example from Atlas. If you have to think, read the lesson again.
+
+| Question | Lesson |
+|---|---|
+| What happens between typing a URL and seeing the page? | 2.2, 2.3 |
+| When does an index *not* help? | 3.6, 7.3 |
+| Two users book the last seat at the same moment. What do you do? | 3.7 |
+| How do you store passwords, and why so slowly? | 4.7 |
+| When is `async` slower? | 4.17 |
+| How do you make a retry safe? | 4.16 |
+| Rename a column without stopping the site. | 7.7 |
+| The site is slow. What do you do first? | 7.8, 7.12 |
+| How do you test something that uses a language model? | 6.8, 8.9 |
+| What is prompt injection, and what really helps? | 6.1, 8.8 |
+
+## Trade-offs *(deep dive)*
+
+**Large systems are bad models.** AWS needs three enactors in three data centres. You don't. Learn from the report *why* they needed them, and copy only the reason.
+
+**Reports are written by the company.** They're careful, and leave things out. That's still far better than a guess by somebody who wasn't there. When you retell one, separate what the report says from what you conclude.
+
+**Memorised designs** are easy to recognise. An interviewer changes one condition ("now it may never arrive twice"), and the learned picture falls apart. Reasons survive this.
+
+**An interview isn't the job.** Nobody designs alone, in 45 minutes, without looking anything up. If it goes badly, it measured that afternoon.
+
+## Common mistakes
+
+- **Drawing at once.** The first box in minute one means that you're answering your own question.
+- **Naming products in place of properties.** "Kafka" isn't an answer. "A log that several consumers read at their own speed" is.
+- **Preparing for a billion users** when the interviewer said ten thousand.
+- **Silence.** What you think and don't say, nobody can value.
+- **Reading outages to feel superior.** You'd have made the same mistake. That's the point.
+
+## Check yourself
+
+**1.** How do you repair the script in case 1, and why isn't it enough to check once more before the loop?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Compare at each write, together with the write:
+
+```python
+if number > server.used[name]:
+    server.used[name] = number
+```
+
+```text
+plan 9 applied:   ['10.0.0.9']
+slow one woke up: ['10.0.0.9']
+after clean-up:   ['10.0.0.9']
+```
+
+A second check before the loop only makes the gap smaller. The process can be delayed after that one too. With real processes, comparing and writing must also be *one* operation: `UPDATE ... SET plan = 9 WHERE name = ... AND plan < 9`. And the clean-up should refuse to delete a plan that is in use, whatever its number is. One such protection would have been enough. Good systems have both.
+:::
+
+**2.** In the Kinesis case, how many threads does the whole front end need for *n* servers, and why does it help to use fewer, larger ones?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Each server has *n* - 1 threads, so together it's *n* x (*n* - 1). Twice as many servers need four times as many threads. The number per server depends only on how many servers there are. Half as many servers, each twice as large, need half as many threads each. The other cure is to split the front end into groups that know only each other. AWS announced both.
+:::
+
+**3.** An interviewer asks something you have never heard of. What do you say?
+
+::: {.callout-tip collapse="true" title="Answer"}
+"I don't know it. Can you tell me in one sentence what it does?" Then connect it to something you know: "So it's like a lease?" Working with an answer you've just got is much closer to the job than knowing it already. Guessing with a firm voice is the worst choice, because the next question will show it.
+:::
+
+## Exercise
+
+Choose a public report of an outage that isn't in this lesson. Take one written by the company itself. Answer the six questions on one page. The sixth decides: find a place in Atlas (or in another project of yours) with the same weakness, and either repair it or write down why it's acceptable.
+
+::: {.callout-tip collapse="true" title="How to know that it's good"}
+- Each fact can be found in the report, and your own conclusions are marked as yours.
+- The answer to "what changed?" is one sentence, without blame.
+- The sixth answer names a file and a line, not "we should be careful too".
+
+Keep the page. In lesson 9.6, you'll need two or three texts that show how you think, and this can be one of them.
+:::
+
+## Stretch
+
+- Do problem 1 again with another person as the interviewer. Give them the solution, and ask them to change one condition in the middle.
+- Rebuild the "congestive collapse" of case 1: 1,000 leases of 10 seconds each, and a worker that renews 50 a second. What happens after a break of a minute if it works on all of them in turn? What if it takes only as many as it can finish in time?
+- Read the postmortem you wrote in lesson 7.13 with the six questions. Which one did you not answer?
+
+## What changed in the project
+
+Nothing in Atlas. If the sixth question found something, that's your own change.
+
+**Sources** (read on 27 December 2026):
+
+- [Summary of the Amazon DynamoDB Service Disruption in the Northern Virginia (US-EAST-1) Region](https://aws.amazon.com/message/101925/), October 2025
+- [Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1) Region](https://aws.amazon.com/message/11201/), November 2020
+- [Summary of the Amazon S3 Service Disruption in the Northern Virginia (US-EAST-1) Region](https://aws.amazon.com/message/41926/), February 2017
