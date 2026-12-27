@@ -161,16 +161,18 @@ jobs:
         run: >-
           uv run atlas eval-agent --clone "$RUNNER_TEMP/ignite" --email ada@example.com
           --split "$SPLIT" --only "$CASE" --repeat "$REPEAT" --report "$RUNNER_TEMP/$CASE.json"
-      # The steps of every run: where the ideas for improvements come from (lesson 10.1).
+      # The steps of every run: where the ideas for improvements come from (lesson 10.1). Those of
+      # the tuning cases are in the log, too. Nobody should stumble over the held-out ones.
       - name: Save what the agent did
         if: always()
         env:
           PGPASSWORD: atlas-test-password
           CASE: ${{ matrix.id }}
-        run: >-
-          psql -h localhost -U atlas -At -c
-          "SELECT to_jsonb(run_steps) - 'provider_content' FROM run_steps ORDER BY run_id, ordinal"
-          > "$RUNNER_TEMP/$CASE.steps.jsonl"
+          SPLIT: ${{ needs.prepare.outputs.split }}
+        run: |
+          psql -h localhost -U atlas -At > "$RUNNER_TEMP/$CASE.steps.jsonl" -c \
+            "SELECT to_jsonb(run_steps) - 'provider_content' FROM run_steps ORDER BY run_id, ordinal"
+          if [ "$SPLIT" = tune ]; then cat "$RUNNER_TEMP/$CASE.steps.jsonl"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
