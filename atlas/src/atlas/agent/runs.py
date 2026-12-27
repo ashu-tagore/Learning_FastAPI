@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, selectinload
 from atlas.llm import ChatResult, Message, ToolCall
 from atlas.llm.calls import record
 from atlas.models import AgentRun, Issue, RunStep, User
+from atlas.untrusted import quoted
 
 UNFINISHED = ("queued", "running", "paused", "waiting_approval")
 
@@ -135,7 +136,8 @@ def create_run(session: Session, user_id: int, issue: Issue, limits: RunLimits) 
         raise NotIndexed
     labels = ", ".join(sorted(label.name for label in issue.labels)) or "none"
     body = issue.body[:BODY_CHARS].strip() or "(no description)"
-    task = f"Issue #{issue.number}: {issue.title}\nLabels: {labels}\n\n{body}"
+    text = quoted("issue", f"{issue.title}\nLabels: {labels}\n\n{body}")
+    task = f"Investigate issue #{issue.number}.\n\n{text}"
     run = AgentRun(
         user_id=user_id,
         repo_id=issue.repo_id,

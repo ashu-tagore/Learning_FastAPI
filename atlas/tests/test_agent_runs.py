@@ -138,7 +138,7 @@ def test_a_run_saves_every_step(
         (4, "model"),
         (5, "tool"),
     ]
-    assert run.steps[0].content.startswith("Issue #7: Boxes are empty")
+    assert run.steps[0].content.startswith("Investigate issue #7.\n\n<issue>\nBoxes are empty")
     spent = session.scalar(select(func.sum(LlmCall.input_tokens + LlmCall.output_tokens)))
     assert run.tokens_used == spent
 

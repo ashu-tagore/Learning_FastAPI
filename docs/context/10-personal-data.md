@@ -10,6 +10,7 @@ Everything Atlas knows about people, why, and when it goes (lesson 7.11). Update
 | Skills profile, issue scores | Ranking issues for the person | The account is deleted |
 | Saved issues, notes, conversations, feedback | The person's own work | They or their account are deleted |
 | Agent runs and every step in them | The person's own work, and a record of what was done for them | The account is deleted |
+| Agent runs, their steps, Issue Briefs, approvals with explanations | The person's own work, and what the agent did | The account is deleted |
 | Notifications, digests | Telling the person what changed | 90 days |
 | Refresh tokens (hashes) | Staying signed in, noticing theft | They expire (30 days) |
 | Idempotency keys, with a copy of the answer | Safe retries | 1 day |

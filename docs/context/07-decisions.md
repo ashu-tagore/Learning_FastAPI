@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D50. Against prompt injection: rules in code, prompts second (2026-12-27)
+**Decision:** we assume that the model obeys an attacker. An exact list of tools is tested, none has a way out, a run can't end before it has read code and run a script, no text by the model may contain a web address, and briefs are neutralised Markdown. Issues also stand between tags in prompts.
+**Why:** measured with an attack in an issue: tags and a warning stopped it in the fit score with `qwen3:8b` (0 of 5 obeyed), not with `qwen3:1.7b` (10 of 10), and not at all in the agent (4 of 4, with or without them).
+**Rejected:** a filter for suspicious words (there is always another wording); a second model as a guard (it reads the same text); hash chains for the history (too much for this data).
+
 ### D49. A run ends with a form, and a person has to explain it (2026-12-27)
 **Decision:** the model finishes with `submit_brief` or `report_not_actionable`. What can be checked is checked (files, lines, quotes, no code). The reproduction is copied from the sandbox step. One approval, at the end, takes an explanation of at least 100 characters without eight words in a row from the brief. The Markdown can be downloaded only after that.
 **Why:** Ignite requires that a contributor understands and can explain the task. Approvals during a run would be clicked away, and the sandbox makes steps harmless anyway.

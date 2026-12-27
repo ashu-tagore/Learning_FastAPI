@@ -5,7 +5,7 @@ from functools import lru_cache
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas.agent.briefs import BriefDraft, NotActionable, check_draft, reproduction_of
+from atlas.agent.briefs import BriefDraft, NotActionable, check_draft, check_report, reproduction_of
 from atlas.agent.codebase import Codebase, ProjectFiles, ReadFile, SearchCodebase
 from atlas.agent.runs import RunState
 from atlas.agent.toolbox import Tool, ToolBox, ToolError
@@ -58,9 +58,13 @@ def make_tools(
             check_draft(draft, files)
             return "Accepted. A person reads it now."
 
+        def report(reason: NotActionable) -> str:
+            check_report(reason, run, has_sandbox)
+            return "Noted."
+
         tools += [
             Tool("submit_brief", BriefDraft, submit),
-            Tool("report_not_actionable", NotActionable, lambda report: "Noted."),
+            Tool("report_not_actionable", NotActionable, report),
         ]
         return ToolBox(tools)
 
