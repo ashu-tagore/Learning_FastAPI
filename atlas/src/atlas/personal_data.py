@@ -18,6 +18,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
 from atlas.models import (
     AccountDeletion,
+    AgentRun,
     Base,
     Citation,
     Conversation,
@@ -28,6 +29,7 @@ from atlas.models import (
     Message,
     Notification,
     RefreshToken,
+    RunStep,
     User,
 )
 
@@ -91,6 +93,8 @@ def export_account(session: Session, user_id: int) -> dict[str, Rows]:
         exported[model.__tablename__] = _rows(
             session, _visible(model).where(model.message_id.in_(my_messages))
         )
+    my_runs = select(AgentRun.id).where(AgentRun.user_id == user_id)
+    exported["run_steps"] = _rows(session, _visible(RunStep).where(RunStep.run_id.in_(my_runs)))
     return exported
 
 

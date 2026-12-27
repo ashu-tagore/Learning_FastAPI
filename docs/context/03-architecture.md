@@ -91,13 +91,17 @@ flowchart LR
 
 ## Agent runs
 
-A run is a state machine stored in Postgres. The agent worker advances it one step at a time, so a crash or deploy resumes from the last completed step.
+A run is a state machine stored in Postgres. The agent worker advances it one step at a time, so a crash or deploy resumes from the last completed step. What comes next is never stored: it follows from the steps. Postgres is also the queue for runs (`FOR UPDATE SKIP LOCKED`, a lease of ten minutes); jobs stay in Redis. Limits per run: 15 turns, 200,000 tokens, 30 minutes of working time, 3 attempts per step; 3 unfinished runs per user.
 
 ```mermaid
 stateDiagram-v2
   [*] --> queued
   queued --> running
+  queued --> paused
   running --> running: tool step
+  running --> paused: finishes its step
+  paused --> queued: resumed
+  paused --> cancelled
   running --> waiting_approval: brief drafted
   running --> not_actionable: fails the bug bar
   running --> failed: error or budget exceeded
@@ -144,7 +148,7 @@ erDiagram
   agent_runs ||--o{ run_steps : made_of
   agent_runs ||--o| issue_briefs : produces
   agent_runs ||--o{ approvals : needs
-  agent_runs ||--o{ llm_calls : spends
+  run_steps |o--o| llm_calls : costs
 ```
 
 | Table | Key columns |
@@ -157,17 +161,17 @@ erDiagram
 | `saved_issues` | user_id, issue_id (composite key) |
 | `conversations`, `messages`, `citations`, `feedback` | chat history and ratings |
 | `jobs` | kind, payload, status, attempts, last_error (background job state) |
-| `agent_runs` | user_id, issue_id, status, iterations, token_budget, cost |
-| `run_steps` | run_id, ordinal, kind, tool_name, input, output, started_at, finished_at |
+| `agent_runs` | user_id, repo_id, issue_number, status, reason, turns, tokens_used, seconds_used and their limits, lease_until |
+| `run_steps` | run_id, ordinal (unique together), kind (task, model, tool), content, tool_name, arguments, tool_calls, provider_content, llm_call_id |
 | `approvals` | run_id, decision, explanation, decided_at |
 | `issue_briefs` | run_id, sections (JSON), markdown, repro_verified |
-| `llm_calls` | provider, model, purpose, tokens in/out, cost, latency_ms, run_id |
+| `llm_calls` | provider, model, purpose, tokens in/out, cost, latency_ms |
 
 Evaluation data is not in the database: cases, thresholds and hand grades are files in `evals/` (reviewed in pull requests like code), and each run writes a JSON report that CI keeps as an artifact (D30).
 
 ## Local development stack
 
-`docker compose up` starts: `api`, `worker`, `agent-worker`, `postgres` (with pgvector), `redis`, `seaweedfs` (S3-compatible object storage, `weed mini`), and optionally `ollama`. Since lesson 7.1 the Atlas processes run from one image (`atlas/Dockerfile`) as compose services under the `app` profile (`docker compose --profile app up -d --build`): `migrate` runs the migrations and exits, then `api`, `worker`, `scheduler` and `notifier` start. Plain `docker compose up -d` still starts only the backing services, for tests and the command line. Tests run against a real Postgres, not SQLite, because pgvector and full-text search are Postgres features.
+`docker compose up` starts: `api`, `worker`, `agent-worker`, `postgres` (with pgvector), `redis`, `seaweedfs` (S3-compatible object storage, `weed mini`), and optionally `ollama`. Since lesson 7.1 the Atlas processes run from one image (`atlas/Dockerfile`) as compose services under the `app` profile (`docker compose --profile app up -d --build`): `migrate` runs the migrations and exits, then `api`, `worker`, `scheduler`, `notifier` and `agent-worker` start. Plain `docker compose up -d` still starts only the backing services, for tests and the command line. Tests run against a real Postgres, not SQLite, because pgvector and full-text search are Postgres features.
 
 ## Production (Part 7)
 

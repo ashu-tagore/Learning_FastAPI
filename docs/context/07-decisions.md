@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D45. Our own agent loop, with every step a row in Postgres (2026-12-27)
+**Decision:** an agent run is its steps in `run_steps`, added once and never changed; the next step follows from them. One worker process takes one step at a time and saves it. Statuses change through a single conditional `UPDATE`. Runs are taken from Postgres directly. Tools go through one `ToolBox`, which answers a model's mistakes as data and raises everything else; `atlas mcp` offers the same tools to other agents.
+**Why:** killed with `kill -9`, a run goes on in another worker without repeating a step. Few long runs don't need a second queue, and the row exists anyway.
+**Rejected:** a hosted agent service or SDK tool runner (one provider only, and the loop is what the part teaches); a durable-execution framework (one kind of workflow doesn't justify it); a `next_step` column (a second truth); putting a run id on `llm_calls` (the step points at its call instead).
+
 ### D44. A game day, crashes that repair themselves, and limits kept on our side (2026-12-27)
 **Decision:** `atlas/drill/gameday.sh` breaks a running Atlas in one of six ways without saying which; it deletes nothing. Every service Atlas needs has `restart: on-failure`. The API gives the replica one second of silence, then leaves it alone for 30 seconds, and gives Redis half a second instead of five. `/metrics` asks the database how long the oldest job is overdue, and `JobsWaiting` (a ticket) fires on it.
 **Why:** in the first round, a replica that accepted connections and never answered held every list and search for ever: `statement_timeout` is kept by Postgres, which was what had frozen. A frozen Redis added 15 seconds to a search and ended the worker, which stayed dead, and no alert said so.

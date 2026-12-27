@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     # Embeddings for semantic search (lesson 6.4). Changing the model means re-embedding
     # everything, and a model with other dimensions needs a migration of the vector column.
     embedding_model: str = "nomic-embed-text"
+    # What one agent run may use (lesson 8.3). Copied into the run when it starts, so a
+    # change is for new runs only.
+    agent_max_turns: int = Field(default=15, ge=1)
+    agent_token_budget: int = Field(default=200_000, ge=1)
+    agent_max_minutes: int = Field(default=30, ge=1)
 
 
 class ApiSettings(Settings):

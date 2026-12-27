@@ -8,7 +8,7 @@ import base64
 import binascii
 import json
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, EmailStr, Field
 
@@ -270,6 +270,56 @@ class NoteOut(BaseModel):
     body: str
     created_at: datetime
     updated_at: datetime
+
+
+# ---------- Agent runs (lesson 8.3) ----------
+
+RunStatus = Literal["queued", "running", "paused", "done", "failed", "cancelled"]
+
+
+class RunCreate(BaseModel):
+    model_config = REQUEST_BODY
+
+    issue_id: int
+
+
+class RunOut(BaseModel):
+    id: int
+    repo: str
+    issue_number: int
+    issue_title: str
+    status: RunStatus
+    # Why it failed, for people.
+    reason: str | None
+    answer: str | None
+    turns: int
+    max_turns: int
+    tokens_used: int
+    token_budget: int
+    seconds_used: float
+    max_seconds: int
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class RunStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    ordinal: int
+    kind: Literal["task", "model", "tool"]
+    content: str
+    # What the model asked for: on its own step, and on the step of each tool.
+    tool_calls: list[dict[str, Any]] | None
+    tool_name: str | None
+    arguments: dict[str, Any] | None
+    is_error: bool
+    started_at: datetime
+    finished_at: datetime
+
+
+class RunDetail(RunOut):
+    steps: list[RunStepOut]
 
 
 # ---------- Errors ----------

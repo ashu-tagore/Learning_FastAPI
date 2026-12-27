@@ -41,6 +41,7 @@ from atlas.api.routes import (
     notes,
     notifications,
     repos,
+    runs,
     search,
     users,
     webhooks,
@@ -340,6 +341,7 @@ def create_app(
         notifications,
         digests,
         ask,
+        runs,
     ):
         app.include_router(module.router)
 

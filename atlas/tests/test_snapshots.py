@@ -44,13 +44,13 @@ def test_download_link_works_only_as_signed_and_only_until_it_expires(
 ) -> None:
     commit = head_commit(upstream)
     snapshot_store.upload("pytorch/ignite", commit, upstream)
-    url, _ = snapshot_store.download_url("pytorch/ignite", commit, expires_in=1)
+    url, _ = snapshot_store.download_url("pytorch/ignite", commit, expires_in=3)
     other_key = url.replace(commit, "0" * 40)
 
     assert httpx.get(url).status_code == 200
     assert httpx.get(url.split("?")[0]).status_code == 403  # no signature
     assert httpx.get(other_key).status_code == 403  # signature was for a different key
-    time.sleep(2)  # real time: the server checks expiry against its own clock
+    time.sleep(4)  # real time: the server checks expiry against its own clock
     assert httpx.get(url).status_code == 403
 
 

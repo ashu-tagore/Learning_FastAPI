@@ -19,6 +19,7 @@ from decimal import Decimal
 from sqlalchemy import create_engine, insert
 from sqlalchemy.orm import Session
 
+from atlas.agent.runs import RunLimits, create_run
 from atlas.models import (
     AccountDeletion,
     Chunk,
@@ -147,6 +148,7 @@ def seed(session: Session) -> None:
         )
     )
     session.add(Feedback(message_id=answer.id, rating="up"))
+    create_run(session, user.id, issue, RunLimits())
 
 
 if __name__ == "__main__":

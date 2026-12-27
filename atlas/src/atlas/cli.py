@@ -21,7 +21,8 @@ atlas llm-usage
 atlas fit --email ada@example.com --repo pytorch/ignite --limit 5
 atlas embed --repo pytorch/ignite
 atlas ask "How do I stop training early?" --repo pytorch/ignite
-atlas agent "Which handler saves checkpoints, and when?" --repo pytorch/ignite
+atlas agent 3991 --email ada@example.com --repo pytorch/ignite
+atlas agent-worker
 atlas mcp --repo pytorch/ignite
 atlas eval --cases ../evals/ignite.jsonl --thresholds ../evals/thresholds.json
 """
@@ -32,6 +33,7 @@ import json
 import logging
 import re
 import sys
+import textwrap
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -44,9 +46,11 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from atlas import answer, digest, evals, fit, issue_cache, storage, worker
+from atlas.agent import loop
 from atlas.agent.codebase import Codebase
-from atlas.agent.loop import code_tools, run_agent
+from atlas.agent.loop import AgentContext, code_tools
 from atlas.agent.mcp_server import serve
+from atlas.agent.runs import RunExists, RunLimits, TooManyRuns, claim_run, create_run
 from atlas.config import Settings
 from atlas.embedding import embed_pending
 from atlas.events import EventStream
@@ -56,7 +60,7 @@ from atlas.jobs import WorkerContext, create_job
 from atlas.llm import ChatProvider, ChatRequest, ChatResult, LLMError, TextDelta, user
 from atlas.llm.calls import cost_usd, make_chat, make_embeddings, record
 from atlas.logs import configure_logging
-from atlas.models import Issue, IssueFit, Job, LlmCall, Repo, User
+from atlas.models import AgentRun, Issue, IssueFit, Job, LlmCall, Repo, RunStep, User
 from atlas.notifier import run_notifier as run_notifier_loop
 from atlas.personal_data import apply_retention
 from atlas.queue import RedisQueue
@@ -159,10 +163,11 @@ def build_parser() -> argparse.ArgumentParser:
     ask_parser.add_argument("question")
     ask_parser.add_argument("--repo", default=DEFAULT_REPO)
 
-    agent_parser = commands.add_parser("agent", help="let a model look for the answer itself")
-    agent_parser.add_argument("question")
+    agent_parser = commands.add_parser("agent", help="investigate an issue and watch it here")
+    agent_parser.add_argument("issue_number", type=int)
+    agent_parser.add_argument("--email", required=True, help="whose run it is")
     agent_parser.add_argument("--repo", default=DEFAULT_REPO)
-    agent_parser.add_argument("--max-turns", type=int, default=10)
+    commands.add_parser("agent-worker", help="work on agent runs until stopped (lesson 8.3)")
 
     mcp_parser = commands.add_parser("mcp", help="offer the agent's tools to an MCP client")
     mcp_parser.add_argument("--repo", default=DEFAULT_REPO)
@@ -616,31 +621,82 @@ def run_ask(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_agent_command(args: argparse.Namespace) -> int:
-    """An agent in the terminal, showing every tool it asks for (lesson 8.1)."""
-    settings = Settings()
+def agent_context(settings: Settings) -> AgentContext | None:
     if settings.database_url is None:
         open_database()  # prints the explanation
-        return 1
+        return None
     factory = sessionmaker(worker_engine(settings.database_url))
-    codebase = Codebase(factory, make_embeddings(settings), args.repo)
-    try:
-        result = run_agent(make_chat(settings), code_tools(codebase), args.question, args.max_turns)
-    except LLMError as error:
-        print(f"atlas: {error}", file=sys.stderr)
-        return 1
-    with factory() as session, session.begin():
-        for call in result.calls:
-            record(session, call)
+    embedder = make_embeddings(settings)
+    return AgentContext(
+        factory,
+        make_chat(settings),
+        tools_for=lambda repo: code_tools(Codebase(factory, embedder, repo)),
+    )
 
-    for turn, reply in enumerate(result.calls, start=1):
-        asked = [f"{call.name} {json.dumps(call.arguments)}" for call in reply.tool_calls]
-        what = "; ".join(asked) or "answer"
-        cost = f"{reply.input_tokens} in, {reply.output_tokens} out"
-        print(f"{turn:>2}  {reply.latency_ms / 1000:>5.1f} s  {cost:<18}  {what}", file=sys.stderr)
-    print(result.answer)
-    print(f"stopped: {result.stopped}", file=sys.stderr)
-    return 0 if result.stopped == "answered" else 1
+
+def run_agent_worker() -> int:
+    ctx = agent_context(Settings())
+    if ctx is None:
+        return 1
+    configure_logging()
+    logging.getLogger("atlas").info("agent worker started")
+    loop.work(ctx, worker.stop_on_signals())
+    return 0
+
+
+def run_agent(args: argparse.Namespace) -> int:
+    """One run in the terminal, showing every step as it is saved (lesson 8.3)."""
+    settings = Settings()
+    ctx = agent_context(settings)
+    if ctx is None:
+        return 1
+    limits = RunLimits(
+        settings.agent_max_turns, settings.agent_token_budget, settings.agent_max_minutes * 60
+    )
+    with ctx.session_factory() as session, session.begin():
+        user_id = session.scalar(select(User.id).where(User.email == args.email.lower()))
+        issue = session.scalar(
+            select(Issue)
+            .join(Issue.repo)
+            .where(Repo.full_name == args.repo, Issue.number == args.issue_number)
+        )
+        if user_id is None or issue is None:
+            print("atlas: no such user, or no such issue in the database", file=sys.stderr)
+            return 1
+        try:
+            run_id = create_run(session, user_id, issue, limits).id
+        except (RunExists, TooManyRuns) as error:
+            print(f"atlas: {error.__doc__}", file=sys.stderr)
+            return 1
+        claim_run(session, run_id)
+
+    print(f"run {run_id}", file=sys.stderr)
+    shown = 0
+    goes_on = True
+    while goes_on:
+        goes_on = loop.take_step(ctx, run_id)
+        with ctx.session_factory() as session:
+            run = session.get_one(AgentRun, run_id)
+            for step in run.steps[shown:]:
+                print(step_line(step), file=sys.stderr)
+            shown = len(run.steps)
+    print(run.answer or run.reason)
+    print(
+        f"{run.status}: {run.turns} turns, {run.tokens_used:,} tokens, {run.seconds_used:.0f} s",
+        file=sys.stderr,
+    )
+    return 0 if run.status == "done" else 1
+
+
+def step_line(step: RunStep) -> str:
+    seconds = (step.finished_at - step.started_at).total_seconds()
+    if step.kind == "tool":
+        what = f"{step.tool_name} {json.dumps(step.arguments)}"
+        what += " -> error" if step.is_error else f" -> {len(step.content):,} characters"
+    else:
+        asked = ", ".join(call["name"] for call in step.tool_calls or [])
+        what = f"asks for {asked}" if asked else textwrap.shorten(step.content, 80)
+    return f"{step.ordinal:>3}  {step.kind:<5}  {seconds:>6.1f} s  {what}"
 
 
 def run_mcp(args: argparse.Namespace) -> int:
@@ -900,7 +956,9 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "ask":
         return run_ask(args)
     if args.command == "agent":
-        return run_agent_command(args)
+        return run_agent(args)
+    if args.command == "agent-worker":
+        return run_agent_worker()
     if args.command == "mcp":
         return run_mcp(args)
     if args.command == "eval":

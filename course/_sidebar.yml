@@ -120,6 +120,7 @@ website:
         contents:
           - part-8-atlas-agents/01-what-an-agent-is.qmd
           - part-8-atlas-agents/02-designing-tools.qmd
+          - part-8-atlas-agents/03-durable-runs.qmd
       - section: "Part 9: Scale and career"
         href: part-9-scale-and-career/index.qmd
         contents:

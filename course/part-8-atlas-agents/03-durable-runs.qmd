@@ -1,0 +1,320 @@
+---
+title: "8.3 Durable runs: a state machine in Postgres, the agent worker, pause and cancel"
+description: "An agent works for minutes, and processes die. Save every step as a row, let any worker go on from the last one, and let the user pause, resume or cancel. Then kill the worker with kill -9 and watch nothing get lost."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 3 · About 3.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Do the two tables, `take_step` and `change_status`, then the `kill -9` experiment. The limits can wait until a run costs you money.
+:::
+
+::: {.callout-note title="Analogy: the shift book in a hospital"}
+A patient stays for days. No nurse does. So nothing important lives in a nurse's head: every measurement and every pill goes into the book, with the time. The next shift opens the book and knows what was done and what comes next.
+
+If a nurse faints in the corridor, at most one thing is uncertain: whatever they were doing at that moment.
+
+An agent run is the patient. Workers are nurses. This lesson writes the book.
+:::
+
+## The problem
+
+`atlas agent` keeps the conversation in a Python list. Run it for ten minutes, then deploy a new version, close the laptop, or run out of memory. The list is gone, and so is the money.
+
+There's more that a list can't do:
+
+- The user started the run in a browser. The API can't answer a request for ten minutes (lesson 5.1), so another process does the work. How does the user see it?
+- The user sees it going the wrong way. How do they stop it?
+- It asks one more question for ever. Who stops it when nobody is looking?
+
+## Theory
+
+### The steps are the state
+
+What does a run consist of? A task, replies of the model, results of tools. In that order, and nothing already said ever changes. So store exactly that:
+
+- `agent_runs`: one row per run, with its status, its limits and what it has used.
+- `run_steps`: one row per step, numbered, **added once and never changed**.
+
+What comes next isn't stored. It *follows* from the steps. The last reply asked for two tools and one has a result? Run the other one. All have results? Ask the model. Any process that can read the rows can go on. That's the whole trick of durable execution.
+
+The rows do a second job. Lesson 3.5 promised a trail of everything an agent did. This is it.
+
+### Which changes are allowed
+
+The status is a **state machine**: a fixed list of states, and of the changes between them. Everything not on the list is refused.
+
+```{mermaid}
+stateDiagram-v2
+    [*] --> queued
+    queued --> running: a worker takes it
+    queued --> paused
+    running --> paused: the user pauses
+    paused --> queued: the user resumes
+    running --> done
+    running --> failed: a limit, a broken tool
+    queued --> cancelled
+    running --> cancelled
+    paused --> cancelled
+```
+
+Two people act on a run at the same moment: the user cancels while the worker finishes. "Read the status, then write the new one" goes wrong here (lesson 3.7). One `UPDATE` with the condition inside can't.
+
+### Pausing doesn't interrupt
+
+You can't pause a model in the middle of a reply. Pausing means: don't *start* another step. The step in progress still arrives. What should happen to it?
+
+- After a **pause**, keep it. It's done, it's paid for, and the run will need it.
+- After a **cancel**, throw it away. The run is over.
+
+### At least once, again
+
+A worker takes a run and dies. Who notices? The same answer as for jobs (lesson 5.1): a **lease**. The worker holds the run until a time in the future, and moves that time with every step. When it stops doing so, the run is free.
+
+The dangerous case is a worker that isn't dead, only slow. Its lease ends, a second worker takes over, both finish step 7. The database decides: `UNIQUE (run_id, ordinal)` lets only one step 7 in.
+
+A tool that was running when the worker died runs again. That's *at least once*. It's harmless here, because our tools only read, or run in a sandbox that is thrown away. The stretch is about tools that aren't harmless.
+
+### Limits belong to the program
+
+| Limit | Stops |
+|---|---|
+| Turns (15) | a model that searches for ever |
+| Tokens (200,000) | long results, read again each turn |
+| Working time (30 minutes) | a slow model that keeps a worker busy |
+| Attempts (3 per step) | a broken tool, tried for ever |
+| Unfinished runs per user (3) | one person who fills the queue |
+
+Working time counts only steps. A run that was paused overnight hasn't used any.
+
+### Do you need a framework for this?
+
+Products such as Temporal make any program durable: they record each step and replay them after a crash. That's worth it with many kinds of long workflows. We have one, with one kind of step. Two tables that everybody on the team can read are the simpler system. Know the names; reach for them when your second and third workflow need timers, branches and compensation.
+
+## In the project
+
+### Red: the second worker
+
+A worker takes two steps and vanishes. A new one, with nothing in memory, must finish, and must not repeat anything:
+
+```python
+def test_another_worker_goes_on_where_the_first_one_stopped(
+    ctx: AgentContext, session: Session, fake_ollama: FakeOllama, boxes: Boxes
+) -> None:
+    fake_ollama.replies += [
+        asks_for(("look", {"box": "red"}), ("look", {"box": "blue"})),
+        "Both are empty.",
+    ]
+    run_id = start_run(session)
+    claim_run(session)
+    take_step(ctx, run_id)  # the model asks for two boxes
+    take_step(ctx, run_id)  # the red one; then this worker dies
+
+    second = make_context(ctx.session_factory, fake_ollama, boxes)
+    advance(second, run_id, GO_ON)
+
+    assert boxes.opened == ["red", "blue"]  # nothing twice
+    seen = [m["content"] for m in fake_ollama.requests[1]["messages"] if m["role"] == "tool"]
+    assert seen == ["red is empty", "blue is empty"]
+    assert run_now(session, run_id).status == "done"
+```
+
+And one test for the whole table of states: six current statuses times five changes. It checks that exactly the listed ones happen. Thirty cases, eight lines.
+
+### One place for each rule
+
+`atlas/agent/runs.py` knows the tables. The state machine is a dictionary and one statement:
+
+```python
+# From which statuses each change may start. Any other is refused.
+ALLOWED_FROM = {
+    "queued": ("paused",),
+    "paused": ("queued", "running"),
+    "cancelled": UNFINISHED,
+    # Also when paused: the step in progress at that moment may turn out to be the last.
+    "done": ("running", "paused"),
+    "failed": ("running", "paused"),
+}
+```
+
+```python
+changed = session.scalar(
+    update(AgentRun)
+    .where(AgentRun.id == run_id, AgentRun.status.in_(ALLOWED_FROM[status]))
+    .values(status=status, reason=reason, ...)
+    .returning(AgentRun.id)
+)
+return changed is not None
+```
+
+`claim_run` takes the oldest waiting run, or one whose lease is over, with `FOR UPDATE SKIP LOCKED`: a second worker doesn't wait for the first one's choice, it takes the next. **Postgres is the queue here**, not Redis. Runs are few and long, the row has to exist anyway, and asking every two seconds costs nothing. Jobs stay in Redis.
+
+What comes next is a property of the loaded run:
+
+```python
+@property
+def unanswered(self) -> list[ToolCall]:
+    """Tools the model asked for that have no result yet: the next things to do."""
+    answered = {message.answers.id for message in self.conversation if message.answers}
+    last_reply = next(m for m in reversed(self.conversation) if m.role != "tool")
+    return [call for call in last_reply.tool_calls if call.id not in answered]
+```
+
+### One step
+
+The loop of 8.1 becomes a function that does *one* thing and saves it (`atlas/agent/loop.py`):
+
+```python
+def take_step(ctx: AgentContext, run_id: int) -> bool:
+    """Do the next thing and save it. Returns whether there is more to do."""
+    with ctx.session_factory() as session:
+        state = load_run(session, run_id)
+    if state is None or state.status != "running":
+        return False
+
+    problem = state.used_up
+    if state.attempts > MAX_ATTEMPTS:
+        problem = f"The same step failed {MAX_ATTEMPTS} times."
+    if problem is not None:
+        with ctx.session_factory() as session, session.begin():
+            change_status(session, run_id, "failed", problem)
+        return False
+
+    waiting = state.unanswered
+    if waiting:
+        started = time.monotonic()
+        result = ctx.tools_for(state.repo).run(waiting[0])
+        with ctx.session_factory() as session, session.begin():
+            add_step(session, state, result, time.monotonic() - started)
+        return True
+    return _ask_the_model(ctx, state)
+```
+
+Read it as three transactions with the slow part between them: load, *work*, save. No transaction is open while the model writes for a minute (lesson 7.4). The status is read again before every step, so a pause or cancel works within one step, without any signal between processes.
+
+`add_step` also adds the tokens and the time to the run, in the same transaction as the step. Steps without cost, or cost without a step, can't exist.
+
+### Two kinds of failure, two layers
+
+Lesson 8.2 sorted failures: what the model can repair is a message. The rest arrives here as an exception. The worker logs it and gives the run back for 30 seconds later. After three failures of the *same* step, the run fails with a reason a person can read.
+
+### The API writes wishes
+
+```bash
+curl -X POST localhost:8000/runs -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"issue_id": 1}'
+```
+
+`POST /runs` inserts a row and answers `201` at once. `POST /runs/{id}/pause`, `resume` and `cancel` call `change_status`, and answer `409 wrong_status` if the change isn't allowed. The API never runs an agent, and in Compose only `agent-worker` does. That matters in the next lesson, when it gets a power that the API must never have.
+
+## Kill it
+
+An issue, a worker, and `kill -9` (no chance to clean up) as soon as three steps exist:
+
+```text
+killed after steps: 3
+ status  | turns | tokens_used | leased
+---------+-------+-------------+--------
+ running |     1 |         472 | t
+
+ ordinal | kind  |    tool_name
+---------+-------+-----------------
+       0 | task  |
+       1 | model |
+       2 | tool  | search_codebase
+```
+
+The run says `running`, and nobody is running it. That's what the lease is for: ten minutes after the last step it's free. (To not wait, I ended the lease by hand: `UPDATE agent_runs SET lease_until = now()`.) A new worker:
+
+```text
+ ordinal | kind  |    tool_name    | seconds
+---------+-------+-----------------+---------
+       0 | task  |                 |     0.0
+       1 | model |                 |     5.3
+       2 | tool  | search_codebase |     0.3
+       3 | model |                 |    13.4
+
+done, 2 turns, 1353 tokens, 19.0 s of working time
+```
+
+Steps 1 and 2 weren't repeated. Why ten minutes? The lease has to be longer than the slowest step, and a model may take five. A worker that is stopped politely (SIGTERM, as in a deploy) doesn't make anyone wait: it hands the run over at once.
+
+The answer itself was poor. The small model named the right file, `ignite/metrics/rec_sys/hitrate.py`, and then wrote that it's "unclear why the crash occurs", after one search and without reading the file. Durable isn't clever. Better questions (8.5), running code (8.6) and measuring (8.9) are for that.
+
+## Common mistakes
+
+- **Saving at the end.** The one moment a crash can't wait for.
+- **Storing "next step" next to the steps.** Two truths, and one day they differ.
+- **`if run.status == "running": run.status = "cancelled"`.** Between the two, somebody finished it.
+- **A lease shorter than the slowest step.** Two workers do the same work, all day.
+- **Limits only in the prompt.** "Use at most five searches" is a wish.
+- **Holding a transaction open for the whole run.** Nothing is visible until the end, and Postgres can't clean up (lesson 7.4).
+
+## Check yourself
+
+**1.** A worker dies after the tool ran, but before the step was saved. What happens?
+
+::: {.callout-tip collapse="true" title="Answer"}
+When the lease ends, another worker loads the run, finds the call without a result, and runs the tool again. At least once. Fine for a tool that only reads.
+:::
+
+**2.** Why does `ALLOWED_FROM["done"]` contain `paused`?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The user pauses while the model writes its last reply. That reply is kept, and it says the work is finished. Leaving the run paused would make the user resume it only to be told that there's nothing left to do.
+:::
+
+**3.** The first worker was only slow. It comes back and wants to save step 7, which the second one has already saved. What stops it?
+
+::: {.callout-tip collapse="true" title="Answer"}
+`UNIQUE (run_id, ordinal)`. The insert fails, `add_step` raises `RunTaken`, the transaction is rolled back together with the added cost, and that worker leaves the run alone.
+:::
+
+## Exercise
+
+Where does the time go? Write one SQL query that shows, over all runs, the number of steps, the total seconds and the share of all time, for the model and for each tool.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT coalesce(tool_name, kind) AS step,
+       count(*) AS steps,
+       round(sum(extract(epoch FROM finished_at - started_at)), 1) AS seconds,
+       round(100 * sum(extract(epoch FROM finished_at - started_at))
+             / sum(sum(extract(epoch FROM finished_at - started_at))) OVER ()) AS percent
+FROM run_steps
+WHERE kind <> 'task'
+GROUP BY 1
+ORDER BY seconds DESC;
+```
+
+After the run above:
+
+```text
+      step       | steps | seconds | percent
+-----------------+-------+---------+---------
+ model           |     2 |    18.7 |      99
+ search_codebase |     1 |     0.3 |       1
+```
+
+`sum(sum(...)) OVER ()` is a window function over the groups (lesson 3.3). Making the search twice as fast would be a waste of an afternoon.
+:::
+
+## Stretch
+
+Suppose a tool sends an email to the user. The worker dies after sending and before saving. How do you avoid the second email?
+
+::: {.callout-tip collapse="true" title="Solution"}
+Give every call a name that is the same in both attempts, and let the receiver refuse the second one: an idempotency key (lesson 4.16). The run id and the number of the step are such a name:
+
+```python
+key = f"run-{state.id}-step-{len(state.conversation)}"
+email_provider.send(to=user.email, text=text, idempotency_key=key)
+```
+
+If the provider has no such key, choose which mistake you prefer. Save "about to send" first, and after a crash don't send again: sometimes no email. Or send first: sometimes two. There's no third way from your side alone. Lesson 9.3 meets this problem again.
+:::
+
+## What changed in the project
+
+Tables `agent_runs` and `run_steps` (migration 0017); new `atlas/agent/runs.py` and `atlas/api/routes/runs.py`; `atlas/agent/loop.py` works in single steps; `atlas agent ISSUE --email` starts a run and shows it, `atlas agent-worker` works on all; the Compose service `agent-worker`; settings `AGENT_MAX_TURNS`, `AGENT_TOKEN_BUDGET`, `AGENT_MAX_MINUTES`; the account export includes steps; `tests/test_agent_runs.py`. Commit: `feat: Added durable agent runs with pause, resume and cancel`.

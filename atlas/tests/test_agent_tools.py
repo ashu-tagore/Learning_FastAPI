@@ -5,12 +5,9 @@ from mcp import Client
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field
 
-from atlas.agent.loop import run_agent
 from atlas.agent.mcp_server import make_server
 from atlas.agent.toolbox import OUTPUT_CHARS, Tool, ToolBox, ToolError
 from atlas.llm import ToolCall
-from atlas.llm.ollama import OllamaChat
-from tests.fake_llm import FakeOllama, asks_for
 
 
 class Look(BaseModel):
@@ -64,20 +61,6 @@ def test_a_huge_result_is_cut_and_says_so(toolbox: ToolBox) -> None:
     too_long = toolbox.run(ToolCall("1", "look", {"box": "red", "depth": OUTPUT_CHARS * 10}))
     assert len(too_long.content) < OUTPUT_CHARS + 100
     assert too_long.content.endswith("[cut off here: ask for less at a time]")
-
-
-def test_an_agent_recovers_from_its_own_mistake(toolbox: ToolBox, fake_ollama: FakeOllama) -> None:
-    fake_ollama.replies += [
-        asks_for(("open_box", {"box": "red"})),
-        asks_for(("look", {"box": "red", "depth": 3})),
-        "It says xxx.",
-    ]
-    chat = OllamaChat("fake-chat", transport=fake_ollama.transport())
-
-    result = run_agent(chat, toolbox, "What is in the red box?")
-
-    assert (result.stopped, result.answer) == ("answered", "It says xxx.")
-    assert "no tool named open_box" in fake_ollama.requests[1]["messages"][-1]["content"]
 
 
 def said(result: CallToolResult) -> str:

@@ -16,6 +16,8 @@ users ──< refresh_tokens
   └──< conversations ──< messages ──< citations    (questions and answers, lesson 6.7)
                              └──── feedback        (a rating of an answer)
 
+  └──< agent_runs ──< run_steps                   (an agent's work on an issue, lesson 8.3)
+
 account_deletions              (ids of deleted users, for after a restore, lesson 7.11)
 llm_calls                      (every request to a language model, with its cost)
 """
@@ -468,3 +470,93 @@ class Feedback(Base):
     rating: Mapped[str] = mapped_column(String(4))
     note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AgentRun(Base):
+    """An agent's work on one issue for one user (lesson 8.3). Its steps say what it did."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'paused', 'done', 'failed', 'cancelled')",
+            name="agent_runs_status_valid",
+        ),
+        # Two clicks, or two tabs, start one run.
+        Index(
+            "ix_agent_runs_one_unfinished",
+            "user_id",
+            "repo_id",
+            "issue_number",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running', 'paused')"),
+        ),
+        # "My runs, newest first", the query behind GET /runs.
+        Index("ix_agent_runs_user", "user_id", "id"),
+        # The worker asks every two seconds whether there is work: a small index of only that.
+        Index(
+            "ix_agent_runs_to_do",
+            "created_at",
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    repo_id: Mapped[int] = mapped_column(ForeignKey("repos.id", ondelete="CASCADE"))
+    # By number, like a note: the issue's own row goes when the issue closes.
+    issue_number: Mapped[int]
+    issue_title: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="queued", server_default="queued")
+    # Why it ended the way it did, in words for the user.
+    reason: Mapped[str | None] = mapped_column(Text)
+    answer: Mapped[str | None] = mapped_column(Text)
+    max_turns: Mapped[int]
+    token_budget: Mapped[int]
+    max_seconds: Mapped[int]
+    # Totals of its steps, so that checking a budget needs no sum.
+    turns: Mapped[int] = mapped_column(default=0, server_default="0")
+    tokens_used: Mapped[int] = mapped_column(default=0, server_default="0")
+    seconds_used: Mapped[float] = mapped_column(default=0, server_default="0")
+    # How often the next step has been tried. One that kills its worker every time would
+    # otherwise be tried for ever.
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")
+    # Until then the run belongs to the worker that took it.
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    repo: Mapped[Repo] = relationship()
+    steps: Mapped[list["RunStep"]] = relationship(order_by="RunStep.ordinal")
+
+
+class RunStep(Base):
+    """One thing that happened in a run. Added once, never changed."""
+
+    __tablename__ = "run_steps"
+    __table_args__ = (
+        CheckConstraint("kind IN ('task', 'model', 'tool')", name="run_steps_kind_valid"),
+        # Two workers on one run can't both add its fifth step: the second one fails.
+        UniqueConstraint("run_id", "ordinal"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"))
+    ordinal: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(10))
+    # What was said: the task, the model's words, or what a tool returned.
+    content: Mapped[str] = mapped_column(Text)
+    # For a model step: the tools it asked for, and the reply in its provider's own form.
+    tool_calls: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    provider_content: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id", ondelete="SET NULL"))
+    # For a tool step: which call it answers.
+    call_id: Mapped[str | None] = mapped_column(Text)
+    # Text, not String(100): the model writes it, and may invent a very long one.
+    tool_name: Mapped[str | None] = mapped_column(Text)
+    arguments: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    is_error: Mapped[bool] = mapped_column(default=False, server_default="false")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

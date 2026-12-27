@@ -41,7 +41,7 @@ The run is over, and everything it found is lost. Yet the message says exactly w
 
 ### A tool is an interface
 
-You've designed interfaces for programs (an API, lesson 4.5) and for people. A model is a third kind of user. It sees *only* the name, the description and the schema. It can't open your code to see what you meant.
+You've designed interfaces for programs (an API, lesson 4.16) and for people. A model is a third kind of user. It sees *only* the name, the description and the schema. It can't open your code to see what you meant.
 
 What helps it:
 

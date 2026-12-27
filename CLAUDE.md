@@ -53,7 +53,8 @@ cd atlas && uv run atlas fit --email ada@example.com --limit 5  # score issues a
 cd atlas && uv run atlas find "stop training early" --repo pytorch/ignite --mode hybrid  # search (keyword|semantic|hybrid, 6.6); the worker's embed_repo job fills vectors (6.4)
 cd atlas && uv run atlas embed --repo pytorch/ignite         # embed pending chunks without a worker (6.7)
 cd atlas && uv run atlas ask "How do I stop training early?"  # answer with citations (6.7); POST /ask streams the same over SSE
-cd atlas && uv run atlas agent "Which class saves checkpoints?"  # a model that chooses its own searches (8.1)
+cd atlas && uv run atlas agent 3859 --email ada@example.com  # investigate an issue and watch it (8.1, 8.3)
+cd atlas && uv run atlas agent-worker                      # work on agent runs from the database (8.3)
 cd atlas && uv run atlas mcp --repo pytorch/ignite            # the same tools for other agents, over stdin and stdout (8.2)
 cd atlas && uv run atlas eval --thresholds ../evals/thresholds.json --hand-grades ../evals/hand_grades.jsonl  # evaluation (6.8); --retrieval-only takes seconds
 cd atlas && uv run ruff check . && uv run ruff format --check . && uv run mypy src tests

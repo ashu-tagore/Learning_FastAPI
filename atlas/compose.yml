@@ -279,6 +279,19 @@ services:
       - atlas-repos:/home/atlas/.cache/atlas
     depends_on: *after-migrations
 
+  # Works on agent runs, one at a time (lesson 8.3). More of them work on more runs at once.
+  agent-worker:
+    <<: *after-a-crash
+    logging: *short-memory
+    profiles: ["app"]
+    image: atlas:local
+    command: ["atlas", "agent-worker"]
+    # It stops after the step in progress. A model may take 5 minutes to answer; a step that
+    # is cut off is only done again.
+    stop_grace_period: 2m
+    environment: *atlas-environment
+    depends_on: *after-migrations
+
   scheduler:
     <<: *after-a-crash
     logging: *short-memory
