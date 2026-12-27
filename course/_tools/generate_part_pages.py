@@ -28,6 +28,7 @@ PART_FOLDERS = {
     7: "part-7-production",
     8: "part-8-atlas-agents",
     9: "part-9-scale-and-career",
+    10: "part-10-better-agents",
 }
 
 PART_HEADING = re.compile(r"^## Part (\d+): (.+?) \((\d+)\)$")

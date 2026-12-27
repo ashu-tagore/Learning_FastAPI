@@ -36,7 +36,7 @@ Details are in [02-product.md](02-product.md).
 
 ## What "done" looks like
 
-- A public Quarto course site on GitHub Pages, 101 lessons in 10 parts, every lesson complete with exercises, and a review-and-practice lesson closing each part.
+- A public Quarto course site on GitHub Pages, 109 lessons in 11 parts (0 to 10), every lesson complete with exercises, and a review-and-practice lesson closing each part.
 - Atlas and Atlas Agents running from one production image with Postgres, checked by CI, observable, backed up and load-tested (D35); optionally live on a free host.
 - A reference implementation in this repo whose tests pass in CI at every checkpoint tag.
 - Measured quality: retrieval and agent evaluations run in CI with scores tracked over time.

@@ -2,7 +2,7 @@
 
 A course that takes you from never having written code to running a production AI backend. You build one real project, and it grows with every lesson.
 
-**[Read the course](https://ashu-tagore.github.io/Learning_FastAPI/)** · 101 lessons in 10 parts, all written · [Start with lesson 0.1](https://ashu-tagore.github.io/Learning_FastAPI/part-0-start-here/01-what-is-a-backend.html)
+**[Read the course](https://ashu-tagore.github.io/Learning_FastAPI/)** · 109 lessons in 11 parts (0 to 10); the last part is being written · [Start with lesson 0.1](https://ashu-tagore.github.io/Learning_FastAPI/part-0-start-here/01-what-is-a-backend.html)
 
 ## What you build
 
@@ -102,8 +102,9 @@ All of them, with what was rejected and why: [the decision log](docs/context/07-
 | 7 | Production essentials | Atlas measured, backed up, observable and secure |
 | 8 | AI engineering: Atlas Agents | Verified Issue Briefs |
 | 9 | Scale and career | A service of your own, and a portfolio |
+| 10 | AI engineering: A better agent (advanced, in progress) | An agent improved by measurement |
 
-[All 101 lessons](docs/context/04-curriculum.md)
+[All 109 lessons](docs/context/04-curriculum.md)
 
 **How to take it:** write your code in a repository of your own, `my-atlas`, which you create in lesson 1.1, and compare it with `atlas/`. That folder shows the finished state, so it's ahead of you until the end. In lesson 9.5 you build `courier` from its spec. Don't open `courier/solution/` before yours works.
 

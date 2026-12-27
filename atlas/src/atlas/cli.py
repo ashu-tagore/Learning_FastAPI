@@ -27,6 +27,8 @@ atlas agent-worker
 atlas mcp --repo pytorch/ignite
 atlas sandbox script.py --repo pytorch/ignite
 atlas eval --cases ../evals/ignite.jsonl --thresholds ../evals/thresholds.json
+atlas eval-agent --clone ../../ignite --email ada@example.com --repeat 3 --report report.json
+atlas eval-report after.json --against before.json
 """
 
 import argparse

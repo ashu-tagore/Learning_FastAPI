@@ -4,6 +4,16 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D58. The agent has a held-out half of cases, and scores come with a range (2026-12-27)
+**Decision:** `evals/agent_ignite.jsonl` holds 24 cases, 12 to `tune` on and 12 `held_out`, which are run for a starting and a final score only. Each is run three times. A score is shown with a Wilson interval on the number of cases, not of runs; two versions are compared case by case with a sign test. All cases of a half start from one commit, and `eval-agent` refuses an index of another. A report remembers model, limits and a hash of the agent's code, and never mixes two. The workflow `agent-evals.yml` runs one job per case, by hand or by label. Extends D51.
+**Why:** with nine cases, 2 of 9 is compatible with anything between 6% and 55%. An agent tuned on the cases that measure it gets better at those cases. `search_codebase` reads the index, so an index newer than the case can show the agent the repaired code.
+**Rejected:** a public benchmark for agents (they measure fixes, which Atlas must not write); counting runs as if they were cases (the range looks three times as sure as it is); a threshold in CI (still too few cases).
+
+### D57. Part 10 makes the agent better, after the end of the main course (2026-12-27)
+**Decision:** an advanced part of eight lessons, `course/part-10-better-agents`, improves the Part 8 agent. Every change is kept or dropped by a measurement, with free local models. Part 9 stays the end of the main course. The review pause after 10.1 to 10.3, 10.6 and 10.8 is the owner's.
+**Why:** the agent of Part 8 ended the right way in 2 of 9 cases. Making an agent better on evidence is a skill the course names and hasn't taught.
+**Rejected:** a second target project first (it would double a weak agent's reach); opening Atlas to strangers (operations, which Part 7 covers).
+
 ### D56. Courier asks Atlas, and is tested as a black box (2026-12-27)
 **Decision:** `GET /internal/runs/{id}/recipient` tells `courier`, with a token of its own, whom to write to. The address is only in the answer while the brief waits and if the person switched emails on (`users.email_when_ready`, off by default). `courier/SPEC.md` has twelve rules; the tests in `courier/acceptance/` start the program, kill it and look at the emails. Two files in `courier/contract/` are read by the tests of both sides.
 **Why:** learners may choose their own tables, libraries and even language, so a test can't know the inside. Nine broken versions of the solution were tried: three passed the first tests, which led to better ones, and those then found three bugs in the solution itself.

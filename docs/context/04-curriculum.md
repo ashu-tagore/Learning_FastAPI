@@ -1,10 +1,10 @@
 # 04. Curriculum
 
-101 lessons in 10 parts. Each part ends at a **checkpoint**: a git tag where the reference implementation works and its tests pass. "Builds" says what the lesson adds to the project.
+109 lessons in 11 parts (0 to 10). Each part ends at a **checkpoint**: a git tag where the reference implementation works and its tests pass. "Builds" says what the lesson adds to the project.
 
 Lesson ids are `P.N` (part, number). Lesson files live at `course/part-P-<slug>/NN-<slug>.qmd`.
 
-Parts 1 to 8 end with a **Review and practice** lesson: mixed exercises without step-by-step guidance, a small build task defined only by its acceptance tests, and quiz questions drawn from earlier parts. Part 9 ends with an unguided capstone. Following a guided project builds recognition; these lessons build the ability to work alone.
+Parts 1 to 8 and Part 10 end with a **Review and practice** lesson: mixed exercises without step-by-step guidance, a small build task defined only by its acceptance tests, and quiz questions drawn from earlier parts. Part 9 ends with an unguided capstone. Following a guided project builds recognition; these lessons build the ability to work alone.
 
 ## Part 0: Start here (3)
 
@@ -178,6 +178,23 @@ Everything runs locally in Docker (D35): no cloud account and no cost.
 | 9.6 | Telling your story: README, demo, write-up; contributing to open source; GSoC proposals | Portfolio |
 
 **Checkpoint 9:** the finished project, documented and presented, plus one service the learner built without guidance.
+
+## Part 10: AI engineering: A better agent (8)
+
+An advanced part, for after the main course. Part 8 built the agent and a test for it, and the agent failed most of it. This part makes it better, and every change has to prove itself.
+
+| Id | Lesson | Builds |
+|---|---|---|
+| 10.1 | Reading failures: where runs go wrong | The stage each run reached, in every evaluation |
+| 10.2 | A benchmark you can believe: more cases, a held-out half, uncertainty | 24 cases, `--repeat`, `--split`, a range next to each score |
+| 10.3 | Faster experiments: resuming, copied runs, comparing versions | `eval-agent --copy`, `eval-report`, a workflow with one job per case |
+| 10.4 | Feedback a model can use | Sandbox answers that say what to try next |
+| 10.5 | What the model reads: managing context | Shorter prompts from the same history, prompt caching |
+| 10.6 | From a free agent to guided phases | Locate, reproduce, write: each with its own tools |
+| 10.7 | Choosing models: thinking, size and price per good brief | A model per phase; the score on the held-out half |
+| 10.8 | Review and practice | Unguided: `atlas replay` |
+
+**Checkpoint 10:** the agent is measured on issues it was never tuned on, and every change to it was kept or dropped by a measurement.
 
 ## Every lesson has
 

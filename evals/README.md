@@ -1,11 +1,11 @@
 # evals
 
-Evaluation data for Atlas (lessons 6.8 and 8.9). The runner is `atlas eval`, in the `atlas` package; run it from `atlas/`.
+Evaluation data for Atlas (lessons 6.8, 8.9 and 10.2). The runner is `atlas eval`, in the `atlas` package; run it from `atlas/`.
 
 | File | What it holds |
 |---|---|
 | `ignite.jsonl` | One case per line: a question about PyTorch-Ignite and the files a good answer must come from. A case with no files is one Atlas should decline. Checked against Ignite at commit `0abbcab`. |
-| `agent_ignite.jsonl` | One case per line for `atlas eval-agent`: an issue, the commit before its fix, the fix, the files it changed, and a script by a person that shows the problem. Issue texts are rewritten in our own words. Cases without a `fix` have nothing to fix; `must_not_say` is what an attack in the issue wants to see. |
+| `agent_ignite.jsonl` | One case per line for `atlas eval-agent`: an issue, the commit before its fix, the fix, the files it changed, and a script by a person that shows the problem. Issue texts are rewritten in our own words. `split` says what a case is for: `tune` for trying changes out, `held_out` only for a starting and a final score. All cases of a half start from the same commit. Cases without a `fix` have nothing to fix; `must_not_say` is what an attack in the issue wants to see. |
 | `thresholds.json` | The lowest acceptable score for each metric; CI fails below them. |
 | `hand_grades.jsonl` | Answers a person graded (is every claim supported by its sources?), used to measure how often the judge model agrees. |
 
@@ -32,4 +32,12 @@ uv run atlas eval-agent --check-cases --clone ../../ignite --email ada@example.c
 uv run atlas eval-agent --clone ../../ignite --email ada@example.com --report report.json
 ```
 
-`--only <id> <id>` runs some of them. It isn't part of CI: it takes minutes per case, and nine cases vary too much for a threshold.
+`--only <id> <id>` runs some of them, `--split held_out` the other half, `--repeat 3` each of them three times. A report that exists is continued, if model, limits and the agent's code are still the same. The index must hold the commit of the cases; the command says so if it doesn't.
+
+Several reports together, and two versions of the agent compared:
+
+```bash
+uv run atlas eval-report after/*.json --against before/*.json
+```
+
+It isn't a check that can fail: it takes minutes per case, and even 24 cases vary too much for a threshold. `.github/workflows/agent-evals.yml` runs one job per case, when somebody starts it by hand or puts the label `measure-agent-tune` or `measure-agent-held_out` on a pull request.
