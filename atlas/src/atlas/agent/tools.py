@@ -6,7 +6,7 @@ from functools import lru_cache
 from sqlalchemy.orm import Session, sessionmaker
 
 from atlas.agent.briefs import BriefDraft, NotActionable, check_draft, check_report, reproduction_of
-from atlas.agent.codebase import Codebase, ProjectFiles, ReadFile, SearchCodebase
+from atlas.agent.codebase import Codebase, FindTests, ProjectFiles, ReadFile, SearchCodebase
 from atlas.agent.runs import RunState
 from atlas.agent.toolbox import Tool, ToolBox, ToolError
 from atlas.agent.workbench import RunScript, RunTests, Workbench, package_of
@@ -75,4 +75,5 @@ def code_tools(codebase: Codebase) -> list[Tool]:
     return [
         Tool("search_codebase", SearchCodebase, codebase.search),
         Tool("read_file", ReadFile, codebase.read),
+        Tool("find_tests", FindTests, codebase.find_tests),
     ]

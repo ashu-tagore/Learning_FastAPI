@@ -17,4 +17,4 @@ title: "Part 8: AI engineering: Atlas Agents"
 | 8.7 | [Human in the loop and the Issue Brief: approvals, the explain-it-back gate, live progress over SSE](07-human-in-the-loop-and-the-issue-brief.qmd) | Briefs, run view |
 | 8.8 | [Security for agents: prompt injection, tool permissions, audit trails](08-security-for-agents.qmd) | Guardrails |
 | 8.9 | [Evaluating agents: replaying closed issues, file-overlap score, cost and latency budgets](09-evaluating-agents.qmd) | Agent evals |
-| 8.10 | Review and practice *(coming soon)* | Unguided: a new read-only agent tool |
+| 8.10 | [Review and practice](10-review-and-practice.qmd) | Unguided: a new read-only agent tool |

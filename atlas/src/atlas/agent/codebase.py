@@ -7,6 +7,7 @@ project moves on (lesson 8.6). Neither is a disk: a path the model makes up can 
 
 import io
 import logging
+import re
 import tarfile
 from dataclasses import dataclass
 
@@ -23,6 +24,7 @@ SEARCH_RESULTS = 8
 # About a screenful and a half. The whole conversation is read again at every turn, so a
 # long file is paid for many times.
 MAX_LINES = 120
+TESTS_SHOWN = 5
 
 
 class SearchCodebase(BaseModel):
@@ -48,6 +50,16 @@ class ReadFile(BaseModel):
     end_line: int = Field(ge=1, description="The last line to read")
 
 
+class FindTests(BaseModel):
+    """List the test files that cover a file of the project, the closest first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(
+        max_length=300, description="A source file, for example ignite/metrics/accuracy.py"
+    )
+
+
 @dataclass(frozen=True)
 class ProjectFiles:
     """The files of a project at one commit, from its snapshot."""
@@ -62,6 +74,18 @@ class ProjectFiles:
                 return None
             # A folder has no content.
             return found.read().decode(errors="replace") if found is not None else None
+
+    def test_files(self) -> dict[str, str]:
+        """Every test file with its text, read in one pass: opening the archive is the slow part."""
+        texts = {}
+        with tarfile.open(fileobj=io.BytesIO(self.archive), mode="r:gz") as files:
+            for member in files:
+                folder, _, name = member.name.rpartition("/")
+                is_test = name.startswith("test_") and name.endswith(".py")
+                if is_test and folder.split("/")[0] == "tests":
+                    found = files.extractfile(member)
+                    texts[member.name] = found.read().decode(errors="replace") if found else ""
+        return texts
 
 
 @dataclass(frozen=True)
@@ -113,3 +137,25 @@ class Codebase:
             f"{number:>5}  {lines[number - 1]}" for number in range(wanted.start_line, last + 1)
         )
         return f"{wanted.path}, lines {wanted.start_line}-{last} of {len(lines)}\n{shown}"
+
+    def find_tests(self, wanted: FindTests) -> str:
+        if self.files.read(wanted.path) is None:
+            raise ToolError(
+                f"There is no file {wanted.path}. Use a path that search_codebase returned."
+            )
+        folder, _, file_name = wanted.path.rpartition("/")
+        name = file_name.removesuffix(".py")
+        # "accuracy" should also find the class Accuracy, but not "inaccuracy".
+        word = re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE)
+        found = []
+        for path, text in self.files.test_files().items():
+            mentions = len(word.findall(text))
+            has_its_name = path.endswith(f"/test_{name}.py")
+            is_its_twin = path == f"tests/{folder}/test_{name}.py"
+            if mentions or has_its_name:
+                closeness = (is_its_twin, has_its_name, mentions)
+                found.append((closeness, f"{path}, mentions {name} {mentions} times"))
+        if not found:
+            return f"No test file mentions {name}."
+        closest = sorted(found, reverse=True)[:TESTS_SHOWN]
+        return "\n".join(line for _, line in closest)

@@ -37,6 +37,7 @@ def test_the_tools_are_exactly_these(toolbox: ToolBox) -> None:
     assert set(toolbox.tools) == {
         "search_codebase",
         "read_file",
+        "find_tests",
         "run_in_sandbox",
         "run_tests",
         "submit_brief",

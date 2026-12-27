@@ -16,8 +16,10 @@ def sandbox() -> Iterator[Sandbox]:
     if image is None:
         pytest.skip("set TEST_SANDBOX_IMAGE to run sandbox tests (see lesson 8.4)")
     sandbox = Sandbox(image, timeout=20)
+    # What an interrupted test run left behind is not this test's fault.
+    before = set(containers(sandbox))
     yield sandbox
-    assert containers(sandbox) == []
+    assert set(containers(sandbox)) <= before
 
 
 def containers(sandbox: Sandbox) -> list[str]:
@@ -122,11 +124,12 @@ def test_nothing_is_left_for_the_next_script(sandbox: Sandbox) -> None:
 
 def test_containers_of_a_killed_worker_are_removed(sandbox: Sandbox) -> None:
     created = sandbox._call("POST", "/containers/create", json=sandbox._container(["true"]))
-    assert containers(sandbox) == [created.json()["Id"]]
+    assert created.json()["Id"] in containers(sandbox)
 
     assert sandbox.remove_leftovers() == 0  # it may belong to another worker, still at work
     sandbox.timeout = -1
     assert sandbox.remove_leftovers() >= 1
+    assert created.json()["Id"] not in containers(sandbox)
 
 
 def test_without_docker_the_error_says_so() -> None:

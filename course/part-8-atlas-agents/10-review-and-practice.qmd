@@ -1,0 +1,293 @@
+---
+title: "8.10 Review and practice"
+description: "Pull Part 8 together, practise across it, find three planted mistakes (two of them slipped past every test), and give the agent a new read-only tool on your own."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 10 · About 4 hours
+:::
+
+## Recap
+
+Atlas takes a real issue, investigates it in a sealed sandbox, and writes a brief that a person has to understand before it counts. Start everything:
+
+```bash
+cd atlas && docker compose up -d
+```
+
+```bash
+docker compose build sandbox-ignite
+```
+
+```bash
+uv run atlas agent-worker
+```
+
+Then open the Runs tab and start a run.
+
+| Idea | One line | Lesson |
+|---|---|---|
+| The agent loop | A model asks, a program acts, until the model is done or a limit is reached | [8.1](01-what-an-agent-is.qmd) |
+| Tools | Descriptions are prompts; errors tell the model what to do next | [8.2](02-designing-tools.qmd) |
+| Durable runs | Every step is a row; the rows alone say what comes next | [8.3](03-durable-runs.qmd) |
+| The sandbox | Code by strangers gets no network, no secrets, no root, and little time | [8.4](04-sandboxing-untrusted-code.qmd) |
+| Fit scores | Score once, store with a hash of everything that went in | [8.5](05-issue-scouting.qmd) |
+| Reproduction | The sandbox says whether it failed, not the model | [8.6](06-the-reproduction-loop.qmd) |
+| The brief | A checked form, a pause, and an explanation in your own words | [8.7](07-human-in-the-loop-and-the-issue-brief.qmd) |
+| Security | Assume the model obeys the attacker; make that harmless | [8.8](08-security-for-agents.qmd) |
+| Evaluation | The fix is the answer key; count failures, too | [8.9](09-evaluating-agents.qmd) |
+
+One sentence for the whole part: **the model proposes, and everything that must be true is checked by something that isn't a model.** The sandbox checks the reproduction. The snapshot checks files and quotes. The database guards the history. And you check the meaning.
+
+## Mixed practice
+
+No step-by-step hints; each needs several lessons.
+
+1. **The most wasteful tool.** Write a query over `run_steps` that shows, per tool: how often it's used, the share of errors, and the median time. Which tool would you improve first?
+2. **Ask again.** Let a person send a rejected brief back with a remark ("the test file is wrong"), and the run goes on. Which states and which step kind do you need? What happens to the limits?
+3. **A second project.** Add `psf/requests`. What's needed for search and reading, and what in addition for the sandbox? Which rules in `Project` must you read up first?
+4. **Two at once.** One user starts ten runs. Another starts one and waits an hour. Change `claim_run` so that nobody has to wait behind a stranger's queue.
+5. **A dearer model for the end only.** Let a small model search and a large one write the brief. What do you have to measure with `eval-agent` before you believe it's cheaper?
+
+## Review: three planted mistakes
+
+Three changes someone might propose, each with a good argument. What goes wrong, who'd notice, and does a test catch it? The answers come from planting each in the reference code and running the whole suite.
+
+**Change 1**, in `sandbox.py`, "some scripts want to download a dataset":
+
+```python
+"NetworkMode": "bridge",
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+The sandbox has no secrets, so what's the harm? The script runs code that a model wrote after reading a stranger's text. With a network it can reach everything your server can: other containers, the address where cloud providers hand out credentials, and any machine in the internal network. It can also use your server to attack others, or to dig for coins. A dataset belongs in the image, when it's built.
+
+Two tests catch it, because lesson 8.4 tested the wall and not the setting:
+
+```text
+FAILED tests/test_sandbox.py::test_there_is_no_way_out[socket.create_connection(('1.1.1.1', 443), 3)-Network is unreachable]
+FAILED tests/test_sandbox.py::test_there_is_no_way_out[socket.gethostbyname('github.com')-name resolution]
+```
+:::
+
+**Change 2**, in `briefs.py`, "small models fail over tiny differences in a quote; it's enough that the words are there":
+
+```python
+def is_quoted(quote: str, text: str) -> bool:
+    return set(words_in(quote)) <= set(words_in(text))
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+Words in any order can say anything. I tried it with Ignite's real files. This check accepts:
+
+```text
+CONTRIBUTING.md:  "Do not run the tests."
+AGENTS.md:        "Agents open issues and push."
+```
+
+Every word is in there somewhere, and both say the opposite of the rule. A made-up quote is worse than none, because you trust it.
+
+**No test caught it.** There was one for an invented quote, but its words weren't in the file, so the weaker check refused it as well. The test proved less than its name said. Now there's a second case, `"Add new files before"`, made of words from the rule *"Extend existing tests before you add new files."*
+
+By the way, the argument for the change was a fair one: models do trip over line breaks. That's why `is_quoted` ignores white space, and only that.
+:::
+
+**Change 3**, in `loop.py`, "one session for the whole step is simpler, and the state is always fresh":
+
+```python
+def _ask_the_model(ctx: AgentContext, state: RunState) -> bool:
+    started = time.monotonic()
+    with ctx.session_factory() as session, session.begin():
+        state = load_run(session, state.id) or state
+        reply = ctx.chat.complete(...)
+        add_step(session, state, reply.as_message(), time.monotonic() - started, reply)
+        ...
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+While the model thinks, for minutes, a transaction is open. It holds a connection from a small pool, and it keeps Postgres from cleaning up old rows in *any* table (lesson 7.4). A few workers with slow models are enough to keep everybody else waiting. And nothing fails loudly: the server ends idle transactions only after 15 minutes, and no single answer takes that long.
+
+**No test caught this one either**: all of them passed, with a fake model that answers at once. It's the kind of mistake you'd first see in production, on a slow day. The missing test watches the sessions from inside the fake model:
+
+```python
+class WatchedOllama(FakeOllama):
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        open_while_thinking.append(any(opened.in_transaction() for opened in sessions))
+        return super().handle(request)
+...
+assert open_while_thinking == [False, False]
+```
+
+With the planted change it says `assert [True, True] == [False, False]`. Lesson 7.4 had such tests for sync, embeddings and answers. I had forgotten the newest code that waits for a model.
+:::
+
+## Build it alone: `find_tests`
+
+The brief needs an existing test file. In lesson 8.7 the agent guessed one, or searched for it with several turns. Each turn costs time and money. Give it a tool that answers in one.
+
+### Spec
+
+- A tool `find_tests` with one argument, `path`: a source file of the project.
+- It looks at the project's files at the run's commit: every `test_*.py` below `tests/`.
+- A test file counts if it's called `test_<name>.py`, or if its text contains the name as a whole word, in upper or lower case. (`accuracy` finds `Accuracy`, but not `inaccuracy`.)
+- The order: first the file in the matching folder (`shop/cart.py` → `tests/shop/test_cart.py`), then others with the right name, then by the number of mentions. At most five.
+- A file without tests is a normal answer. A path that doesn't exist is an error that tells the model what to do.
+- Read-only: no network, no database, no process.
+
+### Acceptance tests
+
+They're `tests/test_find_tests.py` in the reference code. `FILES` is a small shop as a dictionary from path to text, and `find_tests` packs it into a snapshot and runs the tool through a `ToolBox`, as the agent would.
+
+```python
+def test_the_test_in_the_matching_folder_comes_first_then_the_most_mentions() -> None:
+    answer = find_tests(FILES, "shop/cart.py")
+
+    assert not answer.is_error
+    assert answer.content.splitlines() == [
+        "tests/shop/test_cart.py, mentions cart 2 times",
+        "tests/shop/test_page.py, mentions cart 3 times",
+        "tests/shop/test_order.py, mentions cart 2 times",
+    ]
+
+
+def test_among_files_with_the_same_name_the_matching_folder_wins() -> None: ...
+
+
+def test_a_file_without_tests_is_an_answer_not_a_mistake() -> None:
+    answer = find_tests(FILES, "shop/lonely.py")
+
+    assert not answer.is_error
+    assert answer.content == "No test file mentions lonely."
+
+
+@pytest.mark.parametrize("path", ["shop/basket.py", "/etc/passwd", "../shop/cart.py"])
+def test_an_invented_path_is_a_mistake_the_model_can_correct(path: str) -> None:
+    answer = find_tests(FILES, path)
+
+    assert answer.is_error and "search_codebase" in answer.content
+
+
+def test_at_most_five_are_shown() -> None: ...
+```
+
+One more test will fail as soon as you add the tool, and it's an old one. Which one, and what does it want from you?
+
+::: {.callout-tip collapse="true" title="Hints, if you're stuck"}
+- `Codebase` already has the snapshot, and `read_file` shows how a tool is described and connected.
+- Opening the archive is the slow part. How often do you open it if there are 150 test files?
+- Python compares tuples from left to right, and `False < True`. That's a whole ranking in one line.
+- The old test is `test_the_tools_are_exactly_these` from lesson 8.8. Read its docstring before you change it.
+:::
+
+::: {.callout-tip collapse="true" title="The reference solution"}
+In `agent/codebase.py`, the arguments. The docstring is what the model reads:
+
+```python
+class FindTests(BaseModel):
+    """List the test files that cover a file of the project, the closest first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(
+        max_length=300, description="A source file, for example ignite/metrics/accuracy.py"
+    )
+```
+
+In `ProjectFiles`, all test files in one pass:
+
+```python
+def test_files(self) -> dict[str, str]:
+    """Every test file with its text, read in one pass: opening the archive is the slow part."""
+    texts = {}
+    with tarfile.open(fileobj=io.BytesIO(self.archive), mode="r:gz") as files:
+        for member in files:
+            folder, _, name = member.name.rpartition("/")
+            is_test = name.startswith("test_") and name.endswith(".py")
+            if is_test and folder.split("/")[0] == "tests":
+                found = files.extractfile(member)
+                texts[member.name] = found.read().decode(errors="replace") if found else ""
+    return texts
+```
+
+And in `Codebase`, the tool:
+
+```python
+def find_tests(self, wanted: FindTests) -> str:
+    if self.files.read(wanted.path) is None:
+        raise ToolError(
+            f"There is no file {wanted.path}. Use a path that search_codebase returned."
+        )
+    folder, _, file_name = wanted.path.rpartition("/")
+    name = file_name.removesuffix(".py")
+    # "accuracy" should also find the class Accuracy, but not "inaccuracy".
+    word = re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE)
+    found = []
+    for path, text in self.files.test_files().items():
+        mentions = len(word.findall(text))
+        has_its_name = path.endswith(f"/test_{name}.py")
+        is_its_twin = path == f"tests/{folder}/test_{name}.py"
+        if mentions or has_its_name:
+            closeness = (is_its_twin, has_its_name, mentions)
+            found.append((closeness, f"{path}, mentions {name} {mentions} times"))
+    if not found:
+        return f"No test file mentions {name}."
+    closest = sorted(found, reverse=True)[:TESTS_SHOWN]
+    return "\n".join(line for _, line in closest)
+```
+
+One line in `tools.py` connects it, and because it's one of the code tools, `atlas mcp` (lesson 8.2) offers it to other agents, too. The last step is adding `"find_tests"` to the list in `test_agent_security.py`. It reads files of a public snapshot and nothing else, so it may go in.
+
+On the real Ignite:
+
+```text
+>> ignite/utils.py
+tests/ignite/test_utils.py, mentions utils 1 times
+tests/ignite/metrics/nlp/test_utils.py, mentions utils 1 times
+tests/ignite/metrics/gan/test_utils.py, mentions utils 1 times
+tests/ignite/distributed/utils/test_serial.py, mentions utils 10 times
+tests/ignite/distributed/utils/test_native.py, mentions utils 6 times
+```
+
+My first version had no rule for the matching folder. All its tests passed, and on Ignite it put the right file third: there are three called `test_utils.py`. It also said that `test_accuracy.py` mentions `accuracy` 0 times, because the class is called `Accuracy`. Both rules in the spec come from that one look at real data. Try a tool on the real thing before you call it finished.
+
+Does it make the agent better? You have a way to find out now: `atlas eval-agent`, before and after. I haven't measured this one.
+:::
+
+## From earlier parts
+
+**1.** (Part 5) A worker of Part 5 repeats a job from the beginning if it was interrupted. A run goes on where it stopped. Why did we need both?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A sync takes seconds and gives the same result again, so starting over is the simplest correct thing (lesson 5.1). A run takes ten minutes, costs money, and wouldn't give the same result twice. So its steps are stored, and only the one in progress is lost (lesson 8.3).
+:::
+
+**2.** (Part 7) Which alert or metric from lesson 7.8 would tell you that agent runs are stuck, and which one is missing?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The metrics of the job queue know nothing about `agent_runs`, which has its own claiming. Requests and errors look healthy, because starting a run succeeds. What's missing is the age of the oldest queued run, the same idea as the age of the oldest job. If it grows, there's no worker, or too few.
+:::
+
+**3.** (Part 4) `POST /runs/{id}/approve` gets a 404 for another user's run, not a 403. Why?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A 403 would say "this run exists, and it isn't yours". Ids are numbers in a row, so anyone could count how many there are (lesson 4.11). A 404 gives nothing away.
+:::
+
+## Self-check
+
+Without notes, you should be able to:
+
+- Draw the agent loop, and say which three things can end it.
+- Write a tool description and an error message that a model can act on.
+- Explain how a run survives a killed worker, and what a lease is for.
+- Name five walls of the sandbox, and an attack that each one stops.
+- Say why "the model says it reproduced it" is worth nothing, and what is.
+- Explain why the brief has no code in it, and what the explanation is for.
+- Name the three properties that make an agent dangerous together.
+- Evaluate an agent without asking anyone's opinion, and calculate the cost of one good result.
+
+## What changed in the project
+
+**Checkpoint 8: Atlas Agents produces verified Issue Briefs.** The only thing left to do with a brief is the real work, and that's yours: understand it, write the change, and talk to the maintainers.
+
+New in this lesson: the tool `find_tests` (`agent/codebase.py`) and `tests/test_find_tests.py`; two tests that were missing, for quotes and for open transactions; and the sandbox tests no longer fail because of containers that an interrupted run left behind. Commit: `feat: Added a tool that finds the tests of a file`.

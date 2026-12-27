@@ -40,6 +40,7 @@ def test_a_repository_without_an_image_gets_no_sandbox() -> None:
     assert list(with_image.tools) == [
         "search_codebase",
         "read_file",
+        "find_tests",
         "run_in_sandbox",
         "run_tests",
         "submit_brief",

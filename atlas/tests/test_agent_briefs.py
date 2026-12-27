@@ -72,6 +72,8 @@ def changed(**changes: Any) -> dict[str, Any]:
             {"conventions": [{"path": "AGENTS.md", "quote": "Always write docs."}]},
             "leave this rule out",
         ),
+        # Every word is there, and it says the opposite.
+        ({"conventions": [{"path": "AGENTS.md", "quote": "Add new files before"}]}, "this quote"),
         ({"conventions": [{"path": "RULES.md", "quote": "Extend existing"}]}, "no file RULES.md"),
         ({"test_file": "tests/test_basket.py"}, "no test file tests/test_basket.py"),
         ({"approach": ["```python\nreturn 0\n```"]}, "The person writes the code"),

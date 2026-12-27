@@ -117,6 +117,31 @@ def run_now(session: Session, run_id: int) -> AgentRun:
 # ---------- One run ----------
 
 
+def test_the_model_thinks_with_no_transaction_open(session: Session, boxes: Boxes) -> None:
+    sessions: list[Session] = []
+    make_session = sessionmaker(bind=session.connection(), join_transaction_mode="create_savepoint")
+
+    def remembering_factory() -> Session:
+        sessions.append(make_session())
+        return sessions[-1]
+
+    open_while_thinking: list[bool] = []
+
+    class WatchedOllama(FakeOllama):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            open_while_thinking.append(any(opened.in_transaction() for opened in sessions))
+            return super().handle(request)
+
+    ollama = WatchedOllama()
+    ollama.replies += [asks_for(("look", {"box": "red"})), FINISH]
+    start_run(session)
+    ctx = make_context(remembering_factory, ollama, boxes)  # type: ignore[arg-type]
+
+    work(ctx, threading.Event(), stop_when_idle=True)
+
+    assert open_while_thinking == [False, False]
+
+
 def test_a_run_saves_every_step(
     ctx: AgentContext, session: Session, fake_ollama: FakeOllama
 ) -> None:

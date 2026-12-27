@@ -120,6 +120,7 @@ The agent loop is our own code on the Messages API, not a hosted agent service, 
 |---|---|---|
 | `search_codebase` | Hybrid search over the indexed target | None |
 | `read_file` | Read a file range from the snapshot of the run's commit | None |
+| `find_tests` | The test files that cover a source file, the closest first (8.10) | None |
 | `run_in_sandbox` | Run a script in the target's sandbox image and judge by fixed rules whether it ends with the expected error (`agent/workbench.py`); a success is checked twice | Sandboxed only |
 | `run_tests` | Run one test file of the project, or one test | Sandboxed only |
 | `submit_brief` | Finish with the brief's sections as structured data. Refused if a file, a line or a quote doesn't exist, if it contains code, or if no script failed as described | Moves run to `waiting_approval` |
