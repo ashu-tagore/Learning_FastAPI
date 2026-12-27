@@ -1,0 +1,209 @@
+name: Agent evals
+
+# The agent works on issues whose fix is known (lessons 8.9 and 10.3), each case on a machine
+# of its own: hours of work on one computer become the time of the slowest case.
+#
+# Never on its own: it says how good a change to the agent is, and that is a question
+# somebody has to ask. Start it by hand, or put the label measure-agent-tune (or, for a final
+# score, measure-agent-held_out) on a pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      split:
+        description: Which half of the cases
+        type: choice
+        options: [tune, held_out]
+        default: tune
+      repeat:
+        description: Runs of each case
+        type: number
+        default: 3
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-evals-${{ github.ref }}-${{ inputs.split || github.event.label.name }}
+  cancel-in-progress: true
+
+env:
+  CHAT_MODEL: qwen3:8b
+  EMBEDDING_MODEL: nomic-embed-text
+  OLLAMA_IMAGE: ollama/ollama:0.40.16
+  DATABASE_URL: postgresql+psycopg://atlas:atlas-test-password@localhost:5432/atlas
+
+jobs:
+  # Index and embed the project once, at the commit that all cases of this half start from.
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.label.name, 'measure-agent-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      split: ${{ steps.cases.outputs.split }}
+      ids: ${{ steps.cases.outputs.ids }}
+    defaults:
+      run:
+        working-directory: atlas
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: atlas
+          POSTGRES_PASSWORD: atlas-test-password
+          POSTGRES_DB: atlas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U atlas -d atlas"
+          --health-interval 2s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Choose the cases
+        id: cases
+        env:
+          WANTED: ${{ inputs.split || github.event.label.name }}
+        run: |
+          split="${WANTED#measure-agent-}"
+          cases="$(jq -c --arg split "$split" 'select(.split == $split)' ../evals/agent_ignite.jsonl)"
+          test -n "$cases"
+          {
+            echo "split=$split"
+            echo "ids=$(jq -sc 'map(.id)' <<< "$cases")"
+            echo "commit=$(jq -sr '.[0].commit' <<< "$cases")"
+          } >> "$GITHUB_OUTPUT"
+      - name: Start Ollama
+        run: |
+          docker run -d --name ollama -p 11434:11434 "$OLLAMA_IMAGE"
+          sleep 5
+          docker exec ollama ollama pull "$EMBEDDING_MODEL"
+      - name: Index and embed
+        env:
+          COMMIT: ${{ steps.cases.outputs.commit }}
+        run: |
+          uv sync --locked
+          uv run atlas init-db
+          git clone -q https://github.com/pytorch/ignite "$RUNNER_TEMP/ignite"
+          git -C "$RUNNER_TEMP/ignite" checkout -q "$COMMIT"
+          uv run atlas index --path "$RUNNER_TEMP/ignite" --repo pytorch/ignite
+          uv run atlas embed --repo pytorch/ignite
+      - name: Save the database
+        env:
+          PGPASSWORD: atlas-test-password
+        run: |
+          psql -h localhost -U atlas -c "INSERT INTO users (email, github_id) VALUES ('ada@example.com', 1)"
+          docker run --rm --network host -e PGPASSWORD pgvector/pgvector:pg17 \
+            pg_dump -h localhost -U atlas -Fc atlas > "$RUNNER_TEMP/atlas.dump"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: index-${{ steps.cases.outputs.split }}
+          path: ${{ runner.temp }}/atlas.dump
+
+  case:
+    needs: prepare
+    runs-on: ubuntu-latest
+    # Three runs of at most 30 minutes, and time to download the model.
+    timeout-minutes: 180
+    strategy:
+      # A case that fails says something about that case, not about the others.
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.prepare.outputs.ids) }}
+    defaults:
+      run:
+        working-directory: atlas
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: atlas
+          POSTGRES_PASSWORD: atlas-test-password
+          POSTGRES_DB: atlas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U atlas -d atlas"
+          --health-interval 2s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: index-${{ needs.prepare.outputs.split }}
+          path: ${{ runner.temp }}
+      - name: Get everything ready
+        env:
+          PGPASSWORD: atlas-test-password
+        run: |
+          docker run -d --name ollama -p 11434:11434 "$OLLAMA_IMAGE"
+          docker compose build sandbox-ignite &
+          git clone -q https://github.com/pytorch/ignite "$RUNNER_TEMP/ignite" &
+          uv sync --locked
+          docker run --rm -i --network host -e PGPASSWORD pgvector/pgvector:pg17 \
+            pg_restore -h localhost -U atlas -d atlas < "$RUNNER_TEMP/atlas.dump"
+          docker exec ollama ollama pull "$EMBEDDING_MODEL"
+          docker exec ollama ollama pull "$CHAT_MODEL"
+          wait
+          docker image inspect atlas-sandbox-ignite:local > "$RUNNER_TEMP/image.json"
+      - name: Work on the case
+        env:
+          CASE: ${{ matrix.id }}
+          SPLIT: ${{ needs.prepare.outputs.split }}
+          REPEAT: ${{ inputs.repeat || 3 }}
+        run: >-
+          uv run atlas eval-agent --clone "$RUNNER_TEMP/ignite" --email ada@example.com
+          --split "$SPLIT" --only "$CASE" --repeat "$REPEAT" --report "$RUNNER_TEMP/$CASE.json"
+      # The steps of every run: where the ideas for improvements come from (lesson 10.1).
+      - name: Save what the agent did
+        if: always()
+        env:
+          PGPASSWORD: atlas-test-password
+          CASE: ${{ matrix.id }}
+        run: >-
+          psql -h localhost -U atlas -At -c
+          "SELECT to_jsonb(run_steps) - 'provider_content' FROM run_steps ORDER BY run_id, ordinal"
+          > "$RUNNER_TEMP/$CASE.steps.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: result-${{ needs.prepare.outputs.split }}-${{ matrix.id }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.id }}.json
+            ${{ runner.temp }}/${{ matrix.id }}.steps.jsonl
+
+  report:
+    needs: [prepare, case]
+    # Also when a case broke: the others are still results.
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: atlas
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: result-${{ needs.prepare.outputs.split }}-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+      - name: Add up
+        run: |
+          uv sync --locked
+          uv run atlas eval-report "$RUNNER_TEMP"/results/*.json --out "$RUNNER_TEMP/report.json" \
+            | tee "$RUNNER_TEMP/report.txt"
+          { echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: report-${{ needs.prepare.outputs.split }}
+          path: ${{ runner.temp }}/report.json

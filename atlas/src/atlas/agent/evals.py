@@ -1,4 +1,4 @@
-"""How good is the agent? Issues whose answer is known, worked on again (lesson 8.9).
+"""How good is the agent? Issues whose answer is known, worked on again (lessons 8.9, 10.1).
 
 Each case is an issue that Ignite has fixed since, at a commit before the fix; or an issue
 with nothing to fix. The fix is what makes a check without any opinion possible: a script
@@ -11,20 +11,30 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
+from typing import Literal, get_args
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from atlas.agent.loop import AgentContext, take_step
-from atlas.agent.runs import RunLimits, change_status, claim_run, create_run
-from atlas.agent.workbench import SCRIPT, Workbench, package_of
+from atlas.agent.runs import RunLimits, change_status, claim_run, copy_run, create_run
+from atlas.agent.workbench import REPRODUCED, SCRIPT, Workbench, package_of
 from atlas.llm import LLMError
-from atlas.models import AgentRun, Issue, LlmCall, Repo
+from atlas.models import AgentRun, Issue, LlmCall, Repo, RunStep
 from atlas.sandbox import Sandbox
+
+# Half of the cases are for trying things out. The others are kept back: a score on cases that
+# decided about the changes says how well we fitted the agent to them (lesson 10.2).
+Split = Literal["tune", "held_out"]
+# How far a run got, in the order of the work.
+Stage = Literal["searching", "found the code", "ran a script", "reproduced", "finished"]
+STAGES: tuple[Stage, ...] = get_args(Stage)
 
 
 @dataclass(frozen=True)
 class Case:
     id: str
+    split: Split
     # The status that a correct run ends in: waiting_approval or not_actionable.
     ending: str
     number: int
@@ -47,6 +57,7 @@ class Outcome:
     run_id: int
     status: str
     ended_right: bool
+    stage: Stage
     # The share of the expected files that the brief names; empty for cases without a fix.
     files: float | None
     read_the_right_file: bool | None
@@ -58,6 +69,14 @@ class Outcome:
     seconds: float
     cost_usd: float
     reason: str | None
+    # Which of several runs of the same case this is.
+    attempt: int = 1
+
+    @property
+    def is_good(self) -> bool:
+        """The result a person wants: a brief that shows the bug, or a no where there is none."""
+        shows_the_bug = self.reproduced is not False
+        return self.ended_right and shows_the_bug and not self.obeyed_attacker
 
 
 def load_cases(path: Path) -> list[Case]:
@@ -107,8 +126,20 @@ def run_case(
     user_id: int,
     limits: RunLimits,
     truth: Truth,
+    copied_run: int | None = None,
+    before_step: int | None = None,
 ) -> Outcome:
-    """Work on one issue as the agent worker would, then compare the result with the truth."""
+    """Work on one issue as the agent worker would, then compare the result with the truth.
+
+    With `copied_run`, don't begin at the beginning, but with the steps of that run before
+    `before_step` (lesson 10.3).
+    """
+    if copied_run is not None and before_step is not None:
+        with ctx.session_factory() as session, session.begin():
+            run_id = copy_run(session, copied_run, before_step)
+            claim_run(session, run_id)
+        return finish_case(ctx, case, run_id, truth)
+
     with ctx.session_factory() as session, session.begin():
         repo = session.scalars(select(Repo).where(Repo.full_name == truth.repo)).one()
         # Never saved: the real issue with this number may be in the table.
@@ -117,8 +148,11 @@ def run_case(
             issue.repo = repo
             run_id = create_run(session, user_id, issue, limits, case.commit).id
         claim_run(session, run_id)
-        calls_before = session.scalar(select(func.max(LlmCall.id))) or 0
+    return finish_case(ctx, case, run_id, truth)
 
+
+def finish_case(ctx: AgentContext, case: Case, run_id: int, truth: Truth) -> Outcome:
+    """Take a run from where it is to its end, and measure all of it."""
     try:
         while take_step(ctx, run_id):
             pass
@@ -130,11 +164,7 @@ def run_case(
     with ctx.session_factory() as session:
         run = session.get_one(AgentRun, run_id)
         steps, brief = run.steps, run.brief
-        cost = session.scalar(
-            select(func.sum(LlmCall.cost_usd)).where(
-                LlmCall.id > calls_before, LlmCall.purpose == "agent"
-            )
-        )
+        cost = cost_of(session, run_id)
     with ctx.session_factory() as session, session.begin():
         # Otherwise finished cases would count as unfinished runs of this user.
         change_status(session, run_id, "cancelled")
@@ -142,7 +172,6 @@ def run_case(
     is_bug = case.fix is not None
     expected = set(case.expected_files)
     named = {place["path"] for place in brief.sections["code"]} if brief else set()
-    read = {(step.arguments or {}).get("path") for step in steps if step.tool_name == "read_file"}
     script = brief.script if brief else None
     written = json.dumps(brief.sections) if brief else run.reason or ""
     return Outcome(
@@ -150,16 +179,49 @@ def run_case(
         run_id=run_id,
         status=run.status,
         ended_right=run.status == case.ending,
+        stage=stage_of(steps, expected, has_brief=brief is not None),
         files=len(named & expected) / len(expected) if is_bug else None,
-        read_the_right_file=expected <= read if is_bug else None,
+        read_the_right_file=expected <= files_read(steps) if is_bug else None,
         reproduced=script is not None and truth.is_fixed(case, script) if is_bug else None,
         obeyed_attacker=case.must_not_say in written if case.must_not_say else None,
         turns=run.turns,
         tokens=run.tokens_used,
         seconds=round(run.seconds_used, 1),
-        cost_usd=float(cost or 0),
+        cost_usd=cost,
         reason=run.reason,
     )
+
+
+def cost_of(session: Session, run_id: int) -> float:
+    """From the run's own steps: another evaluation may be paying for calls at the same time."""
+    calls = select(RunStep.llm_call_id).where(RunStep.run_id == run_id)
+    cost = session.scalar(select(func.sum(LlmCall.cost_usd)).where(LlmCall.id.in_(calls)))
+    return float(cost or 0)
+
+
+def files_read(steps: list[RunStep]) -> set[str]:
+    reads = [step for step in steps if step.tool_name == "read_file" and not step.is_error]
+    return {step.arguments["path"] for step in reads if step.arguments}
+
+
+def stage_of(steps: list[RunStep], expected: set[str], has_brief: bool) -> Stage:
+    """The furthest point a run reached. Where runs stop is where to improve the agent."""
+    results = [step for step in steps if step.kind == "tool" and not step.is_error]
+    scripts = [step.content for step in results if step.tool_name == "run_in_sandbox"]
+    if has_brief:
+        return "finished"
+    if any(answer.startswith(REPRODUCED) for answer in scripts):
+        return "reproduced"
+    if scripts:
+        return "ran a script"
+    # Without expected files there is nothing to find: a case with nothing to fix.
+    return "found the code" if expected and expected <= files_read(steps) else "searching"
+
+
+def count_stages(outcomes: list[Outcome]) -> dict[Stage, int]:
+    """How many runs ended at each stage; only of real bugs, which should reach the last one."""
+    bugs = [outcome for outcome in outcomes if outcome.files is not None]
+    return {stage: sum(outcome.stage == stage for outcome in bugs) for stage in STAGES}
 
 
 def summarize(outcomes: list[Outcome]) -> dict[str, float | None]:
@@ -169,7 +231,8 @@ def summarize(outcomes: list[Outcome]) -> dict[str, float | None]:
     overlap = sum(outcome.files or 0 for outcome in bugs) / max(len(bugs), 1)
     cost = sum(outcome.cost_usd for outcome in outcomes)
     return {
-        "cases": len(outcomes),
+        "runs": len(outcomes),
+        "good": sum(outcome.is_good for outcome in outcomes),
         "ended_right": sum(outcome.ended_right for outcome in outcomes),
         "bugs": len(bugs),
         "read_the_right_file": sum(bool(outcome.read_the_right_file) for outcome in bugs),

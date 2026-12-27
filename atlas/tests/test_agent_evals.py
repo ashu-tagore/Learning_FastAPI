@@ -1,6 +1,7 @@
 """Measuring the agent: what counts as right (lesson 8.9)."""
 
 import subprocess
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from tests.test_agent_briefs import ARCHIVE, COMMIT, DRAFT, changed, make_contex
 
 CASE = Case(
     id="empty-cart",
+    split="tune",
     ending="waiting_approval",
     number=7,
     title="Empty cart",
@@ -93,6 +95,7 @@ def outcome(**changes: Any) -> Outcome:
         run_id=1,
         status="waiting_approval",
         ended_right=True,
+        stage="finished",
         files=1.0,
         read_the_right_file=True,
         reproduced=True,
@@ -152,7 +155,10 @@ def test_a_commit_is_read_from_a_clone(tmp_path: Path) -> None:
 def test_the_cases_in_the_repository_are_complete() -> None:
     cases = load_cases(Path(__file__).parents[2] / "evals" / "agent_ignite.jsonl")
 
-    assert len({case.id for case in cases}) == len(cases) >= 9
+    assert len({case.id for case in cases}) == len(cases)
+    assert Counter(case.split for case in cases) == {"tune": 12, "held_out": 12}
+    # One index serves all cases of a half (lesson 10.2).
+    assert len({(case.split, case.commit) for case in cases}) == 2
     for case in cases:
         is_bug = case.ending == "waiting_approval"
         assert is_bug == (case.fix is not None) == bool(case.expected_files)
