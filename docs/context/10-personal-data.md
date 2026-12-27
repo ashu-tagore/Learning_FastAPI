@@ -15,6 +15,7 @@ Everything Atlas knows about people, why, and when it goes (lesson 7.11). Update
 | Refresh tokens (hashes) | Staying signed in, noticing theft | They expire (30 days) |
 | Idempotency keys, with a copy of the answer | Safe retries | 1 day |
 | Finished jobs (an error text may quote data) | Finding out what went wrong | 30 days |
+| Events about runs (`outbox`): number of the run and its status | Telling other services | 7 days after they are published |
 | Deleted accounts: number and time only | Deleting them again after a restore | 90 days |
 | Authors and texts of public GitHub issues | Shown with the issue | The issue closes on GitHub |
 
@@ -25,6 +26,7 @@ Model calls (`llm_calls`) hold sizes and costs, never text or a user.
 | Place | What it holds | Until |
 |---|---|---|
 | Event stream in Redis | Ids of users who saved an issue | About 10,000 newer events |
+| Event stream of runs in Redis | Numbers of runs and their status | About 10,000 newer events |
 | Rate limits in Redis | User ids, client addresses, a hash of the email address | At most 15 minutes |
 | Logs of the API and Postgres | No email addresses or texts, by design: values and details of errors are hidden | 50 MB per container |
 | Base backups and WAL archive | Everything | **30 days, removed by a person.** `backup.sh` lists old backups and deletes nothing |

@@ -13,7 +13,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from atlas.api.deps import get_session_factory
-from atlas.models import Job, Repo
+from atlas.models import Job, OutboxEvent, Repo
 
 pytestmark = pytest.mark.anyio
 
@@ -32,15 +32,15 @@ async def add_job(session: AsyncSession, job: Job) -> None:
     await session.commit()
 
 
-async def oldest_waiting_job(client: httpx.AsyncClient) -> float:
+async def metric(client: httpx.AsyncClient, name: str) -> float:
     response = await client.get("/metrics")
     assert response.status_code == 200
-    [line] = [
-        line
-        for line in response.text.splitlines()
-        if line.startswith("atlas_oldest_waiting_job_seconds ")
-    ]
+    [line] = [line for line in response.text.splitlines() if line.startswith(f"{name} ")]
     return float(line.split()[1])
+
+
+async def oldest_waiting_job(client: httpx.AsyncClient) -> float:
+    return await metric(client, "atlas_oldest_waiting_job_seconds")
 
 
 async def test_with_nothing_to_do_nothing_waits(client: httpx.AsyncClient) -> None:
@@ -79,6 +79,20 @@ async def test_a_finished_job_doesnt_wait(
     await add_job(async_session, Job(status="succeeded", created_at=minutes_ago(300)))
 
     assert await oldest_waiting_job(client) == 0
+
+
+async def test_an_event_nobody_publishes_grows_old_too(
+    client: httpx.AsyncClient, async_session: AsyncSession
+) -> None:
+    """Its relay has no address to ask either (lesson 9.3)."""
+    async_session.add(OutboxEvent(type="test", data={}, created_at=minutes_ago(10)))
+    async_session.add(
+        OutboxEvent(type="test", data={}, created_at=minutes_ago(90), published_at=minutes_ago(89))
+    )
+    await async_session.commit()
+
+    age = await metric(client, "atlas_oldest_waiting_event_seconds")
+    assert age == pytest.approx(10 * 60, abs=5)
 
 
 class FrozenSession:

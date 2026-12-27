@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D55. Events about runs go through an outbox, thin and at least once (2026-12-27)
+**Decision:** `change_status` writes an event into the table `outbox` in its own transaction. The process `atlas relay` publishes the unmarked ones to the Redis stream `atlas:events:runs`, one relay at a time, and marks them. An event holds the run's number and its new status, nothing about the person; a consumer asks Atlas for the rest. Published events are kept for seven days.
+**Why:** measured with processes that die in one case of ten: publishing after the commit lost 61 of 952 events, publishing before it invented 34, the outbox neither. The capstone's emails depend on these events.
+**Rejected:** reading rows by "id greater than the last" (419 of 2,000 missed without any crash, because ids follow writing, not committing); `SKIP LOCKED` (a second relay would overtake the first); change data capture (another demanding system); moving the issue events of 5.6 to the outbox (a retried sync finds the same changes again).
+
 ### D54. The capstone is an email service, and its solution is in the repository (2026-12-27)
 **Decision:** lesson 9.5 asks learners to build `courier/`, a service that sends an email when a brief waits for its reader. The spec, the acceptance tests and a solution are all committed; the solution carries a warning not to look first. Email goes to a local test inbox. Atlas keeps the addresses.
 **Why:** the planned "notifications service" was already built in lesson 5.6. A committed solution lets CI prove that the acceptance tests can be passed.

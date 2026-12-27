@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from atlas.jobs import oldest_waiting_seconds
 from atlas.llm import ChatEvent, TextDelta
+from atlas.outbox import oldest_unpublished_seconds
 from atlas.timeouts import stop_without_waiting
 
 logger = logging.getLogger("atlas.api")
@@ -70,6 +71,9 @@ STOLEN_TOKENS = Counter(
 OLDEST_WAITING_JOB = Gauge(
     "atlas_oldest_waiting_job_seconds", "How long the job at the head of the queue is overdue"
 )
+OLDEST_WAITING_EVENT = Gauge(
+    "atlas_oldest_waiting_event_seconds", "How long the oldest unpublished event has waited"
+)
 
 tracer = trace.get_tracer("atlas")
 
@@ -81,14 +85,17 @@ def observe_request(scope: Any, status: int, seconds: float) -> None:
     REQUESTS.labels(scope["method"], route, status).observe(seconds)
 
 
-async def observe_waiting_jobs(session_factory: async_sessionmaker[AsyncSession]) -> None:
+async def observe_waiting_work(session_factory: async_sessionmaker[AsyncSession]) -> None:
     async def ask() -> None:
         async with session_factory() as session:
             overdue = await session.scalar(oldest_waiting_seconds())
+            unpublished = await session.scalar(oldest_unpublished_seconds())
         OLDEST_WAITING_JOB.set(max(0.0, overdue or 0.0))
+        OLDEST_WAITING_EVENT.set(unpublished or 0.0)
 
     # Unknown until the answer is there, which is not the same as zero.
     OLDEST_WAITING_JOB.set(math.nan)
+    OLDEST_WAITING_EVENT.set(math.nan)
     question = asyncio.create_task(ask())
     # The other metrics matter most when the database is in trouble, and Prometheus takes
     # an API that doesn't answer it in time for a dead one.
@@ -96,7 +103,7 @@ async def observe_waiting_jobs(session_factory: async_sessionmaker[AsyncSession]
     if not finished:
         stop_without_waiting(question)
     elif isinstance(question.exception(), SQLAlchemyError):
-        logger.warning("couldn't ask how long jobs have been waiting")
+        logger.warning("couldn't ask how long jobs and events have been waiting")
     else:
         await question
 

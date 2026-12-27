@@ -352,6 +352,16 @@ services:
     environment: *atlas-environment
     depends_on: *after-migrations
 
+  # Publishes the events that are saved together with a change (lesson 9.3).
+  relay:
+    <<: *after-a-crash
+    logging: *short-memory
+    profiles: ["app"]
+    image: atlas:local
+    command: ["atlas", "relay"]
+    environment: *atlas-environment
+    depends_on: *after-migrations
+
   # ---------- Watching it (lesson 7.8) ----------
 
   # Collects metrics every 5 seconds and checks the alert rules: http://localhost:9090

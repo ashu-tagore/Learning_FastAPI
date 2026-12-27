@@ -70,6 +70,14 @@ Same steps as AnswersFailing. It can wait until morning if answers work.
 3. Is Redis there? `docker compose ps -a redis`. After it comes back, the scheduler sends lost jobs again within minutes.
 4. No alert, but old data all the same: then no job was *created*. `docker compose ps -a scheduler`.
 
+## EventsWaiting
+
+**Users:** Atlas itself works. Whoever waits for an event, such as an email that a brief is ready, doesn't get it yet. Nothing is lost: the events are rows in the table `outbox`.
+
+1. `docker compose ps -a relay`. Stopped: `docker compose --profile app up -d relay`. It sends everything that waits, oldest first.
+2. Running: `docker compose logs --tail 20 relay`. `couldn't publish events` names the reason, usually Redis: `docker compose ps -a redis`.
+3. Neither: a second relay may hold the rows. `docker compose exec db psql -U atlas -c "SELECT pid, state, wait_event, query FROM pg_stat_activity WHERE query LIKE '%outbox%'"`.
+
 ## ReplicaNotFollowing
 
 **Users:** nothing yet. Lists and searches may show old data.

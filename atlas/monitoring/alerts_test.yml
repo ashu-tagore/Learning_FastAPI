@@ -207,3 +207,21 @@ tests:
             exp_annotations:
               summary: A job has been waiting for 24m 0s; new issues and code don't arrive
               first_step: docker compose ps -a worker, then docker compose logs worker
+
+  - name: events that nobody publishes are noticed, a short break is not
+    interval: 1m
+    input_series:
+      - series: atlas_oldest_waiting_event_seconds
+        values: 0+60x4 0x5 0+60x30
+    alert_rule_test:
+      - alertname: EventsWaiting
+        eval_time: 9m
+        exp_alerts: []
+      - alertname: EventsWaiting
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: An event has been waiting for 9m 0s; other services don't hear of finished runs
+              first_step: docker compose ps -a relay, then docker compose logs relay

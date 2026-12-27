@@ -14,6 +14,7 @@ atlas scheduler
 atlas sync pytorch/ignite
 atlas jobs
 atlas notifier
+atlas relay
 atlas digest --day 2026-11-19
 atlas retention --dry-run
 atlas llm "What is an event in a training loop?" --stream
@@ -75,6 +76,7 @@ from atlas.llm.calls import cost_usd, make_chat, make_embeddings, record
 from atlas.logs import configure_logging
 from atlas.models import AgentRun, Issue, IssueFit, Job, LlmCall, Repo, RunStep, User
 from atlas.notifier import run_notifier as run_notifier_loop
+from atlas.outbox import run_relay as run_relay_loop
 from atlas.personal_data import apply_retention
 from atlas.queue import RedisQueue
 from atlas.sandbox import Sandbox, SandboxError
@@ -156,6 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("worker", help="run background jobs from the queue")
     commands.add_parser("scheduler", help="queue a sync of every repository, periodically")
     commands.add_parser("notifier", help="turn issue events into users' notifications")
+    commands.add_parser("relay", help="publish events about agent runs (lesson 9.3)")
 
     llm_parser = commands.add_parser("llm", help="ask the configured language model")
     llm_parser.add_argument("prompt")
@@ -555,6 +558,15 @@ def run_notifier() -> int:
         return 1
     configure_logging()
     run_notifier_loop(ctx.session_factory, ctx.events, worker.stop_on_signals())
+    return 0
+
+
+def run_relay() -> int:
+    ctx = worker_context()
+    if ctx is None:
+        return 1
+    configure_logging()
+    run_relay_loop(ctx.session_factory, ctx.events.client, worker.stop_on_signals())
     return 0
 
 
@@ -1086,6 +1098,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return run_digest(args)
     if args.command == "notifier":
         return run_notifier()
+    if args.command == "relay":
+        return run_relay()
     if args.command == "sync":
         return run_sync(args)
     if args.command == "jobs":

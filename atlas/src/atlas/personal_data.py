@@ -29,6 +29,7 @@ from atlas.models import (
     Job,
     Message,
     Notification,
+    OutboxEvent,
     RefreshToken,
     RunStep,
     User,
@@ -67,6 +68,8 @@ RULES = (
     Rule("notifications", Notification, Notification.created_at, timedelta(days=90)),
     Rule("digests", Digest, Digest.created_at, timedelta(days=90)),
     Rule("finished jobs", Job, Job.finished_at, timedelta(days=30)),
+    # Long enough to look at last week's when a consumer made a mistake (lesson 9.3).
+    Rule("published events", OutboxEvent, OutboxEvent.published_at, timedelta(days=7)),
     # Longer than any backup is kept: until then, a restore could bring the account back.
     Rule("deletion records", AccountDeletion, AccountDeletion.deleted_at, timedelta(days=90)),
 )

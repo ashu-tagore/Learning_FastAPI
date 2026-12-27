@@ -51,7 +51,7 @@ from atlas.api.schemas import ErrorResponse
 from atlas.api.telemetry import (
     is_a_probe,
     observe_request,
-    observe_waiting_jobs,
+    observe_waiting_work,
     send_to,
     start_tracing,
     trace_queries,
@@ -327,7 +327,7 @@ def create_app(
         @app.get("/metrics", include_in_schema=False)
         async def metrics(session_factory: SessionFactoryDep) -> Response:
             """Every metric's current value, in the text format Prometheus reads."""
-            await observe_waiting_jobs(session_factory)
+            await observe_waiting_work(session_factory)
             return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     for module in (

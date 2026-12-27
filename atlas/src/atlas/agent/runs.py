@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, selectinload
 from atlas.llm import ChatResult, Message, ToolCall
 from atlas.llm.calls import record
 from atlas.models import AgentRun, Issue, RunStep, User
+from atlas.outbox import add_event
 from atlas.untrusted import quoted
 
 UNFINISHED = ("queued", "running", "paused", "waiting_approval")
@@ -181,7 +182,12 @@ def change_status(session: Session, run_id: int, status: str, reason: str | None
         )
         .returning(AgentRun.id)
     )
-    return changed is not None
+    if changed is None:
+        return False
+    # In the same transaction: whoever waits for this change will hear of it, or it didn't
+    # happen (lesson 9.3).
+    add_event(session, "run.status_changed", {"run_id": run_id, "status": status})
+    return True
 
 
 def claim_run(session: Session, run_id: int | None = None) -> int | None:

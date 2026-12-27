@@ -89,6 +89,17 @@ groups:
           summary: "A job has been waiting for {{ $value | humanizeDuration }}; new issues and code don't arrive"
           first_step: docker compose ps -a worker, then docker compose logs worker
 
+      - alert: EventsWaiting
+        # The relay asks every second. Nothing gets lost while it is away, and nobody would
+        # notice either: the changes themselves are saved as always (lesson 9.3).
+        expr: atlas_oldest_waiting_event_seconds > 60
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "An event has been waiting for {{ $value | humanizeDuration }}; other services don't hear of finished runs"
+          first_step: docker compose ps -a relay, then docker compose logs relay
+
   - name: protection-stopped
     rules:
       - alert: ReplicaNotFollowing

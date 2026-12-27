@@ -19,9 +19,11 @@ users ──< refresh_tokens
   └──< agent_runs ──< run_steps                   (an agent's work on an issue, lesson 8.3)
 
 account_deletions              (ids of deleted users, for after a restore, lesson 7.11)
+outbox                         (events about runs, until the relay has sent them, lesson 9.3)
 llm_calls                      (every request to a language model, with its cost)
 """
 
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -574,6 +576,24 @@ class RunStep(Base):
     finished_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class OutboxEvent(Base):
+    """An event that is committed together with the change it tells about (lesson 9.3)."""
+
+    __tablename__ = "outbox"
+    __table_args__ = (
+        # The relay asks every second. Nearly all rows are published, and not in here.
+        Index("ix_outbox_waiting", "id", postgresql_where=text("published_at IS NULL")),
+    )
+
+    # The order. Not a name for the event: after a restore, numbers are given out again.
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    key: Mapped[uuid.UUID] = mapped_column(server_default=func.gen_random_uuid())
+    type: Mapped[str] = mapped_column(String(50))
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class IssueBrief(Base):

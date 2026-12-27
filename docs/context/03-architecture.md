@@ -32,10 +32,13 @@ flowchart LR
 | Sandbox | Runs untrusted generated code | Isolation: no network, no secrets, hard resource limits |
 | Postgres | All durable state, full-text search, vectors (pgvector) | One database keeps the course simpler than adding a vector DB |
 | Scheduler and notifier | `atlas scheduler` queues syncs; `atlas notifier` turns `issue.updated` stream events into notifications | Small loops with one job each; safe to duplicate |
+| Relay | `atlas relay` copies committed events from the table `outbox` to the Redis stream `atlas:events:runs` | An event about our own change must exist exactly when the change does (9.3) |
 | Redis | Local queue, search cache, rate limits, the `issue.updated` event stream | Fast shared state between processes |
 | Object storage | Repository snapshots (`snapshots/<repo>/<commit>.tar.gz`), downloaded through presigned links | Large immutable files don't belong in Postgres or pass through the API |
 
 The queue carries only a job id; the job's kind, repository, status, attempts and last error live in the Postgres `jobs` table. This makes jobs idempotent and inspectable (lessons 5.1 to 5.3, decision D26). A worker may end a job only while its attempt is the current one, so one that was paused past its lease changes nothing (9.1, D52). Events are different from jobs: the issues sync publishes `issue.updated` to a Redis Stream, and each feature that cares reads it with its own consumer group (lesson 5.6, decision D27).
+
+Every change of a run's status is also an event for other services (9.3, D55), written by `change_status` in the same transaction. The contract: stream `atlas:events:runs`, fields `id` (the same for each copy), `type` (`run.status_changed`) and `data` (JSON with `run_id` and `status`). At least once; in order for each run. New fields may be added; a new meaning gets a new type.
 
 ## LLM and embedding providers
 
@@ -181,7 +184,7 @@ Evaluation data is not in the database: cases, thresholds and hand grades are fi
 
 ## Local development stack
 
-`docker compose up` starts: `api`, `worker`, `agent-worker`, `postgres` (with pgvector), `redis`, `seaweedfs` (S3-compatible object storage, `weed mini`), and optionally `ollama`. Since lesson 7.1 the Atlas processes run from one image (`atlas/Dockerfile`) as compose services under the `app` profile (`docker compose --profile app up -d --build`): `migrate` runs the migrations and exits, then `api`, `worker`, `scheduler`, `notifier` and `agent-worker` start. Plain `docker compose up -d` still starts only the backing services, for tests and the command line. Tests run against a real Postgres, not SQLite, because pgvector and full-text search are Postgres features.
+`docker compose up` starts: `api`, `worker`, `agent-worker`, `postgres` (with pgvector), `redis`, `seaweedfs` (S3-compatible object storage, `weed mini`), and optionally `ollama`. Since lesson 7.1 the Atlas processes run from one image (`atlas/Dockerfile`) as compose services under the `app` profile (`docker compose --profile app up -d --build`): `migrate` runs the migrations and exits, then `api`, `worker`, `scheduler`, `notifier`, `relay` and `agent-worker` start. Plain `docker compose up -d` still starts only the backing services, for tests and the command line. Tests run against a real Postgres, not SQLite, because pgvector and full-text search are Postgres features.
 
 ## Production (Part 7)
 
@@ -194,7 +197,7 @@ There is no cloud deployment (D35). "Production" is the same image and compose s
 - Personal data has an inventory, [10-personal-data.md](10-personal-data.md), and an end (7.11): people can export and delete their account, the scheduler applies retention periods once a day, errors are logged without values, and deletions are repeated after a restore.
 - One API process takes about 60 visits a second (three requests each) on a machine with 4 cores; its own core is the limit, not Postgres (7.12). `atlas/loadtest/visits.js` measures it, as the compose service `loadtest`. The profile `scale` puts nginx in front of several API processes (9.2, D53); two take about 120 visits a second.
 - Secrets (LLM API key, GitHub token, JWT secret) come from environment variables or an untracked `.env`, never from images or git.
-- Optional public site (7.14): `render.yaml` runs the API and web UI from the image CI publishes to ghcr.io, on Render's free plan (0.1 CPU, 512 MB, asleep after 15 idle minutes), with Render's free Redis and Postgres at Neon (free, 1 GB, reached directly, not through its pooler). No worker, scheduler, notifier or model there: search answers by words, and questions get no answer. CI's `deploy` job migrates the database, then calls Render's deploy hook; it runs only when the repository variable `DEPLOY` is `true`.
+- Optional public site (7.14): `render.yaml` runs the API and web UI from the image CI publishes to ghcr.io, on Render's free plan (0.1 CPU, 512 MB, asleep after 15 idle minutes), with Render's free Redis and Postgres at Neon (free, 1 GB, reached directly, not through its pooler). No worker, scheduler, notifier, relay or model there: search answers by words, and questions get no answer. CI's `deploy` job migrates the database, then calls Render's deploy hook; it runs only when the repository variable `DEPLOY` is `true`.
 
 ## Security summary
 

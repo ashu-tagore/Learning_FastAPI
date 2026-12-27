@@ -1,0 +1,295 @@
+---
+title: "9.3 Services and events: the outbox"
+description: "You want an email when a brief is ready, sent by a service of its own. Kill a thousand processes at random moments and count the events that get lost or invented, then build the table that makes both impossible, and find out why a reader that remembers the last id misses one event in five."
+---
+
+::: {.lesson-meta}
+Part 9 · Lesson 3 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Two places, one promise" and all of "In the project". You need the outbox for the capstone in lesson 9.5. The section on splitting services is short, and worth it before an interview.
+:::
+
+::: {.callout-note title="Analogy: the order book and the bell"}
+A baker finishes a wedding cake, writes "done" into the order book, and then rings the bell for the driver. One day the phone rings between the two. The cake is done, the book says so, and the driver never hears a bell.
+
+So the baker changes the order: first the bell, then the book. The next day the cake falls on the floor just after the bell. The driver stands there, and there is no cake.
+
+Then the baker's daughter has an idea. "Write *driver not called yet* into the same line of the book. In one stroke, with the same pen." Now someone walks past the book every minute, rings for each such line, and ticks it off. If they forget the tick, the driver is called twice, and says: "I know, order 12, I have it."
+:::
+
+## The problem
+
+An agent needs minutes for a brief, so nobody waits in front of the screen. You'd like an email: "Your brief is ready." The capstone in lesson 9.5 is a small service, `courier/`, that sends it.
+
+But how does `courier` find out? The stretch of lesson 8.7 gave a first answer: publish an event to a Redis stream after the commit. It also said that such an event can get lost. How often, and does the other order help? I let 1,000 processes each save one change, and let each of them die at a random moment in one case out of ten:
+
+```text
+commit_then_publish  952 saved:  61 lost,   0 invented
+publish_then_commit  918 saved:   0 lost,  34 invented
+```
+
+- **Commit, then publish:** 61 changes were saved, and nobody will ever hear of them.
+- **Publish, then commit:** 34 events tell of something that never happened. The user gets an email about a brief that doesn't exist.
+
+Your processes die less often than one in ten. But they do die: at every deploy that takes too long, at every full memory. And no log says which event is missing, because the process that knew is gone.
+
+## Theory
+
+### Two places, one promise
+
+The trouble has a name, the **dual write**: one change has to be written to two systems, here Postgres and Redis. A transaction covers one system. Between the two writes there's always a moment in which one has happened and the other hasn't. No order of the two lines removes this moment.
+
+The way out is to write to only *one* system. The event becomes a row in the same database, in the same transaction as the change. This table is called an **outbox**, like the tray for letters that still have to be posted:
+
+```{mermaid}
+flowchart LR
+  subgraph T["one transaction"]
+    A["agent_runs<br/>status = waiting_approval"]
+    B["outbox<br/>+ one event"]
+  end
+  B --> R["relay"]
+  R --> S[("Redis stream")]
+  S --> C["courier"]
+  S --> D["whoever comes next"]
+```
+
+A separate process, the **relay**, reads the outbox, publishes each event, and marks it. If it dies between publishing and marking, it publishes the event again. So this gives **at least once** (lesson 9.1), and the receiver has to recognise copies. That's the good kind of problem: a copy can be recognised, a lost event can't.
+
+### When to split a service
+
+Until now, everything about Atlas lives in one code base with one database. This is called a **monolith**, and it's no insult. A call between two functions doesn't get lost, a transaction covers everything, and one deploy changes all of it.
+
+A **service** of its own has its own code, its own data and its own deploys. You pay for it with everything that lesson 9.1 taught. What do you get?
+
+| A good reason | For `courier` |
+|---|---|
+| It may fail without taking the rest with it | A slow mail server must not slow down the agent |
+| It scales differently | Not needed |
+| It needs other rights | Only `courier` knows the mail server's password |
+| Another team wants to deploy it on their own days | You, in lesson 9.5, without touching Atlas |
+
+"The code is getting messy" isn't on the list. A mess that is split has the same mess, plus a network. First draw the border inside the monolith, as a module with a small interface. If the border stays quiet for some months, you can still cut there.
+
+Two rules keep the parts apart:
+
+- **Each service owns its data.** `courier` never reads Atlas's tables. Otherwise every migration of Atlas can break it, and nobody notices before production.
+- **What they exchange is a contract.** Whoever publishes an event can't see who reads it. Add new fields freely. Never rename or remove one, or change its meaning. A new meaning gets a new `type`.
+
+### Ask or be told?
+
+Services can talk in two ways. One *asks* the other over HTTP and waits, or one *tells* everybody, with an event, and goes on.
+
+Telling is better when something **has happened** and the sender doesn't care who acts on it. Asking is better when you need the answer **now**. `courier` needs both: an event says "run 7 waits for approval", and then it asks Atlas for the rest, just before it sends the mail.
+
+Why isn't everything in the event? An event tells you how things *were*. If `courier` was switched off for a day, the brief may have been read long ago, and the account may be deleted. Lesson 5.6's events were "fat", because the issue is gone afterwards and nobody could be asked. These here are "thin", because the truth can still be asked for. And no email address ends up in Redis.
+
+## In the project
+
+### The table
+
+Migration 0022 and `models.py`:
+
+```python
+class OutboxEvent(Base):
+    __tablename__ = "outbox"
+    __table_args__ = (
+        # The relay asks every second. Nearly all rows are published, and not in here.
+        Index("ix_outbox_waiting", "id", postgresql_where=text("published_at IS NULL")),
+    )
+
+    # The order. Not a name for the event: after a restore, numbers are given out again.
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    key: Mapped[uuid.UUID] = mapped_column(server_default=func.gen_random_uuid())
+    type: Mapped[str] = mapped_column(String(50))
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = ...
+    published_at: Mapped[datetime | None] = ...
+```
+
+Why two ids? A consumer remembers the ids it has handled. After a restore (lesson 7.6), Postgres counts on from an older number. A new event would get a number that the consumer knows already, and be ignored as a copy. A random key is never given twice.
+
+### One line at the right place
+
+Where are events written? An agent worker finishes runs, the API cancels and approves them, and a run can fail in three places. If each had to remember the event, one would forget it. But lesson 8.3 sent all of them through one function, `change_status`. So there's one place:
+
+```python
+    if changed is None:
+        return False
+    # In the same transaction: whoever waits for this change will hear of it, or it didn't
+    # happen (lesson 9.3).
+    add_event(session, "run.status_changed", {"run_id": run_id, "status": status})
+    return True
+```
+
+`add_event` adds a row to the caller's session, nothing more. If the caller rolls back, the event goes with the change. This is what a deep module gives you years later: a new rule for *every* change costs one line.
+
+### The relay
+
+`atlas relay` calls this function every second:
+
+```python
+def publish_waiting(session_factory: sessionmaker[Session], client: redis.Redis) -> int:
+    """Send the events that wait, oldest first; return how many were sent."""
+    with session_factory() as session, session.begin():
+        waiting = session.scalars(
+            select(OutboxEvent)
+            .where(OutboxEvent.published_at.is_(None))
+            .order_by(OutboxEvent.id)
+            .limit(BATCH_SIZE)
+            .with_for_update()
+        ).all()
+        for event in waiting:
+            client.xadd(
+                STREAM,
+                {"id": str(event.key), "type": event.type, "data": json.dumps(event.data)},
+                maxlen=KEPT_IN_STREAM,
+                approximate=True,
+            )
+            event.published_at = func.now()
+    return len(waiting)
+```
+
+Short, and nearly every line has a trap next to it.
+
+**The trap of the last id.** Many relays are written like this: remember the last id, and ask for `id > last`. No column to mark, no updates. It looks better. Eight writers saved 2,000 events, while both kinds of reader were running:
+
+```text
+id > last seen           419 of 2000 events missed
+published_at IS NULL       0 of 2000 events missed
+```
+
+One event in five was gone, with no crash at all. Postgres gives out an id when a row is *written*. Other transactions see the row when it's *committed*. A slow transaction takes number 41 and works on. A quick one takes 42 and commits. The reader sees 42 and remembers it. Then 41 is committed, and nobody ever asks for it again. A time instead of an id has the same hole. So ask for the mark, not for the position.
+
+**The trap of `SKIP LOCKED`.** Lesson 8.3 used it so that two workers take two different runs. Here, a second relay would take the *next* hundred events and overtake the first: "cancelled" could arrive before "queued". A plain `FOR UPDATE` makes the second one wait. I changed it to see whether the test notices:
+
+```text
+FAILED tests/test_outbox.py::test_two_relays_neither_repeat_nor_reorder
+```
+
+**The order you really get.** Events of *different* runs may arrive in another order than they were committed, as with 41 and 42. Events of the *same* run can't. `change_status` locks the run's row first and writes the event afterwards, so the second change of a run waits for the first. That's all a consumer needs, and it's what the module's description promises. (A copy can still arrive late. A consumer that has seen its id ignores it.)
+
+### Kill it again
+
+The same 1,000 processes, with an outbox and a relay that dies as often as they do:
+
+```text
+with_an_outbox       912 saved:   0 lost,   0 invented, 279 twice
+```
+
+Nothing lost, nothing invented. There were 279 copies, because a dying relay repeats its whole batch of ten. The number is high because I kill it so often. What matters is that a copy has the same `id`.
+
+Then the real program. A run finishes and is rejected, and `XRANGE` shows both events in Redis:
+
+```text
+id      30c2a939-7b62-43a5-8b3b-17cab7c238d0
+type    run.status_changed
+data    {"run_id": 1, "status": "waiting_approval"}
+
+id      5a4f3a8d-b94e-42f7-8a2e-af37a5a85cad
+type    run.status_changed
+data    {"run_id": 1, "status": "rejected"}
+```
+
+I stopped Redis and cancelled another run. Atlas didn't notice: the cancellation was saved as always, and its event waited. After Redis came back, the time between saving and publishing was:
+
+```text
+1|waiting_approval|00:00:00.637294
+2|rejected|00:00:00.637294
+3|cancelled|00:00:04.661732
+```
+
+### An outbox that nobody empties
+
+There's a new way to fail, and it's quiet. If the relay is dead, Atlas works perfectly. Runs finish, users click, no error anywhere. Only the emails stop. So `/metrics` now has `atlas_oldest_waiting_event_seconds`, asked of the database like the jobs in lesson 7.15, and an alert `EventsWaiting` with a runbook.
+
+The other end needs care too: published rows pile up. The daily clean-up of lesson 7.11 deletes them after a week. It never deletes one that still waits, however old it is.
+
+## Trade-offs *(deep dive)*
+
+**Polling.** The relay asks Postgres once a second, even at night. The partial index is almost empty, so this costs next to nothing, and an event is half a second late on average. Postgres can also wake the relay (`LISTEN` and `NOTIFY`). But such a call is lost if nobody listens at that moment, so the polling has to stay as a net. For an email, half a second is fine.
+
+**Reading the WAL.** Every committed change is in Postgres's WAL (lesson 7.5) anyway, in the order of the commits. Tools such as Debezium read it and publish the changes; this is called **change data capture**. No polling, and no order problem. In exchange, you run one more demanding system, and if it stops, Postgres keeps its WAL until the disk is full (lesson 7.13).
+
+**An HTTP call in place of a stream.** The relay could call `courier` directly. That's one system less. It would have to know every receiver, and one that is down would hold up the others.
+
+**The outbox slows down every change,** by one insert. That's cheap. The expensive mistake is a large `data` column.
+
+**Do you need it at all?** The in-app notifications of lesson 5.6 don't use an outbox: their events tell of changes at *GitHub*, and a retried sync finds the same changes again. If losing an event only means that somebody looks at a page later, commit and publish. Use an outbox when somebody would miss it.
+
+## Common mistakes
+
+- **"We publish right after the commit, what can happen in a millisecond?"** 61 of 952.
+- **Remembering the last id or time** when reading rows that others are writing.
+- **Publishing inside the transaction**, before the commit. The consumer may ask Atlas about a change that isn't visible yet.
+- **A consumer without a memory.** At least once means: sometimes twice.
+- **Services that share a database.** They look separate, and can only be deployed together.
+- **No alert on the age of the oldest event.**
+
+## Check yourself
+
+**1.** A colleague says: "Redis has transactions too. We open one in each, and commit both at the end." Does it help?
+
+::: {.callout-tip collapse="true" title="Answer"}
+No. One of the two commits comes first, and the process can die between them. There are protocols that let two systems commit together (*two-phase commit*). Both systems must support it, and if the coordinator dies in the middle, both wait with their locks held. Redis doesn't support it. The outbox needs only one commit.
+:::
+
+**2.** The relay sends an event, and `XADD` times out. What do we know, and what does the relay do?
+
+::: {.callout-tip collapse="true" title="Answer"}
+We know nothing: the event may be in the stream or not (lesson 9.1). The exception rolls back the transaction, so the event stays unmarked and is sent again a second later. If it had arrived the first time, there's now a copy with the same id.
+:::
+
+**3.** `courier` gets `waiting_approval` for run 7 and asks Atlas, which answers that the run is `done`. A mistake?
+
+::: {.callout-tip collapse="true" title="Answer"}
+No. The event told the truth about the past, and the person was quicker than the mail. There's nothing to send. This is why a consumer asks before it acts, and why the event doesn't contain the text of the email.
+:::
+
+## Exercise
+
+`courier` had a bug for two days: it took every event and threw it away. The bug is fixed. Write a function `publish_again(session, since)` that lets the relay send everything since then once more, and a test. Then think: will the emails be sent now?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+def publish_again(session: Session, since: datetime) -> int:
+    """Let the relay send everything since then once more."""
+    again = session.scalars(
+        update(OutboxEvent)
+        .where(OutboxEvent.created_at >= since, OutboxEvent.published_at.is_not(None))
+        .values(published_at=None)
+        .returning(OutboxEvent.id)
+    )
+    return len(again.all())
+```
+
+```python
+def test_events_can_be_sent_again(factory, client) -> None:
+    add_numbers(factory, 1)
+    with factory() as session:
+        repaired_from = session.scalar(select(func.clock_timestamp()))
+    add_numbers(factory, 2, 3)
+    publish_waiting(factory, client)
+
+    with factory() as session, session.begin():
+        assert publish_again(session, repaired_from) == 2
+    publish_waiting(factory, client)
+
+    assert numbers(client) == [1, 2, 3, 2, 3]
+```
+
+And no, probably no email is sent. The events have the same ids as before, and a good consumer has written down that it handled them. It has to forget these ids too. Don't give the events *new* ids instead: every other consumer, which made no mistake, would do its work twice.
+
+This only works because published events are kept for a week. How long you keep them is how late you may notice a bug. (Not in the reference code.)
+:::
+
+## Stretch
+
+- Write the script with eight writers yourself: two tables, one reader for each way. How does the number of missed events change with the time between writing and committing?
+- An event is also a promise about its *form*. Write a test that fails if somebody renames `run_id` in the event. Who should own this test, Atlas or `courier`?
+- Measure what the outbox costs: the time of 1,000 calls of `change_status` with and without `add_event`.
+
+## What changed in the project
+
+New `atlas/outbox.py`, the table `outbox` (migration 0022) and the process `atlas relay`, also in `compose.yml`. `change_status` adds an event to every change of a run. The metric `atlas_oldest_waiting_event_seconds`, the alert `EventsWaiting` and its runbook. Published events are deleted after seven days. Commit: `feat: Added an outbox that publishes every change of a run`.

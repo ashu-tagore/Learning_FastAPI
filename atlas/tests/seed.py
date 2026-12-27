@@ -39,6 +39,7 @@ from atlas.models import (
     LlmCall,
     Message,
     Notification,
+    OutboxEvent,
     RefreshToken,
     Repo,
     User,
@@ -117,6 +118,7 @@ def seed(session: Session) -> None:
         ]
     )
     session.add(AccountDeletion(user_id=999_999))
+    session.add(OutboxEvent(type="run.status_changed", data={"run_id": 1, "status": "done"}))
     session.add(Job(kind="sync_repo", repo_id=repo.id, status="succeeded"))
 
     call = LlmCall(
