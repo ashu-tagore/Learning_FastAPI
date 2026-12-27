@@ -5,9 +5,10 @@ from functools import lru_cache
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from atlas.agent.briefs import BriefDraft, NotActionable, check_draft, reproduction_of
 from atlas.agent.codebase import Codebase, ProjectFiles, ReadFile, SearchCodebase
 from atlas.agent.runs import RunState
-from atlas.agent.toolbox import Tool, ToolBox
+from atlas.agent.toolbox import Tool, ToolBox, ToolError
 from atlas.agent.workbench import RunScript, RunTests, Workbench
 from atlas.llm import EmbeddingProvider
 from atlas.sandbox import Sandbox
@@ -29,7 +30,8 @@ def make_tools(
 
     def tools_for(run: RunState) -> ToolBox:
         source = download(run.repo, run.commit)
-        codebase = Codebase(session_factory, embedder, run.repo, ProjectFiles(source))
+        files = ProjectFiles(source)
+        codebase = Codebase(session_factory, embedder, run.repo, files)
         tools = code_tools(codebase)
         image = sandbox_images.get(run.repo)
         if image is not None:
@@ -45,6 +47,21 @@ def make_tools(
                 Tool("run_in_sandbox", RunScript, workbench.run_script),
                 Tool("run_tests", RunTests, workbench.run_tests),
             ]
+        has_sandbox = image is not None
+
+        def submit(draft: BriefDraft) -> str:
+            if has_sandbox and reproduction_of(run) is None:
+                raise ToolError(
+                    "No script has failed as described yet. Use run_in_sandbox first, or "
+                    "report_not_actionable if the problem can't be reproduced."
+                )
+            check_draft(draft, files)
+            return "Accepted. A person reads it now."
+
+        tools += [
+            Tool("submit_brief", BriefDraft, submit),
+            Tool("report_not_actionable", NotActionable, lambda report: "Noted."),
+        ]
         return ToolBox(tools)
 
     return tools_for

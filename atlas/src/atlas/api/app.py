@@ -35,6 +35,7 @@ from atlas.api.limits import RateLimiter, ResponseCache
 from atlas.api.routes import (
     ask,
     auth,
+    briefs,
     digests,
     issues,
     jobs,
@@ -342,6 +343,7 @@ def create_app(
         digests,
         ask,
         runs,
+        briefs,
     ):
         app.include_router(module.router)
 

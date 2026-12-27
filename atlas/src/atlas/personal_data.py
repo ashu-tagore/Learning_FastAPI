@@ -25,6 +25,7 @@ from atlas.models import (
     Digest,
     Feedback,
     IdempotencyKey,
+    IssueBrief,
     Job,
     Message,
     Notification,
@@ -95,6 +96,9 @@ def export_account(session: Session, user_id: int) -> dict[str, Rows]:
         )
     my_runs = select(AgentRun.id).where(AgentRun.user_id == user_id)
     exported["run_steps"] = _rows(session, _visible(RunStep).where(RunStep.run_id.in_(my_runs)))
+    exported["issue_briefs"] = _rows(
+        session, _visible(IssueBrief).where(IssueBrief.run_id.in_(my_runs))
+    )
     return exported
 
 

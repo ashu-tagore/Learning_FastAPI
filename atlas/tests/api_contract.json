@@ -37,6 +37,18 @@
       "422"
     ]
   },
+  "/briefs/{brief_id}": {
+    "get": [
+      "200",
+      "422"
+    ]
+  },
+  "/briefs/{brief_id}.md": {
+    "get": [
+      "200",
+      "422"
+    ]
+  },
   "/conversations": {
     "get": [
       "200"
@@ -168,13 +180,31 @@
       "422"
     ]
   },
+  "/runs/{run_id}/approve": {
+    "post": [
+      "200",
+      "422"
+    ]
+  },
   "/runs/{run_id}/cancel": {
     "post": [
       "200",
       "422"
     ]
   },
+  "/runs/{run_id}/events": {
+    "get": [
+      "200",
+      "422"
+    ]
+  },
   "/runs/{run_id}/pause": {
+    "post": [
+      "200",
+      "422"
+    ]
+  },
+  "/runs/{run_id}/reject": {
     "post": [
       "200",
       "422"

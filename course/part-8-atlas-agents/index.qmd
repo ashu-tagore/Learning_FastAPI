@@ -14,7 +14,7 @@ title: "Part 8: AI engineering: Atlas Agents"
 | 8.4 | [Sandboxing untrusted code: per-repo images, no network, resource limits](04-sandboxing-untrusted-code.qmd) | `sandbox/`, Ignite image |
 | 8.5 | [Issue scouting: syncing good first issues, fit scoring against a skills profile](05-issue-scouting.qmd) | Ranked issues |
 | 8.6 | [The reproduction loop: write, run, verify, run the project's checks, bounded iterations](06-the-reproduction-loop.qmd) | Repro step |
-| 8.7 | Human in the loop and the Issue Brief: approvals, the explain-it-back gate, live progress over SSE *(coming soon)* | Briefs, run view |
+| 8.7 | [Human in the loop and the Issue Brief: approvals, the explain-it-back gate, live progress over SSE](07-human-in-the-loop-and-the-issue-brief.qmd) | Briefs, run view |
 | 8.8 | Security for agents: prompt injection, tool permissions, audit trails *(coming soon)* | Guardrails |
 | 8.9 | Evaluating agents: replaying closed issues, file-overlap score, cost and latency budgets *(coming soon)* | Agent evals |
 | 8.10 | Review and practice *(coming soon)* | Unguided: a new read-only agent tool |

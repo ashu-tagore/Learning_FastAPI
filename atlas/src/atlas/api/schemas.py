@@ -274,7 +274,17 @@ class NoteOut(BaseModel):
 
 # ---------- Agent runs (lesson 8.3) ----------
 
-RunStatus = Literal["queued", "running", "paused", "done", "failed", "cancelled"]
+RunStatus = Literal[
+    "queued",
+    "running",
+    "paused",
+    "waiting_approval",
+    "done",
+    "rejected",
+    "not_actionable",
+    "failed",
+    "cancelled",
+]
 
 
 class RunCreate(BaseModel):
@@ -290,9 +300,9 @@ class RunOut(BaseModel):
     issue_title: str
     commit: str
     status: RunStatus
-    # Why it failed, for people.
+    # Why it ended without a brief, for people.
     reason: str | None
-    answer: str | None
+    brief_id: int | None
     turns: int
     max_turns: int
     tokens_used: int
@@ -308,7 +318,7 @@ class RunStepOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     ordinal: int
-    kind: Literal["task", "model", "tool"]
+    kind: Literal["task", "model", "tool", "reminder"]
     content: str
     # What the model asked for: on its own step, and on the step of each tool.
     tool_calls: list[dict[str, Any]] | None
@@ -321,6 +331,29 @@ class RunStepOut(BaseModel):
 
 class RunDetail(RunOut):
     steps: list[RunStepOut]
+
+
+class ApproveIn(BaseModel):
+    model_config = REQUEST_BODY
+
+    # Three sentences or so. Less doesn't show whether somebody understood the problem.
+    explanation: str = Field(min_length=100, max_length=4_000)
+
+
+class RejectIn(BaseModel):
+    model_config = REQUEST_BODY
+
+    reason: str = Field(default="", max_length=1_000)
+
+
+class BriefOut(BaseModel):
+    id: int
+    run_id: int
+    approved: bool
+    # The whole document, as text. It quotes strangers and a model: never render it as HTML
+    # without cleaning it.
+    markdown: str
+    created_at: datetime
 
 
 # ---------- Errors ----------

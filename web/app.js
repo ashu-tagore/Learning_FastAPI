@@ -96,7 +96,16 @@ function issueItem(issue, savedIds) {
     await api(`/issues/${issue.id}/saved`, { method: isSaved ? "DELETE" : "PUT" });
     loadIssues(true);
   });
-  item.append(link, " ", button, meta);
+  const investigate = document.createElement("button");
+  investigate.type = "button";
+  investigate.className = "secondary";
+  investigate.textContent = "Investigate";
+  investigate.addEventListener("click", () =>
+    startRun(issue.id).catch((error) => {
+      meta.textContent = error.message;
+    }),
+  );
+  item.append(link, " ", button, " ", investigate, meta);
   return item;
 }
 
@@ -161,6 +170,7 @@ document.querySelectorAll("[role=tab]").forEach((tab) => {
     if (tab.dataset.tab === "issues") loadIssues(true);
     if (tab.dataset.tab === "fits") loadFits();
     if (tab.dataset.tab === "saved") loadSaved();
+    if (tab.dataset.tab === "runs") loadRuns();
   });
 });
 
@@ -187,7 +197,7 @@ async function* serverSentEvents(response) {
         if (isComment || separator === -1) continue;
         fields[line.slice(0, separator)] = line.slice(separator + 2);
       }
-      if (fields.event) yield { event: fields.event, data: JSON.parse(fields.data) };
+      if (fields.event) yield { event: fields.event, id: fields.id, data: JSON.parse(fields.data) };
     }
   }
 }
@@ -434,6 +444,159 @@ async function loadFits() {
       "Nothing yet. Describe your skills in the Profile tab; scores follow within the hour.";
   }
 }
+
+// ---------- Runs: watch an agent, then decide ----------
+
+let shownRun = null;
+// Aborted when another run is opened, so that two streams never write into one list.
+let watching = null;
+
+const RUN_ACTIONS = {
+  pause: ["queued", "running"],
+  resume: ["paused"],
+  cancel: ["queued", "running", "paused", "waiting_approval"],
+};
+const STILL_WORKING = ["queued", "running", "paused"];
+
+async function startRun(issueId) {
+  const run = await api("/runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ issue_id: issueId }),
+  });
+  $('[data-tab="runs"]').click();
+  openRun(run);
+}
+
+async function loadRuns() {
+  const runs = await api("/runs");
+  const items = runs.map((run) => {
+    const item = document.createElement("li");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "secondary";
+    open.textContent = `#${run.issue_number} ${run.issue_title}`;
+    open.addEventListener("click", () => openRun(run));
+    item.append(open, ` ${run.status.replaceAll("_", " ")}`);
+    return item;
+  });
+  $("#runs").replaceChildren(...items);
+  if (items.length === 0) $("#runs").textContent = "No runs yet. Choose an issue and press Investigate.";
+}
+
+// Everything in a step was written by a model or comes from a strangers' code: text only.
+function stepItem(step) {
+  const item = document.createElement("li");
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  const asked = (step.tool_calls ?? []).map((call) => call.name).join(", ");
+  const names = {
+    task: "The issue",
+    model: asked ? `The model asks for ${asked}` : "The model says",
+    tool: `Result of ${step.tool_name}`,
+    reminder: "Atlas reminds it to finish",
+  };
+  summary.textContent = names[step.kind];
+  const text = document.createElement("pre");
+  const args = step.arguments ? `${JSON.stringify(step.arguments, null, 2)}\n\n` : "";
+  text.textContent = args + step.content;
+  details.append(summary, text);
+  item.append(details);
+  item.classList.toggle("error", step.is_error);
+  return item;
+}
+
+async function showRun(run) {
+  shownRun = run;
+  const reason = run.reason ? `: ${run.reason}` : "";
+  $("#run-status").textContent = `${run.status.replaceAll("_", " ")}${reason}`;
+  document.querySelectorAll("[data-run-action]").forEach((button) => {
+    button.hidden = !RUN_ACTIONS[button.dataset.runAction].includes(run.status);
+  });
+  $("#approve-form").hidden = run.status !== "waiting_approval";
+  $("#download-brief").hidden = run.status !== "done";
+  $("#brief").hidden = run.brief_id === null;
+  if (run.brief_id !== null) $("#brief").textContent = (await api(`/briefs/${run.brief_id}`)).markdown;
+}
+
+async function openRun(run) {
+  watching?.abort();
+  watching = new AbortController();
+  const { signal } = watching;
+  $("#run").hidden = false;
+  $("#run-title").textContent = `#${run.issue_number} ${run.issue_title}`;
+  $("#run-message").textContent = "";
+  $("#explanation").value = "";
+  $("#steps").replaceChildren();
+  await showRun(run);
+
+  // The stream ends after a while, or when the connection breaks. Go on from the last step.
+  let lastStep = -1;
+  while (!signal.aborted) {
+    try {
+      const send = () =>
+        fetch(`/runs/${run.id}/events`, {
+          headers: { Authorization: `Bearer ${tokens.access}`, "Last-Event-ID": lastStep },
+          signal,
+        });
+      let response = await send();
+      if (response.status === 401 && (await refreshTokens())) response = await send();
+      if (!response.ok) return;
+      for await (const { event, id, data } of serverSentEvents(response)) {
+        if (event === "step") {
+          lastStep = id;
+          $("#steps").append(stepItem(data));
+        } else {
+          await showRun(data);
+        }
+      }
+      const isOver = !STILL_WORKING.includes(shownRun.status);
+      if (isOver) return loadRuns();
+    } catch (error) {
+      if (signal.aborted) return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
+
+async function decide(action, body) {
+  try {
+    await showRun(
+      await api(`/runs/${shownRun.id}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+    show("", $("#run-message"));
+    loadRuns();
+  } catch (error) {
+    show(error.message, $("#run-message"), true);
+  }
+}
+
+document.querySelectorAll("[data-run-action]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    await decide(button.dataset.runAction, {});
+    // A resumed run goes on, and its stream may have ended meanwhile.
+    if (button.dataset.runAction === "resume") openRun(shownRun);
+  });
+});
+
+$("#approve-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  decide("approve", { explanation: $("#explanation").value });
+});
+$("#reject").addEventListener("click", () => decide("reject", {}));
+
+$("#download-brief").addEventListener("click", () => {
+  // Made from the text on the page: a plain link couldn't send the token.
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([$("#brief").textContent], { type: "text/markdown" }));
+  link.download = `issue-${shownRun.issue_number}-brief.md`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+});
 
 // ---------- Profile ----------
 

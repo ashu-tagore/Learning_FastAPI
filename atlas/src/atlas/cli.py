@@ -48,6 +48,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from atlas import answer, digest, evals, fit, issue_cache, storage, worker
 from atlas.agent import loop
+from atlas.agent.briefs import as_markdown
 from atlas.agent.codebase import Codebase, ProjectFiles
 from atlas.agent.loop import AgentContext
 from atlas.agent.mcp_server import serve
@@ -713,12 +714,15 @@ def run_agent(args: argparse.Namespace) -> int:
             for step in run.steps[shown:]:
                 print(step_line(step), file=sys.stderr)
             shown = len(run.steps)
-    print(run.answer or run.reason)
+            if run.brief is not None:
+                print(as_markdown(run, run.brief, run.approval))
+    if run.reason is not None:
+        print(run.reason)
     print(
         f"{run.status}: {run.turns} turns, {run.tokens_used:,} tokens, {run.seconds_used:.0f} s",
         file=sys.stderr,
     )
-    return 0 if run.status == "done" else 1
+    return 0 if run.status == "waiting_approval" else 1
 
 
 def step_line(step: RunStep) -> str:

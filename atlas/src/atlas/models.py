@@ -483,7 +483,8 @@ class AgentRun(Base):
     __tablename__ = "agent_runs"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('queued', 'running', 'paused', 'done', 'failed', 'cancelled')",
+            "status IN ('queued', 'running', 'paused', 'waiting_approval', 'done', 'rejected', "
+            "'not_actionable', 'failed', 'cancelled')",
             name="agent_runs_status_valid",
         ),
         # Two clicks, or two tabs, start one run.
@@ -493,7 +494,7 @@ class AgentRun(Base):
             "repo_id",
             "issue_number",
             unique=True,
-            postgresql_where=text("status IN ('queued', 'running', 'paused')"),
+            postgresql_where=text("status IN ('queued', 'running', 'paused', 'waiting_approval')"),
         ),
         # "My runs, newest first", the query behind GET /runs.
         Index("ix_agent_runs_user", "user_id", "id"),
@@ -516,6 +517,8 @@ class AgentRun(Base):
     status: Mapped[str] = mapped_column(String(20), default="queued", server_default="queued")
     # Why it ended the way it did, in words for the user.
     reason: Mapped[str | None] = mapped_column(Text)
+    # Not written since lesson 8.7: a run ends with a brief. Dropped by the next migration, so
+    # that the old version of the code can still run while this one is deployed (lesson 7.7).
     answer: Mapped[str | None] = mapped_column(Text)
     max_turns: Mapped[int]
     token_budget: Mapped[int]
@@ -535,6 +538,8 @@ class AgentRun(Base):
 
     repo: Mapped[Repo] = relationship()
     steps: Mapped[list["RunStep"]] = relationship(order_by="RunStep.ordinal")
+    brief: Mapped["IssueBrief | None"] = relationship(back_populates="run")
+    approval: Mapped["Approval | None"] = relationship()
 
 
 class RunStep(Base):
@@ -542,7 +547,9 @@ class RunStep(Base):
 
     __tablename__ = "run_steps"
     __table_args__ = (
-        CheckConstraint("kind IN ('task', 'model', 'tool')", name="run_steps_kind_valid"),
+        CheckConstraint(
+            "kind IN ('task', 'model', 'tool', 'reminder')", name="run_steps_kind_valid"
+        ),
         # Two workers on one run can't both add its fifth step: the second one fails.
         UniqueConstraint("run_id", "ordinal"),
     )
@@ -567,3 +574,40 @@ class RunStep(Base):
     finished_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class IssueBrief(Base):
+    """What a run found out, as the model submitted it. Rendered when somebody reads it."""
+
+    __tablename__ = "issue_briefs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_runs.id", ondelete="CASCADE"), unique=True
+    )
+    # A BriefDraft (agent/briefs.py).
+    sections: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # What showed the problem in the sandbox. Empty if the project has no sandbox.
+    script: Mapped[str | None] = mapped_column(Text)
+    output: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    run: Mapped[AgentRun] = relationship(back_populates="brief")
+
+
+class Approval(Base):
+    """A person's decision about a brief. One per run, and final."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (
+        CheckConstraint("decision IN ('approved', 'rejected')", name="approvals_decision_valid"),
+    )
+
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    decision: Mapped[str] = mapped_column(String(10))
+    # The problem in the person's own words; or why the brief was no use.
+    explanation: Mapped[str] = mapped_column(Text)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

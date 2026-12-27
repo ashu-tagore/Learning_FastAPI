@@ -21,6 +21,8 @@
   }
 }
 * { box-sizing: border-box; }
+/* Otherwise `display: inline-block` on buttons wins, and hidden ones stay visible. */
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--bg);
@@ -91,4 +93,9 @@ mark { background: color-mix(in srgb, var(--accent) 25%, transparent); color: in
 .answer.error { color: var(--danger); }
 .sources { color: var(--muted); font-size: 0.9rem; list-style: none; padding-left: 0; overflow-wrap: anywhere; }
 .feedback { display: flex; gap: 0.5rem; color: var(--muted); }
+.steps { padding-left: 1.5rem; }
+.steps li { margin: 0.4rem 0; overflow-wrap: anywhere; }
+.steps li.error { color: var(--danger); }
+.steps pre, .brief { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
+.brief { border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem; }
 #new-conversation { margin-top: 0.75rem; }

@@ -17,36 +17,41 @@ from datetime import timedelta
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from atlas.agent.briefs import ENDINGS, reproduction_of
 from atlas.agent.runs import (
     RunState,
     RunTaken,
     add_step,
     change_status,
     claim_run,
-    finish_run,
     hand_over,
     load_run,
     retry_later,
 )
 from atlas.agent.toolbox import ToolBox
-from atlas.llm import ChatProvider, ChatRequest
+from atlas.llm import ChatProvider, ChatRequest, ToolCall, user
+from atlas.models import IssueBrief
 
 logger = logging.getLogger("atlas.agent")
 
 SYSTEM = """You investigate an issue of an open source project, so that a person can work on it.
-Find facts with the tools; never answer from memory and never guess.
-Search first, then read the most promising files. Answer these questions:
-1. Which files and lines does the issue concern?
-2. What does that code do today, and why does that lead to the issue?
-3. Can the issue be reproduced? If you have run_in_sandbox, use it until it answers FAILS AS
-   DESCRIBED, or until you are sure that the issue can't be reproduced. Then say so.
-4. What is still unclear?
-Name files and lines. Do not write a patch or replacement code: the person does that.
-When you know enough, reply in at most 200 words."""
+Find facts with the tools; never answer from memory and never guess. In this order:
+1. Search, then read the code that the issue is about.
+2. Reproduce the problem with run_in_sandbox, if you have it, until it answers FAILS AS
+   DESCRIBED. If a script fails for another reason, correct the script.
+3. Read AGENTS.md or CONTRIBUTING.md for rules that apply, and find the existing test file.
+4. Finish with submit_brief. If you can't reproduce the problem, or it is no bug, finish with
+   report_not_actionable instead.
+Name files and lines you have read. Never write a patch or replacement code: the person does
+that. Only the two finishing tools end your work; don't answer in plain text."""
+
+REMINDER = """Your work isn't finished yet. Go on with the tools, or finish it with submit_brief
+or report_not_actionable."""
 
 # Claude thinks inside this limit too, so it is far more than an answer needs.
 MAX_TOKENS = 4096
 MAX_ATTEMPTS = 3
+MAX_REMINDERS = 2
 RETRY_SECONDS = 30
 POLL_SECONDS = 2.0
 
@@ -116,14 +121,37 @@ def take_step(ctx: AgentContext, run_id: int) -> bool:
             change_status(session, run_id, "failed", problem)
         return False
 
-    waiting = state.unanswered
-    if waiting:
-        started = time.monotonic()
-        result = ctx.tools_for(state).run(waiting[0])
-        with ctx.session_factory() as session, session.begin():
-            add_step(session, state, result, time.monotonic() - started)
-        return True
+    if state.unanswered:
+        return _run_a_tool(ctx, state, state.unanswered[0])
     return _ask_the_model(ctx, state)
+
+
+def _run_a_tool(ctx: AgentContext, state: RunState, call: ToolCall) -> bool:
+    started = time.monotonic()
+    result = ctx.tools_for(state).run(call)
+    is_the_end = call.name in ENDINGS and not result.is_error
+    with ctx.session_factory() as session, session.begin():
+        add_step(session, state, result, time.monotonic() - started)
+        if is_the_end:
+            end_run(session, state, call)
+    return not is_the_end
+
+
+def end_run(session: Session, state: RunState, call: ToolCall) -> None:
+    """Keep what the model finished with. Its last step is saved in the same transaction."""
+    if call.name == "report_not_actionable":
+        change_status(session, state.id, ENDINGS[call.name], call.arguments["reason"])
+        return
+    shown = reproduction_of(state)
+    session.add(
+        IssueBrief(
+            run_id=state.id,
+            sections=call.arguments,
+            script=shown.script if shown else None,
+            output=shown.output if shown else None,
+        )
+    )
+    change_status(session, state.id, ENDINGS[call.name])
 
 
 def _ask_the_model(ctx: AgentContext, state: RunState) -> bool:
@@ -142,9 +170,16 @@ def _ask_the_model(ctx: AgentContext, state: RunState) -> bool:
         add_step(session, state, reply.as_message(), time.monotonic() - started, reply)
         if reply.stop_reason == "tool_use":
             return True
-        if reply.stop_reason == "end":
-            finish_run(session, state.id, reply.text)
-        else:
+        if reply.stop_reason != "end":
             # A tool call in such a reply may be incomplete, so none is run.
             change_status(session, state.id, "failed", f"The model stopped: {reply.stop_reason}.")
-    return False
+            return False
+
+        # It talked instead of finishing. Small models do, and a reminder usually helps.
+        if state.reminders >= MAX_REMINDERS:
+            change_status(session, state.id, "failed", "The model stopped without a brief.")
+            return False
+        with_its_answer = load_run(session, state.id)
+        assert with_its_answer is not None  # add_step has just found it
+        add_step(session, with_its_answer, user(REMINDER), seconds=0)
+    return True

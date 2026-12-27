@@ -122,10 +122,14 @@ The agent loop is our own code on the Messages API, not a hosted agent service, 
 | `read_file` | Read a file range from the snapshot of the run's commit | None |
 | `run_in_sandbox` | Run a script in the target's sandbox image and judge by fixed rules whether it ends with the expected error (`agent/workbench.py`); a success is checked twice | Sandboxed only |
 | `run_tests` | Run one test file of the project, or one test | Sandboxed only |
-| `record_finding` | Save a structured finding to the run | Writes to the run only |
-| `submit_brief` | Finish with the brief's sections as structured data | Moves run to `waiting_approval` |
+| `submit_brief` | Finish with the brief's sections as structured data. Refused if a file, a line or a quote doesn't exist, if it contains code, or if no script failed as described | Moves run to `waiting_approval` |
+| `report_not_actionable` | Finish without a brief, with the reason | Moves run to `not_actionable` |
 
-There is no tool that writes to GitHub, the network, or the host. A run keeps the commit it started with (`agent_runs.commit`) for reading and running. It has at most 8 sandbox runs; a project without a sandbox image gets no sandbox tools.
+A model that answers in plain text is reminded to finish with one of these two, twice at most; then the run has failed. The reproduction in a brief comes from the sandbox step, never from the form. Setup commands and rules per project are written by a person (`agent/projects.py`).
+
+Approval: at least 100 characters, no eight words in a row from the brief. `GET /runs/{id}/events` polls `run_steps` once a second, returns its connection between polls, uses the step's number as the event id (`Last-Event-ID`) and ends after ten minutes.
+
+There is no tool that writes to GitHub, the network, or the host. A run keeps the commit it started with (`agent_runs.commit`) for reading and running. It has at most 8 sandbox runs; a project without a sandbox image gets no sandbox tools. Old snapshots are pruned (5.4), so a run that stays paused for many syncs fails when it goes on.
 
 ## Sandbox
 
@@ -150,7 +154,7 @@ erDiagram
   messages ||--o{ citations : cites
   agent_runs ||--o{ run_steps : made_of
   agent_runs ||--o| issue_briefs : produces
-  agent_runs ||--o{ approvals : needs
+  agent_runs ||--o| approvals : needs
   run_steps |o--o| llm_calls : costs
 ```
 
@@ -166,8 +170,8 @@ erDiagram
 | `jobs` | kind, payload, status, attempts, last_error (background job state) |
 | `agent_runs` | user_id, repo_id, issue_number, status, reason, turns, tokens_used, seconds_used and their limits, lease_until |
 | `run_steps` | run_id, ordinal (unique together), kind (task, model, tool), content, tool_name, arguments, tool_calls, provider_content, llm_call_id |
-| `approvals` | run_id, decision, explanation, decided_at |
-| `issue_briefs` | run_id, sections (JSON), markdown, repro_verified |
+| `approvals` | run_id (one per run), user_id, decision, explanation, decided_at |
+| `issue_briefs` | run_id (one per run), sections (JSON, as submitted), script and output of the reproduction; the Markdown is rendered when read |
 | `llm_calls` | provider, model, purpose, tokens in/out, cost, latency_ms |
 
 Evaluation data is not in the database: cases, thresholds and hand grades are files in `evals/` (reviewed in pull requests like code), and each run writes a JSON report that CI keeps as an artifact (D30).

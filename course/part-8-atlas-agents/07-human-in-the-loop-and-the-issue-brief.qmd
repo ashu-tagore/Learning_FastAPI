@@ -1,0 +1,337 @@
+---
+title: "8.7 Human in the loop: the Issue Brief, approval, and live progress"
+description: "Turn a run into a document that a person can trust and has to understand. Check what can be checked, let a person decide, ask them to explain the problem back, and show every step as it happens."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 7 · About 4 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "What a person is for", then `check_draft` and the approve route. Then watch a run in the web UI.
+:::
+
+::: {.callout-note title="Analogy: the junior doctor's report"}
+A junior doctor examines a patient at night and writes a report: what hurts, what the tests showed, what they suggest. In the morning the senior doctor doesn't just sign. They ask: "So tell me, what does this patient have?"
+
+The question does two things. It finds errors in the report. And it makes sure that whoever signs has understood, because from now on it's their patient.
+:::
+
+## The problem
+
+A run of lesson 8.6 ends with 200 words of free text. Three things are wrong with that:
+
+- **You can't rely on it.** It may name a file that doesn't exist, or claim a reproduction that never happened.
+- **It asks nothing of you.** You could copy it into a pull request without having understood a word. Ignite forbids exactly this: its rules say you must be able to explain the task, and that an agent must not write your descriptions or replies.
+- **You wait ten minutes in the dark**, and see only the end.
+
+This lesson solves them with a form, an approval and a stream.
+
+## Theory
+
+### What a person is for
+
+"Human in the loop" often means a button: *Allow? Yes / No.* People press Yes. After the twentieth time they no longer read.
+
+An approval is worth something only if it takes a little effort, at the one moment that matters. So Atlas doesn't ask during the work: the sandbox makes every step harmless anyway. It asks **once**, at the end, and it asks a question that can't be answered without reading: *what is the problem, in your own words?* We call it the **explain-it-back gate**.
+
+Can people cheat? Of course. They can paste text from another model. The gate can't force anyone to learn. It takes away the *accident* of not learning.
+
+### A form instead of an essay
+
+How do you check 200 words of text? You don't. You ask for a form instead. The model finishes by calling a tool, `submit_brief`, and the tool's arguments are the fields: a summary, places in the code, rules that apply, steps.
+
+Now each field can be treated by what it is:
+
+| In the brief | Who vouches for it |
+|---|---|
+| Files, lines, quoted rules | Checked: they exist at the run's commit |
+| Reproduction: script and output | Taken from the sandbox step, not from the form |
+| Setup commands | Written by a person, once per project |
+| Summary, approach, open questions | The model. You check them |
+| Your explanation | You |
+
+The most useful column is the one that isn't there. The form has **no field for the reproduction**. The model isn't asked whether it reproduced the issue. Atlas looks it up.
+
+### Two honest ends, and one that isn't
+
+A tool for success alone would push the model toward success. So there's a second one, `report_not_actionable`: can't be reproduced, wrong use, a matter of taste. Ignite's rules list such cases as "not bugs". It's a good result: it saves an evening.
+
+And if the model simply stops with some text? Small models do that often. Atlas answers with a reminder, twice at most. Then the run has failed, and says so.
+
+### The states of a run, complete
+
+```{mermaid}
+stateDiagram-v2
+    [*] --> queued
+    queued --> running
+    running --> waiting_approval: submit_brief accepted
+    running --> not_actionable: report_not_actionable
+    running --> failed: limit or error
+    waiting_approval --> done: explained
+    waiting_approval --> rejected
+```
+
+(Pause and cancel, from lesson 8.3, are left out here.)
+
+Nothing runs while a run waits. No process, no lease, no memory: one row in Postgres. You can decide next week. That's why lesson 8.3 put so much work into saving steps.
+
+### Showing progress: ask the table
+
+The agent worker writes steps, the API must send them to a browser. They're different processes. Lesson 5.6 connected such processes with Redis streams. Here there's something simpler: **the steps are already in a table, numbered from zero.** So the API asks once a second for steps with a higher number than the last one sent.
+
+Is polling bad? It costs one small indexed query per second for each person who watches. Steps take 5 to 60 seconds, so a second of delay is invisible. A message system would be faster, and would be one more thing that can lose a message.
+
+The numbers have another use. Server-Sent Events let each event carry an `id`. After a broken connection, the client sends the last one back in the header `Last-Event-ID`, and gets only what it missed.
+
+## In the project
+
+### Red: a brief that can be shown to be wrong
+
+```python
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"code": [{**DRAFT["code"][0], "path": "shop/basket.py"}]}, "no file shop/basket.py"),
+        ({"code": [{**DRAFT["code"][0], "end_line": 40}]}, "has 2 lines, not 1-40"),
+        ({"conventions": [{"path": "AGENTS.md", "quote": "Always write docs."}]}, "this quote"),
+        ({"test_file": "tests/test_basket.py"}, "no test file tests/test_basket.py"),
+        ({"approach": ["```python\nreturn 0\n```"]}, "The person writes the code"),
+        ...
+    ],
+)
+def test_a_brief_that_can_be_shown_to_be_wrong_is_sent_back(changes, problem):
+    with pytest.raises(ToolError, match="not accepted") as error:
+        check_draft(BriefDraft.model_validate(changed(**changes)), ProjectFiles(ARCHIVE))
+
+    assert problem in str(error.value)
+```
+
+### The form and its check
+
+`BriefDraft` is a Pydantic model like the arguments of every other tool, so the model gets its schema, and mistakes go back as text (lesson 8.2). `check_draft` in `atlas/agent/briefs.py` adds what a schema can't know:
+
+```python
+def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:
+    """Raise a ToolError that lists everything that can be shown to be wrong."""
+    problems = [problem for place in draft.code for problem in problems_with_place(place, files)]
+    for rule in draft.conventions:
+        text = files.read(rule.path)
+        if text is None:
+            problems.append(f"There is no file {rule.path}.")
+        elif not is_quoted(rule.quote, text):
+            problems.append(f"{rule.path} doesn't contain this quote: {rule.quote}")
+    ...
+    if any(looks_like_code(text) for text in prose):
+        problems.append("Describe the approach in words. The person writes the code.")
+    if problems:
+        raise ToolError("The brief was not accepted. " + " ".join(problems))
+```
+
+It collects *all* problems before it answers. One at a time would cost a model call each.
+
+Asking for quotes is a cheap trick with a large effect. "Follows the project's conventions" can't be checked. A sentence copied word for word can.
+
+### Where the reproduction comes from
+
+```python
+def reproduction_of(run: RunState) -> Reproduction | None:
+    """The newest script of this run that failed as described, by the sandbox's judgment."""
+    for message in reversed(run.conversation):
+        if message.answers is None or not message.content.startswith(REPRODUCED):
+            continue
+        if message.answers.name == "run_in_sandbox":
+            return Reproduction(message.answers.arguments["script"], message.content)
+    return None
+```
+
+Three conditions, and each closes a door. It must be a tool's result, not the model's own words. It must *start* with the sentence, because a script can print anything later on. And it must come from the sandbox: `read_file` could return a file that contains the sentence.
+
+If a project has a sandbox and there's no such step, `submit_brief` refuses.
+
+### Setup commands are not the model's business
+
+`atlas/agent/projects.py` holds, for each project, how to set it up, which checks to run and what its rules say about AI. A person copied them from Ignite's documents. A model would get most of them right, and one wrong. For ten lines that change twice a year, don't use a model.
+
+### Saving the end
+
+When an ending tool is accepted, its step, the brief and the new status are saved in **one transaction**:
+
+```python
+with ctx.session_factory() as session, session.begin():
+    add_step(session, state, result, time.monotonic() - started)
+    if is_the_end:
+        end_run(session, state, call)
+```
+
+If they were separate, a crash in between would leave a run that has submitted its brief and goes on working.
+
+Migration `0020` adds the tables `issue_briefs` and `approvals`, one row per run at most, and the new states. The old column `answer` stays for one more release, unused, because the old version of the code still writes it during a deployment (lesson 7.7).
+
+### Approve, by explaining
+
+```python
+@router.post("/{run_id}/approve")
+async def approve_run(
+    run_id: int, body: ApproveIn, user: CurrentUser, session: SessionDep
+) -> RunOut:
+    """Accept the brief by explaining the problem in your own words."""
+    run = await get_own_run(session, run_id, user)
+    copied = copied_from(body.explanation, run.brief) if run.brief else None
+    if copied is not None:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "explanation_copied",
+            f'Use your own words. This is in the brief: "{copied}"',
+        )
+    approval = Approval(
+        run_id=run_id, user_id=user.id, decision="approved", explanation=body.explanation
+    )
+    return await move(session, run_id, user, "done", approval)
+```
+
+Two rules, both simple enough to explain to the person they stop: at least 100 characters, and no eight words in a row from the brief. A model could grade the explanation. It would sometimes refuse a good one, and nobody could say why. **Don't let a machine judge a person when a plain rule will do.**
+
+`move` changes the status only if the run is waiting, and saves the approval in the same transaction. Press Approve twice, and the second one gets a 409.
+
+`GET /briefs/{id}.md` gives the finished document, but only after approval. Until then its section "Your explanation" is empty, and so is its point.
+
+### Watch it live
+
+```python
+for _ in range(int(STREAM_SECONDS / POLL_SECONDS)):
+    run = await get_own_run(session, run_id, user)
+    new_steps = await session.scalars(
+        select(RunStep)
+        .where(RunStep.run_id == run_id, RunStep.ordinal > last_event_id)
+        .order_by(RunStep.ordinal)
+    )
+    ...
+    # Gives the connection back while this waits: hundreds may be watching.
+    await session.commit()
+
+    for step in steps:
+        last_event_id = step.ordinal
+        yield ServerSentEvent(event="step", data=step, id=str(step.ordinal))
+    ...
+    await sleep(POLL_SECONDS)
+```
+
+The `commit` before the `sleep` is easy to forget and expensive. A session keeps its database connection until its transaction ends. Without that line, twenty people watching would hold twenty connections, doing nothing, and the API would stand still (lesson 7.7).
+
+The stream ends by itself after ten minutes, and the browser connects again from the last step. Otherwise a forgotten tab holds a connection for days.
+
+### In the web UI
+
+The Runs tab shows the steps as they come, then the brief, then the question. The brief is shown as plain text, not as formatted Markdown. It quotes a stranger's issue and a model's words, so the page must not interpret it (more in lesson 8.8). I started a run for an issue called `Empty <b>cart</b> breaks the page` and let a step contain `<img src=x onerror=alert(1)>`. Both appear as these characters.
+
+In that test I also pasted the brief's summary as my explanation:
+
+```text
+Use your own words. This is in the brief: "the average of an empty cart raises an"
+```
+
+The screenshot showed one more thing that no test had: *Pause* and *Download* were visible when they shouldn't have been. The script set `hidden`, and a CSS rule `display: inline-block` for buttons overruled it. Look at your page now and then.
+
+## A real run
+
+`qwen3:8b`, on a CPU, with the issue "`convert_tensor` fails when a batch is a defaultdict". The first script forgot `import torch`. The second one worked:
+
+```text
+  6  tool       2.7 s  NOT reproduced. The script itself is wrong: NameError: name 'torch' is not defined
+  7  model     26.6 s  asks for run_in_sandbox
+  8  tool       5.3 s  This FAILS AS DESCRIBED. It ends with the expected error.
+     ...               (it reads its way from convert_tensor to apply_to_type)
+ 19  model    116.6 s  (an empty answer)
+ 20  reminder   0.0 s  Your work isn't finished yet. Go on with the tools, or finish it with ...
+ 21  model    226.0 s  asks for submit_brief
+ 22  tool       0.2 s  The brief was not accepted. CONTRIBUTING.md doesn't contain this quote:
+                       Ensure that all edge cases, including non-standard data structures
+                       like defaultdict, are handled appropriately.
+     ...
+ 28  tool       0.3 s  Accepted. A person reads it now.
+waiting_approval: 14 turns, 42,810 tokens, 740 s
+```
+
+Look at step 22. **The model invented a rule**, a very convincing one, and attributed it to `CONTRIBUTING.md`. In free text you would have believed it. Here it cost one more round.
+
+This is what came out, shortened:
+
+```text
+## Where in the code
+
+- [ignite/utils.py:78-78](https://github.com/pytorch/ignite/blob/0a3e479.../ignite/utils.py#L78-L78):
+  The code assumes `type(x)` is callable, but `defaultdict` is not a callable. ...
+
+## Conventions that apply
+
+- README.md: "# Contributing Please see the [contribution"
+
+## Reproduction
+
+**Fails as described**, checked twice in a sandbox.
+
+TypeError: first argument must be callable or None
+```
+
+The file is right. The line is right: exactly the one that Ignite changed in its fix. The reproduction is real. And yet:
+
+- **The explanation is wrong.** `defaultdict` *is* callable. The trouble is what it's called with: `type(x)({...})` passes a dictionary where a `defaultdict` wants its default factory. No check can see that.
+- **The second quote is real and useless.** The model couldn't find a rule, so it quoted a heading. A check makes you pass the check, no more.
+
+That's what the last step is for. Try to explain this issue in your own words with only the brief in front of you. You'll get stuck at "is not a callable", open line 78, and understand it. The gate worked, and it worked on you.
+
+## Common mistakes
+
+- **Asking for approval at every step.** People stop reading. Make steps harmless, and ask once.
+- **A form field "reproduced: yes/no".** The model fills in yes.
+- **Only one way to finish.** Then every issue is a bug.
+- **Holding a transaction open while a stream sleeps.**
+- **A model that grades the person.** Use rules that the person can understand.
+
+## Check yourself
+
+**1.** The model submits a brief with a wrong line number. Is that turn lost?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It costs a turn, but not the run. The tool's error goes back with all problems at once, and the model corrects the form. Only an accepted form ends the run.
+:::
+
+**2.** Why does the browser use `Last-Event-ID` and not simply load all steps again?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Then it would have to find out which ones it shows already, or draw everything anew and close what you had opened. With the last number, the server sends exactly what's missing. (The first connection does get all of them.)
+:::
+
+**3.** A brief waits for three days, and Ignite's code changes meanwhile. Is the brief wrong?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Its links and line numbers still fit, because they name the commit. Whether the problem still exists is another question. The brief contains the script: run it again on the newest code before you start.
+:::
+
+## Exercise
+
+A person who rejects a brief can say why, and nobody reads it. Write a query that lists, for the last 30 days, how many briefs were approved and rejected, and the reasons. What would you use it for?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT decision, count(*), array_agg(explanation) FILTER (WHERE decision = 'rejected') AS reasons
+FROM approvals
+WHERE decided_at > now() - interval '30 days'
+GROUP BY decision;
+```
+
+The share of rejected briefs is the most honest measure of quality you'll get, and it's free. The reasons tell you what to put into the evaluation of lesson 8.9: each rejected brief is a test case somebody wrote for you. Note that these texts are personal data: they belong in the export (lesson 7.11), and they're there already, because the table has a `user_id`.
+:::
+
+## Stretch
+
+You want an email when a brief waits for you. Where does it belong? Don't write code yet, name the places.
+
+::: {.callout-tip collapse="true" title="Solution"}
+Not in the agent worker's `end_run`: it would send mail inside a transaction, and send it twice if the commit fails and the step is repeated. Lesson 5.6 has the parts already. Publish an event after the commit, and let the notifier create a row in `notifications`. An event can get lost if the worker dies between the commit and the publishing. For a hint that's acceptable, because the run still shows as waiting. When it isn't acceptable, the event has to be saved in the same transaction. That's the outbox pattern of lesson 9.3.
+:::
+
+## What changed in the project
+
+`atlas/agent/briefs.py` (the form, its check, the document), `atlas/agent/projects.py`; the tools `submit_brief` and `report_not_actionable`, reminders; `issue_briefs`, `approvals` and three states (migration 0020); `POST /runs/{id}/approve` and `/reject`, `GET /runs/{id}/events`, `GET /briefs/{id}` and `/briefs/{id}.md`; the Runs tab. Commit: `feat: Added Issue Briefs that a person has to explain before they count`.

@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D49. A run ends with a form, and a person has to explain it (2026-12-27)
+**Decision:** the model finishes with `submit_brief` or `report_not_actionable`. What can be checked is checked (files, lines, quotes, no code). The reproduction is copied from the sandbox step. One approval, at the end, takes an explanation of at least 100 characters without eight words in a row from the brief. The Markdown can be downloaded only after that.
+**Why:** Ignite requires that a contributor understands and can explain the task. Approvals during a run would be clicked away, and the sandbox makes steps harmless anyway.
+**Rejected:** a model that grades the explanation (its refusals couldn't be explained); a tool `record_finding` (the form collects the findings); Redis streams for progress (the steps are in a table, with numbers).
+
 ### D48. Fixed rules decide whether an issue is reproduced (2026-12-27)
 **Decision:** the model names the expected error before the run. `agent/workbench.py` checks the script (it imports the project, raises nothing itself, its asserts name something) and the result (a traceback that ends with the expected error, twice, and not a mistake of the script). A run reads and runs one commit, the one indexed when it started.
 **Why:** a model's report is no evidence: `qwen3:1.7b` claimed a reproduction without running anything, and five of five scripts by `qwen3:8b` crashed for reasons of their own.

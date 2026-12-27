@@ -12,7 +12,8 @@ from sqlalchemy import Engine, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas.agent.loop import MAX_ATTEMPTS, AgentContext, advance, take_step, work
+from atlas.agent.briefs import NotActionable
+from atlas.agent.loop import MAX_ATTEMPTS, MAX_REMINDERS, AgentContext, advance, take_step, work
 from atlas.agent.runs import (
     ALLOWED_FROM,
     RunExists,
@@ -33,6 +34,8 @@ from tests.conftest import sign_up
 from tests.fake_llm import FakeOllama, asks_for
 
 GO_ON = threading.Event()
+NOTHING_TO_FIX = "Every box is empty, and the documentation says so."
+FINISH = asks_for(("report_not_actionable", {"reason": NOTHING_TO_FIX}))
 
 
 class Look(BaseModel):
@@ -64,7 +67,12 @@ def make_context(
     factory: sessionmaker[Session], fake_ollama: FakeOllama, boxes: Boxes
 ) -> AgentContext:
     chat = OllamaChat("fake-chat", transport=fake_ollama.transport())
-    toolbox = ToolBox([Tool("look", Look, boxes.look)])
+    toolbox = ToolBox(
+        [
+            Tool("look", Look, boxes.look),
+            Tool("report_not_actionable", NotActionable, lambda report: "Noted."),
+        ]
+    )
     return AgentContext(factory, chat, tools_for=lambda run: toolbox)
 
 
@@ -114,24 +122,43 @@ def test_a_run_saves_every_step(
 ) -> None:
     fake_ollama.replies += [
         asks_for(("look", {"box": "red"}), ("look", {"box": "blue"})),
-        "Both are empty.",
+        FINISH,
     ]
     run_id = start_run(session)
 
     assert work(ctx, GO_ON, stop_when_idle=True) == 1
 
     run = run_now(session, run_id)
-    assert (run.status, run.answer, run.turns) == ("done", "Both are empty.", 2)
+    assert (run.status, run.reason, run.turns) == ("not_actionable", NOTHING_TO_FIX, 2)
     assert [(s.ordinal, s.kind) for s in run.steps] == [
         (0, "task"),
         (1, "model"),
         (2, "tool"),
         (3, "tool"),
         (4, "model"),
+        (5, "tool"),
     ]
     assert run.steps[0].content.startswith("Issue #7: Boxes are empty")
     spent = session.scalar(select(func.sum(LlmCall.input_tokens + LlmCall.output_tokens)))
     assert run.tokens_used == spent
+
+
+def test_a_model_that_only_talks_is_reminded_and_then_given_up(
+    ctx: AgentContext, session: Session, fake_ollama: FakeOllama
+) -> None:
+    fake_ollama.replies += ["I found the problem.", FINISH]
+    run_id = start_run(session)
+    work(ctx, GO_ON, stop_when_idle=True)
+    run = run_now(session, run_id)
+    assert (run.status, run.steps[2].kind) == ("not_actionable", "reminder")
+    assert "submit_brief" in fake_ollama.requests[1]["messages"][-1]["content"]
+
+    fake_ollama.replies += ["Really."] * 5
+    talker = start_run(session, number=8)
+    work(ctx, GO_ON, stop_when_idle=True)
+    run = run_now(session, talker)
+    assert (run.status, run.turns) == ("failed", MAX_REMINDERS + 1)
+    assert run.reason == "The model stopped without a brief."
 
 
 def test_another_worker_goes_on_where_the_first_one_stopped(
@@ -139,7 +166,7 @@ def test_another_worker_goes_on_where_the_first_one_stopped(
 ) -> None:
     fake_ollama.replies += [
         asks_for(("look", {"box": "red"}), ("look", {"box": "blue"})),
-        "Both are empty.",
+        FINISH,
     ]
     run_id = start_run(session)
     claim_run(session)
@@ -152,13 +179,13 @@ def test_another_worker_goes_on_where_the_first_one_stopped(
     assert boxes.opened == ["red", "blue"]  # nothing twice
     seen = [m["content"] for m in fake_ollama.requests[1]["messages"] if m["role"] == "tool"]
     assert seen == ["red is empty", "blue is empty"]
-    assert run_now(session, run_id).status == "done"
+    assert run_now(session, run_id).status == "not_actionable"
 
 
 def test_a_worker_that_is_told_to_stop_hands_the_run_over(
     ctx: AgentContext, session: Session, fake_ollama: FakeOllama, boxes: Boxes
 ) -> None:
-    fake_ollama.replies += [asks_for(("look", {"box": "red"})), "Empty."]
+    fake_ollama.replies += [asks_for(("look", {"box": "red"})), FINISH]
     run_id = start_run(session)
     stop = threading.Event()
     boxes.on_open = stop.set
@@ -167,7 +194,7 @@ def test_a_worker_that_is_told_to_stop_hands_the_run_over(
     assert run_now(session, run_id).status == "running"
 
     work(ctx, GO_ON, stop_when_idle=True)  # doesn't have to wait for the lease
-    assert run_now(session, run_id).status == "done"
+    assert run_now(session, run_id).status == "not_actionable"
     assert boxes.opened == ["red"]
 
 
@@ -252,7 +279,7 @@ def test_cancelling_throws_the_step_in_progress_away(
 def test_pausing_keeps_the_step_in_progress(
     ctx: AgentContext, session: Session, fake_ollama: FakeOllama, boxes: Boxes
 ) -> None:
-    fake_ollama.replies += [asks_for(("look", {"box": "red"})), "Empty."]
+    fake_ollama.replies += [asks_for(("look", {"box": "red"})), FINISH]
     run_id = start_run(session)
     boxes.on_open = lambda: change_status(session, run_id, "paused")
 
@@ -262,7 +289,7 @@ def test_pausing_keeps_the_step_in_progress(
 
     assert change_status(session, run_id, "queued")
     work(ctx, GO_ON, stop_when_idle=True)
-    assert run_now(session, run_id).status == "done"
+    assert run_now(session, run_id).status == "not_actionable"
     assert boxes.opened == ["red"]
 
 
@@ -280,7 +307,7 @@ def test_a_worker_that_comes_back_too_late_cannot_add_its_step(session: Session)
 
 
 @pytest.mark.parametrize("target", list(ALLOWED_FROM))
-@pytest.mark.parametrize("current", ["queued", "running", "paused", "done", "failed", "cancelled"])
+@pytest.mark.parametrize("current", ["running", *ALLOWED_FROM])
 def test_only_the_listed_changes_happen(session: Session, current: str, target: str) -> None:
     run_id = start_run(session)
     session.execute(update(AgentRun).values(status=current))

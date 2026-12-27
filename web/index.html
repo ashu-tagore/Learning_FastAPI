@@ -39,6 +39,7 @@
         <button role="tab" data-tab="issues">Issues</button>
         <button role="tab" data-tab="fits">For you</button>
         <button role="tab" data-tab="saved">Saved</button>
+        <button role="tab" data-tab="runs">Runs</button>
         <button role="tab" data-tab="profile">Profile</button>
       </nav>
 
@@ -74,6 +75,34 @@
 
       <div data-panel="saved" class="panel" hidden>
         <ul id="saved" class="results"></ul>
+      </div>
+
+      <div data-panel="runs" class="panel" hidden>
+        <p class="meta">An agent investigates an issue: it reads the code and tries to reproduce the problem. You decide what happens next, and you write the fix.</p>
+        <ul id="runs" class="results"></ul>
+
+        <section id="run" hidden>
+          <h2 id="run-title"></h2>
+          <p id="run-status" class="message" role="status"></p>
+          <div class="row">
+            <button type="button" class="secondary" data-run-action="pause">Pause</button>
+            <button type="button" class="secondary" data-run-action="resume">Resume</button>
+            <button type="button" class="secondary" data-run-action="cancel">Cancel</button>
+          </div>
+          <ol id="steps" class="steps"></ol>
+          <pre id="brief" class="brief" hidden></pre>
+          <form id="approve-form" hidden>
+            <label>What is the problem? Explain it in your own words, at least 100 characters.
+              <textarea id="explanation" rows="4" minlength="100" maxlength="4000" required></textarea>
+            </label>
+            <div class="row">
+              <button type="submit">Approve</button>
+              <button type="button" id="reject" class="secondary">Reject</button>
+            </div>
+          </form>
+          <button type="button" id="download-brief" hidden>Download as Markdown</button>
+          <p id="run-message" class="message" role="status"></p>
+        </section>
       </div>
 
       <div data-panel="profile" class="panel" hidden>

@@ -1,9 +1,10 @@
 """An agent's run as rows in Postgres: what happened, and what may happen next (lesson 8.3).
 
-    queued ---> running ---> done | failed
+    queued ---> running ---> waiting_approval ---> done | rejected
       ^  \\        /  \\
-      |   v      v    v
-      +-- paused ---> cancelled
+      |   v      v    +----> not_actionable | failed
+      +-- paused
+    Everything that isn't over can be cancelled.
 
 A run is its steps: the task, each reply of the model and each tool result is one row, added
 once and never changed. The conversation is rebuilt from them, so no process has to
@@ -21,7 +22,7 @@ from atlas.llm import ChatResult, Message, ToolCall
 from atlas.llm.calls import record
 from atlas.models import AgentRun, Issue, RunStep, User
 
-UNFINISHED = ("queued", "running", "paused")
+UNFINISHED = ("queued", "running", "paused", "waiting_approval")
 
 # From which statuses each change may start. Any other is refused.
 ALLOWED_FROM = {
@@ -29,8 +30,12 @@ ALLOWED_FROM = {
     "paused": ("queued", "running"),
     "cancelled": UNFINISHED,
     # Also when paused: the step in progress at that moment may turn out to be the last.
-    "done": ("running", "paused"),
+    "waiting_approval": ("running", "paused"),
+    "not_actionable": ("running", "paused"),
     "failed": ("running", "paused"),
+    # Only a person gets a run to these (lesson 8.7).
+    "done": ("waiting_approval",),
+    "rejected": ("waiting_approval",),
 }
 
 # One user can't fill the queue for everybody, or spend without a limit.
@@ -96,6 +101,11 @@ class RunState:
         if self.seconds_used >= self.max_seconds:
             return f"The run used its {self.max_seconds // 60} minutes of working time."
         return None
+
+    @property
+    def reminders(self) -> int:
+        """How often the model had to be told to go on. The first message is the task."""
+        return sum(message.role == "user" for message in self.conversation[1:])
 
     @property
     def unanswered(self) -> list[ToolCall]:
@@ -166,11 +176,6 @@ def change_status(session: Session, run_id: int, status: str, reason: str | None
         .returning(AgentRun.id)
     )
     return changed is not None
-
-
-def finish_run(session: Session, run_id: int, answer: str) -> None:
-    if change_status(session, run_id, "done"):
-        session.execute(update(AgentRun).where(AgentRun.id == run_id).values(answer=answer))
 
 
 def claim_run(session: Session, run_id: int | None = None) -> int | None:
@@ -291,6 +296,8 @@ def add_step(
 
 
 def as_step(message: Message) -> RunStep:
+    if message.role == "user":
+        return RunStep(kind="reminder", content=message.content)
     if message.answers is not None:
         return RunStep(
             kind="tool",
@@ -313,7 +320,7 @@ def as_step(message: Message) -> RunStep:
 
 
 def as_message(step: RunStep) -> Message:
-    if step.kind == "task":
+    if step.kind in ("task", "reminder"):
         return Message("user", step.content)
     if step.kind == "tool":
         assert step.call_id is not None and step.tool_name is not None

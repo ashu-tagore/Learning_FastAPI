@@ -43,8 +43,10 @@ def test_a_repository_without_an_image_gets_no_sandbox() -> None:
         "read_file",
         "run_in_sandbox",
         "run_tests",
+        "submit_brief",
+        "report_not_actionable",
     ]
-    assert list(without.tools) == ["search_codebase", "read_file"]
+    assert not {"run_in_sandbox", "run_tests"} & set(without.tools)
 
 
 def test_the_runs_already_made_are_counted_and_the_code_is_the_runs_own() -> None:

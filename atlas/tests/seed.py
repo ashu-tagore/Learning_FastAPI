@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from atlas.agent.runs import RunLimits, create_run
 from atlas.models import (
     AccountDeletion,
+    Approval,
     Chunk,
     Citation,
     Conversation,
@@ -30,6 +31,7 @@ from atlas.models import (
     Feedback,
     IdempotencyKey,
     Issue,
+    IssueBrief,
     IssueFit,
     IssueNote,
     Job,
@@ -148,7 +150,14 @@ def seed(session: Session) -> None:
         )
     )
     session.add(Feedback(message_id=answer.id, rating="up"))
-    create_run(session, user.id, issue, RunLimits())
+    run = create_run(session, user.id, issue, RunLimits())
+    session.flush()
+    session.add_all(
+        [
+            IssueBrief(run_id=run.id, sections={}, script="import ignite", output="Failed."),
+            Approval(run_id=run.id, user_id=user.id, decision="rejected", explanation="No."),
+        ]
+    )
 
 
 if __name__ == "__main__":
