@@ -288,6 +288,7 @@ class RunOut(BaseModel):
     repo: str
     issue_number: int
     issue_title: str
+    commit: str
     status: RunStatus
     # Why it failed, for people.
     reason: str | None

@@ -17,7 +17,6 @@ from datetime import timedelta
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas.agent.codebase import Codebase, ReadFile, SearchCodebase
 from atlas.agent.runs import (
     RunState,
     RunTaken,
@@ -29,7 +28,7 @@ from atlas.agent.runs import (
     load_run,
     retry_later,
 )
-from atlas.agent.toolbox import Tool, ToolBox
+from atlas.agent.toolbox import ToolBox
 from atlas.llm import ChatProvider, ChatRequest
 
 logger = logging.getLogger("atlas.agent")
@@ -39,7 +38,9 @@ Find facts with the tools; never answer from memory and never guess.
 Search first, then read the most promising files. Answer these questions:
 1. Which files and lines does the issue concern?
 2. What does that code do today, and why does that lead to the issue?
-3. What is still unclear?
+3. Can the issue be reproduced? If you have run_in_sandbox, use it until it answers FAILS AS
+   DESCRIBED, or until you are sure that the issue can't be reproduced. Then say so.
+4. What is still unclear?
 Name files and lines. Do not write a patch or replacement code: the person does that.
 When you know enough, reply in at most 200 words."""
 
@@ -54,17 +55,8 @@ POLL_SECONDS = 2.0
 class AgentContext:
     session_factory: sessionmaker[Session]
     chat: ChatProvider
-    # What an agent may use, for one repository.
-    tools_for: Callable[[str], ToolBox]
-
-
-def code_tools(codebase: Codebase) -> ToolBox:
-    return ToolBox(
-        [
-            Tool("search_codebase", SearchCodebase, codebase.search),
-            Tool("read_file", ReadFile, codebase.read),
-        ]
-    )
+    # What this run may use, now.
+    tools_for: Callable[[RunState], ToolBox]
 
 
 def work(ctx: AgentContext, stop: threading.Event, stop_when_idle: bool = False) -> int:
@@ -127,7 +119,7 @@ def take_step(ctx: AgentContext, run_id: int) -> bool:
     waiting = state.unanswered
     if waiting:
         started = time.monotonic()
-        result = ctx.tools_for(state.repo).run(waiting[0])
+        result = ctx.tools_for(state).run(waiting[0])
         with ctx.session_factory() as session, session.begin():
             add_step(session, state, result, time.monotonic() - started)
         return True
@@ -142,7 +134,7 @@ def _ask_the_model(ctx: AgentContext, state: RunState) -> bool:
             messages=state.conversation,
             system=SYSTEM,
             max_tokens=MAX_TOKENS,
-            tools=ctx.tools_for(state.repo).specs,
+            tools=ctx.tools_for(state).specs,
             purpose="agent",
         )
     )

@@ -1,13 +1,15 @@
-"""What an agent may look at: search and read, from the index only (lesson 8.1)."""
+"""What an agent may look at: search the index, read the snapshot (lesson 8.1)."""
 
+import gzip
 from pathlib import Path
 
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas.agent.codebase import MAX_LINES, Codebase, ReadFile, SearchCodebase
+from atlas.agent.codebase import MAX_LINES, Codebase, ProjectFiles, ReadFile, SearchCodebase
 from atlas.agent.toolbox import ToolError
 from atlas.models import Document, Repo
+from atlas.sandbox import as_tar
 from atlas.storage import read_document
 from tests.fake_llm import FakeEmbeddings
 
@@ -24,7 +26,8 @@ def codebase(session: Session, tmp_path: Path) -> Codebase:
     session.add(document)
     session.commit()
     factory = sessionmaker(bind=session.connection(), join_transaction_mode="create_savepoint")
-    return Codebase(factory, FakeEmbeddings(), "pytorch/ignite")
+    files = ProjectFiles(gzip.compress(as_tar({"engine.py": "\n".join(lines)})))
+    return Codebase(factory, FakeEmbeddings(), "pytorch/ignite", files)
 
 
 def test_search_returns_places_that_read_file_understands(codebase: Codebase) -> None:

@@ -119,12 +119,13 @@ The agent loop is our own code on the Messages API, not a hosted agent service, 
 | Tool | Does | Side effects |
 |---|---|---|
 | `search_codebase` | Hybrid search over the indexed target | None |
-| `read_file` | Read a file range at the indexed commit | None |
-| `run_in_sandbox` | Run a script or command in the target's sandbox image | Sandboxed only |
+| `read_file` | Read a file range from the snapshot of the run's commit | None |
+| `run_in_sandbox` | Run a script in the target's sandbox image and judge by fixed rules whether it ends with the expected error (`agent/workbench.py`); a success is checked twice | Sandboxed only |
+| `run_tests` | Run one test file of the project, or one test | Sandboxed only |
 | `record_finding` | Save a structured finding to the run | Writes to the run only |
 | `submit_brief` | Finish with the brief's sections as structured data | Moves run to `waiting_approval` |
 
-There is no tool that writes to GitHub, the network, or the host.
+There is no tool that writes to GitHub, the network, or the host. A run keeps the commit it started with (`agent_runs.commit`) for reading and running. It has at most 8 sandbox runs; a project without a sandbox image gets no sandbox tools.
 
 ## Sandbox
 

@@ -9,7 +9,14 @@ from fastapi import APIRouter, status
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from atlas.agent.runs import RunExists, RunLimits, TooManyRuns, change_status, create_run
+from atlas.agent.runs import (
+    NotIndexed,
+    RunExists,
+    RunLimits,
+    TooManyRuns,
+    change_status,
+    create_run,
+)
 from atlas.api.deps import CurrentUser, SessionDep, SettingsDep
 from atlas.api.errors import ApiError
 from atlas.api.routes.issues import get_issue_or_404
@@ -27,6 +34,7 @@ def run_out(run: AgentRun) -> RunOut:
         repo=run.repo.full_name,
         issue_number=run.issue_number,
         issue_title=run.issue_title,
+        commit=run.commit,
         status=cast(RunStatus, run.status),  # a check in the database keeps it to these
         reason=run.reason,
         answer=run.answer,
@@ -66,6 +74,10 @@ async def start_run(
     )
     try:
         run = await session.run_sync(create_run, user.id, issue, limits)
+    except NotIndexed:
+        raise ApiError(
+            status.HTTP_409_CONFLICT, "not_indexed", "This repository has not been read yet"
+        ) from None
     except RunExists:
         raise ApiError(
             status.HTTP_409_CONFLICT, "run_exists", "You already have a run for this issue"

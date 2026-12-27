@@ -157,9 +157,14 @@ What comes next is a property of the loaded run:
 @property
 def unanswered(self) -> list[ToolCall]:
     """Tools the model asked for that have no result yet: the next things to do."""
-    answered = {message.answers.id for message in self.conversation if message.answers}
-    last_reply = next(m for m in reversed(self.conversation) if m.role != "tool")
-    return [call for call in last_reply.tool_calls if call.id not in answered]
+    # Only results after the last reply count: not every provider makes ids that are
+    # unique in the whole conversation.
+    answered = set()
+    for message in reversed(self.conversation):
+        if message.answers is None:
+            return [call for call in message.tool_calls if call.id not in answered]
+        answered.add(message.answers.id)
+    return []
 ```
 
 ### One step

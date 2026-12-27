@@ -1,18 +1,20 @@
-"""What an agent may look at: one repository's indexed code and documentation (lesson 8.1).
+"""What an agent may look at: one repository's code and documentation (lesson 8.1).
 
-Both tools read Atlas's own index, never a disk: a path the model makes up can only miss.
+Searching uses the index, which follows the project. Reading uses the snapshot of one commit
+(lesson 5.4), the same that the sandbox runs: a run's line numbers stay right while the
+project moves on (lesson 8.6). Neither is a disk: a path the model makes up can only miss.
 """
 
+import io
 import logging
+import tarfile
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from atlas.agent.toolbox import ToolError
 from atlas.llm import EmbeddingProvider, LLMError
-from atlas.models import Chunk, Document, Repo
 from atlas.storage import search_chunks
 
 logger = logging.getLogger("atlas.agent")
@@ -47,10 +49,27 @@ class ReadFile(BaseModel):
 
 
 @dataclass(frozen=True)
+class ProjectFiles:
+    """The files of a project at one commit, from its snapshot."""
+
+    archive: bytes
+
+    def read(self, path: str) -> str | None:
+        with tarfile.open(fileobj=io.BytesIO(self.archive), mode="r:gz") as files:
+            try:
+                found = files.extractfile(path)
+            except KeyError:
+                return None
+            # A folder has no content.
+            return found.read().decode(errors="replace") if found is not None else None
+
+
+@dataclass(frozen=True)
 class Codebase:
     session_factory: sessionmaker[Session]
     embedder: EmbeddingProvider
     repo: str
+    files: ProjectFiles
 
     def search(self, wanted: SearchCodebase) -> str:
         try:
@@ -77,39 +96,20 @@ class Codebase:
         )
 
     def read(self, wanted: ReadFile) -> str:
-        with self.session_factory() as session:
-            document = session.scalar(
-                select(Document)
-                .join(Document.repo)
-                .where(Repo.full_name == self.repo, Document.path == wanted.path)
+        text = self.files.read(wanted.path)
+        if text is None:
+            raise ToolError(
+                f"There is no file {wanted.path}. Use a path that search_codebase returned."
             )
-            if document is None:
-                raise ToolError(
-                    f"There is no file {wanted.path}. Use a path that search_codebase returned."
-                )
-            if wanted.start_line > document.line_count:
-                raise ToolError(f"{wanted.path} has only {document.line_count} lines.")
-            last = min(
-                max(wanted.end_line, wanted.start_line),
-                wanted.start_line + MAX_LINES - 1,
-                document.line_count,
-            )
-            chunks = session.scalars(
-                select(Chunk)
-                .where(
-                    Chunk.document_id == document.id,
-                    Chunk.start_line <= last,
-                    Chunk.end_line >= wanted.start_line,
-                )
-                .order_by(Chunk.start_line)
-            ).all()
-            line_count = document.line_count
-
-        # Chunks leave out only the blank lines between them (lesson 6.5).
-        lines = dict.fromkeys(range(wanted.start_line, last + 1), "")
-        for chunk in chunks:
-            for number, line in enumerate(chunk.text.split("\n"), start=chunk.start_line):
-                if number in lines:
-                    lines[number] = line
-        text = "\n".join(f"{number:>5}  {line}" for number, line in lines.items())
-        return f"{wanted.path}, lines {wanted.start_line}-{last} of {line_count}\n{text}"
+        lines = text.splitlines()
+        if wanted.start_line > len(lines):
+            raise ToolError(f"{wanted.path} has only {len(lines)} lines.")
+        last = min(
+            max(wanted.end_line, wanted.start_line),
+            wanted.start_line + MAX_LINES - 1,
+            len(lines),
+        )
+        shown = "\n".join(
+            f"{number:>5}  {lines[number - 1]}" for number in range(wanted.start_line, last + 1)
+        )
+        return f"{wanted.path}, lines {wanted.start_line}-{last} of {len(lines)}\n{shown}"

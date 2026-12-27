@@ -1,0 +1,68 @@
+"""Which tools a run gets, and how many sandbox runs are left (lesson 8.6)."""
+
+import gzip
+from typing import cast
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from atlas.agent.runs import RunState
+from atlas.agent.tools import MAX_SANDBOX_RUNS, make_tools
+from atlas.llm import Message, ToolCall, tool_result, user
+from atlas.sandbox import as_tar
+from atlas.snapshots import SnapshotStore
+from tests.fake_llm import FakeEmbeddings
+
+
+class OneSnapshot:
+    def __init__(self) -> None:
+        self.asked_for: list[tuple[str, str]] = []
+
+    def download(self, repo: str, commit: str) -> bytes:
+        self.asked_for.append((repo, commit))
+        return gzip.compress(as_tar({"README.md": "A project"}))
+
+
+def a_run(conversation: list[Message], repo: str = "pytorch/ignite") -> RunState:
+    return RunState(1, "running", repo, "c" * 40, conversation, 0, 15, 0, 1000, 0.0, 60, 1)
+
+
+def test_a_repository_without_an_image_gets_no_sandbox() -> None:
+    snapshots = OneSnapshot()
+    tools_for = make_tools(
+        cast("sessionmaker[Session]", None),
+        FakeEmbeddings(),
+        cast(SnapshotStore, snapshots),
+        {"pytorch/ignite": "some-image"},
+    )
+
+    with_image = tools_for(a_run([user("Issue")]))
+    without = tools_for(a_run([user("Issue")], repo="psf/requests"))
+
+    assert list(with_image.tools) == [
+        "search_codebase",
+        "read_file",
+        "run_in_sandbox",
+        "run_tests",
+    ]
+    assert list(without.tools) == ["search_codebase", "read_file"]
+
+
+def test_the_runs_already_made_are_counted_and_the_code_is_the_runs_own() -> None:
+    snapshots = OneSnapshot()
+    tools_for = make_tools(
+        cast("sessionmaker[Session]", None),
+        FakeEmbeddings(),
+        cast(SnapshotStore, snapshots),
+        {"pytorch/ignite": "some-image"},
+    )
+    test = ToolCall("1", "run_tests", {"path": "tests/a.py"})
+    look = ToolCall("2", "read_file", {"path": "README.md", "start_line": 1, "end_line": 1})
+    conversation = [user("Issue"), tool_result(look, "...")]
+    conversation += [tool_result(test, "1 passed")] * MAX_SANDBOX_RUNS
+
+    toolbox = tools_for(a_run(conversation))
+
+    refused = toolbox.run(test)
+    assert refused.is_error and "No sandbox runs are left" in refused.content
+    assert "A project" in toolbox.run(look).content
+    assert snapshots.asked_for == [("pytorch/ignite", "c" * 40)]

@@ -1,0 +1,330 @@
+---
+title: "8.6 The reproduction loop: write, run, verify, with a limit"
+description: "Let the agent prove that an issue is real. The model writes a script, the sandbox runs it, and fixed rules decide whether it fails as described. A model's own claim counts for nothing."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 6 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read the two real runs, then `problem_with_result`. The rest is wiring.
+:::
+
+::: {.callout-note title="Analogy: the referee and the player"}
+A player always believes that the ball was in. That isn't lying. They want it to be in, and they saw it from a bad angle. So a game has a referee, who stands on the line and looks at one question only: in or out?
+
+A model is the player. It wants to finish its task, so it finds that its task is finished. In this lesson the sandbox gets a referee.
+:::
+
+## The problem
+
+An issue says: "`HitRate` crashes when there are fewer items than `top_k`." Before anyone spends an evening on it, somebody should see the crash. This is called a **reproduction**: the shortest script that shows the problem. Ignite's rules ask for one before any fix.
+
+So give the agent the sandbox of lesson 8.4 as a tool, and tell it to reproduce the issue. Here is that run with `qwen3:1.7b` (output shortened):
+
+```text
+$ uv run atlas agent 3859 --email ada@example.com
+  1  model    12.3 s  asks for search_codebase, search_codebase
+  2  tool      0.3 s  search_codebase {"query": "HitRate top_k fewer items"}
+  3  tool      0.1 s  search_codebase {"query": "HitRate crash fewer items"}
+  4  model     8.6 s  asks for read_file
+  5  tool      0.1 s  read_file {"path": "ignite/metrics/rec_sys/hitrate.py", ...}
+  6  model    37.2 s  (its answer)
+done: 3 turns, 4,230 tokens, 59 s
+```
+
+And from its answer:
+
+> **Can the issue be reproduced?** Yes, the issue can be reproduced by creating a `HitRate` instance with `top_k=[1, 10]` and passing a query with only 5 candidate items. This will cause the `RuntimeError` to be raised.
+
+It never ran anything. The sentence happens to be true, because the issue says so and the model repeated it. It would have sounded the same if it were false. **A model's report about its own work is text, not evidence.**
+
+## Theory
+
+### Verify outside the model
+
+The pattern of this lesson works for many agents: *generate, run, verify*. The model does what it's good at: having ideas. Plain code does what it's good at: checking. The model never grades itself.
+
+```{mermaid}
+flowchart LR
+    M[Model writes a script<br/>and names the expected error] --> P{Is it an honest<br/>script?}
+    P -->|no: why| M
+    P -->|yes| S[Sandbox runs it]
+    S --> V{Does it end with<br/>that error?}
+    V -->|no: what happened| M
+    V -->|yes| D[FAILS AS DESCRIBED]
+```
+
+The arrows back matter as much as the check. "No" alone would make the model try something random. "No, it failed differently: AttributeError ..." tells it what to repair. This is the loop you follow yourself when you debug.
+
+### What counts as a reproduction?
+
+"The script failed" isn't enough. Scripts fail for many reasons:
+
+| What happened | A reproduction? |
+|---|---|
+| Ends with the error from the issue | Yes |
+| Ends without an error | No |
+| A typo in the script: `NameError` | No, the script is broken |
+| Another error from the project | No, or not of *this* issue |
+| `raise RuntimeError("index out of range")` in the script | No, it acts the crash |
+| Never imports the project | No, whatever it does |
+| Prints "Error!" and exits with 1 | No |
+
+To judge this, the code has to know what *should* happen. So the model must say so **before** the run: the tool takes the script and the `expected_error`. That's an old rule of science. Write down the prediction first, or every result will look like what you expected.
+
+### Issues without a crash
+
+Many bugs don't crash. "The learning rate falls below `min_lr`" gives a wrong number and goes on. Then the script compares, with an `assert` that has a message:
+
+```python
+rate = optimizer.param_groups[0]["lr"]
+assert rate >= 0.3, f"the learning rate fell to {rate}, below min_lr"
+```
+
+Now it ends with an error that names the problem, and the same rules work.
+
+### Bounded, twice
+
+Lesson 8.1 limited a run by turns, tokens and time. This loop needs a limit of its own: eight sandbox runs. A model that has failed eight times is guessing, and each guess costs. When none are left, the tool says so, and the model has to finish with what it knows.
+
+### One commit for the whole run
+
+There's a trap in something Atlas already does well. The index follows the project: every sync brings new code (lesson 5.3). A run can take half an hour, or wait for you until tomorrow. If the code moves meanwhile, the model reads line 131 in one version and the script runs against another.
+
+So a run now remembers its **commit**: the one that was indexed when it started. Reading files and running scripts both use the snapshot of that commit (lesson 5.4). Searching still uses the index, which may be newer. That's fine, because a search only suggests where to look.
+
+## In the project
+
+### Red: the referee's rule book
+
+The judgment needs no container. It's a function from output to verdict, so its tests are a table, and they run in milliseconds:
+
+```python
+@pytest.mark.parametrize(
+    ("result", "problem"),
+    [
+        (failed(traceback("ZeroDivisionError: division by zero", IN_SHOP)), None),
+        (failed(traceback("TypeError: unsupported", IN_SHOP)), "It failed differently: TypeError"),
+        (failed(traceback("NameError: name 'totl' is not defined")), "script itself is wrong"),
+        (
+            failed("division by zero happened\n" + traceback("KeyError: 'x'", IN_SHOP)),
+            "It failed differently: KeyError",
+        ),
+        (failed("ZeroDivisionError: division by zero\n"), "ended by itself"),
+        (SandboxResult(0, "ZeroDivisionError: division by zero\n", 1.0), "without an error"),
+        (SandboxResult(137, "", 120.0, "time limit (120 seconds)"), "was stopped: time limit"),
+    ],
+)
+def test_a_failure_counts_only_if_it_is_the_expected_one(result, problem):
+    ...
+```
+
+Look at the fourth row. The expected words *are* in the output. They were printed before a different crash. Searching the whole output would have said yes.
+
+### Before the run: is the script honest?
+
+`atlas/agent/workbench.py` reads the script without running it, with Python's `ast` module. It turns source code into a tree of nodes, so you can ask "is there a `raise`?" and not be fooled by the word in a comment.
+
+```python
+def problem_with(script: str, package: str) -> str | None:
+    try:
+        nodes = list(ast.walk(ast.parse(script)))
+    except (SyntaxError, ValueError) as error:
+        return f"The script is not valid Python: {error}"
+    ...
+    uses_the_project = any(name.split(".")[0] == package for name in imported)
+    if not uses_the_project:
+        return f"The script doesn't import {package}, so it can't show a problem in it."
+
+    if any(isinstance(node, ast.Raise) for node in nodes):
+        return "The script raises an error itself. The error has to come from the project's code."
+    for node in nodes:
+        # `assert False` and `assert 1 == 2` name nothing, so they prove nothing.
+        if isinstance(node, ast.Assert) and not names_in(node.test):
+            return "An assert has to compare a value that the project returned."
+    return None
+```
+
+**These rules catch mistakes and laziness, not an enemy.** `x = 1; assert x == 2` gets past them. So does a script that prints a false traceback. That's acceptable, because of who reads the result: the script goes into the brief, and a person sees it (lesson 8.7). A rule that catches the usual cases, plus a person who can see the rest, is better than a clever rule that nobody understands. What a script may *do* is a different question, and there the sandbox is strict.
+
+### After the run: did it fail as described?
+
+```python
+def problem_with_result(result: SandboxResult, expected_error: str, package: str) -> str | None:
+    if result.stopped_by is not None:
+        return f"The script was stopped: {result.stopped_by}."
+    if result.exit_code == 0:
+        return "The script ended without an error."
+    # Printing an error and leaving is not failing.
+    if "Traceback (most recent call last)" not in result.output:
+        return "The script ended by itself, not with an error."
+    ...
+    went_through_the_project = f'File "/src/{package}/' in result.output
+    is_own_mistake = died_of.startswith(OWN_MISTAKES) and not went_through_the_project
+    if is_own_mistake:
+        return f"The script itself is wrong: {died_of}"
+    ...
+    if " ".join(expected_error.split()) not in " ".join(ending.split()):
+        return f"It failed differently: {died_of}"
+    return None
+```
+
+`went_through_the_project` is the subtle one. An `ImportError` is nearly always the script's own mistake. But a project can have a broken import, and an issue about it. The traceback shows which: did the error pass through a file of the project?
+
+### Twice, or it doesn't count
+
+Some failures come and go: they depend on a random number, or on which thread was faster. If Atlas reports one, you may try for an hour and see nothing. So a success is checked again, in a second new container. The answer the model gets starts with a fixed sentence:
+
+```python
+# How an answer starts that says yes. Only this file writes it, never a script or a model.
+REPRODUCED = "This FAILS AS DESCRIBED."
+```
+
+The next lesson looks for that sentence in the saved steps, to decide whether there may be a brief at all.
+
+### The project's own tests
+
+The second new tool, `run_tests`, runs one file of the project's tests. The model can see whether a test already covers the case. Its only argument is a path, and the pattern is strict:
+
+```python
+# Never an option: pytest has some that load or run other files.
+path: str = Field(pattern=r"^tests/[\w/-]+\.py(::[\w\[\]-]+)*$", max_length=300)
+```
+
+### Tools belong to a run
+
+Until now, tools depended on the repository. Now they depend on the run: its commit, and how many sandbox runs it has used. So `tools_for` gets the whole state:
+
+```python
+used = [m for m in run.conversation if m.answers and m.answers.name in SANDBOX_TOOLS]
+workbench = Workbench(..., runs_left=MAX_SANDBOX_RUNS - len(used))
+```
+
+No counter is stored. The steps are saved already, so the count follows from them (lesson 8.3). A counter in memory would start again at eight whenever a worker restarts.
+
+A project without a sandbox image gets no sandbox tools. It isn't offered a tool that can only fail.
+
+Migration `0019` adds `agent_runs.commit`. Runs that are under way have none, and there's no honest way to guess it, so the migration cancels them.
+
+## Does it work?
+
+### The referee, on six real bugs
+
+Six bugs that Ignite has fixed, and for each a script written by hand. The rules have to say yes on the commit before the fix, and no on the commit with it:
+
+```text
+division-notimplemented base True It ends with the expected error.
+division-notimplemented fix False The script ended without an error.
+kappa-state-lost base True It ends with the expected error.
+kappa-state-lost fix False The script ended without an error.
+defaultdict-batch base True It ends with the expected error.
+defaultdict-batch fix False The script ended without an error.
+plateau-min-lr base True It ends with the expected error.
+plateau-min-lr fix False The script ended without an error.
+hitrate-top-k base True It ends with the expected error.
+hitrate-top-k fix False The script ended without an error.
+nan-duplicate-logs base True It ends with the expected error.
+nan-duplicate-logs fix False The script ended without an error.
+```
+
+Twelve of twelve. We need these cases again in lesson 8.9.
+
+### The player
+
+The larger local model, `qwen3:8b`, does use the sandbox. The same issue:
+
+```text
+  7  model    40.0 s  asks for run_in_sandbox
+  8  tool      3.1 s  NOT reproduced. It failed differently: AttributeError:
+                      'list' object has no attribute 'shape'
+  9  model    19.7 s  asks for read_file
+ 11  model    53.1 s  asks for run_in_sandbox
+ 12  tool      2.7 s  NOT reproduced. It failed differently: ValueError: y_pred and y must be
+                      in the same shape, got torch.Size([1, 2]) != torch.Size([2, 1]).
+ 13  model    85.9 s  asks for run_in_sandbox
+ 14  tool      2.7 s  NOT reproduced. It failed differently: ValueError: y_pred and y must be
+                      in the same shape, got torch.Size([2, 2]) != torch.Size([2, 1]).
+```
+
+This is the loop at work. Its first script passed lists where tensors belong. It read `update()` after the first error, and passed tensors. Then the shapes didn't fit.
+
+And then it got stuck. Its fourth and fifth scripts were the third one again, word for word. After ten turns, ten minutes and 22,743 tokens it gave up:
+
+> The error `RuntimeError: selected index k out of range` could not be reproduced as initially described, but the code failed due to shape mismatches between `y_pred` and `y`.
+
+Five scripts, five crashes. A weaker check, "the script failed", would have accepted **every one of them** as proof. This model had been told "no" five times, and so it told the truth. The small one, which nobody contradicted, didn't.
+
+But the answer is still wrong: the bug is real, and the script in the list above shows it in three lines. So read the two verdicts differently. "Fails as described" is evidence. "Could not reproduce" says only that *this* agent couldn't. A stronger model gets further with the same loop; lesson 8.9 measures how far.
+
+## Common mistakes
+
+- **Asking the model whether it worked.** It says yes.
+- **Accepting any failure.** Most first scripts fail, for reasons of their own.
+- **Answering only "wrong".** The reason is what makes the next try better.
+- **Naming the expected error after the run.** Then it's always the one that happened.
+- **Reading one version and running another.** Fix the commit when the run starts.
+
+## Check yourself
+
+**1.** A script prints `RuntimeError: selected index k out of range` and calls `sys.exit(1)`. What does the workbench say?
+
+::: {.callout-tip collapse="true" title="Answer"}
+"The script ended by itself, not with an error." There's no traceback, so nothing crashed. The words alone prove nothing.
+:::
+
+**2.** Why isn't the number of remaining sandbox runs stored in the database?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It follows from the saved steps. A stored copy could differ from them, for example after a crash between two writes, and then somebody has to decide which one is right.
+:::
+
+**3.** An issue says that training is slow. Can this tool reproduce it?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Hardly. A script could assert that something takes less than a second, but time in a container with two processors says little, and it varies. "Could not reproduce" is an honest answer here. A profiler and a person are the better tools.
+:::
+
+## Exercise
+
+Write a reproduction yourself. The issue: `CohenKappa` can't compute after its state was saved and loaded again. Look up `state_dict` and `load_state_dict` in `ignite/metrics/metric.py`. Run it with the `Workbench` in a Python shell. What did your first script do wrong?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+import torch
+from ignite.metrics import CohenKappa
+
+data = (torch.tensor([0, 1, 1, 0]), torch.tensor([0, 1, 0, 0]))
+metric = CohenKappa()
+metric.update(data)
+
+resumed = CohenKappa()
+resumed.load_state_dict(metric.state_dict())
+resumed.compute()
+```
+
+With `expected_error="NotComputableError"`. My own first script failed over the shape of its inputs. That's the kind of mistake `qwen3:8b` made above, and the same rule caught it.
+:::
+
+## Stretch
+
+A reproduction is easier to read when it's short. Write a function that takes a script that fails as described and removes lines while it still does.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+def shortest(bench: Workbench, script: str, expected_error: str) -> str:
+    lines = script.splitlines()
+    for number in reversed(range(len(lines))):
+        shorter = lines[:number] + lines[number + 1 :]
+        if bench.check("\n".join(shorter), expected_error).fails_as_described:
+            lines = shorter
+    return "\n".join(lines)
+```
+
+It goes from the end to the start, because later lines use earlier ones: once a use is gone, its definition can go too. Every line costs a container, about three seconds, so do it once, for the final script. The idea is known as *delta debugging*; tools that do it well remove big blocks first.
+:::
+
+## What changed in the project
+
+`atlas/agent/workbench.py` (the referee), `atlas/agent/tools.py` (which tools a run gets); reading from the snapshot of the run's commit; `agent_runs.commit` (migration 0019); unanswered tool calls found by position, not only by id; the agent worker removes leftover sandboxes when it starts. Commit: `feat: Added a reproduction step that Atlas verifies itself`.

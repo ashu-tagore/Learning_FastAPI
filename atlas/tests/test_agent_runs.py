@@ -65,7 +65,7 @@ def make_context(
 ) -> AgentContext:
     chat = OllamaChat("fake-chat", transport=fake_ollama.transport())
     toolbox = ToolBox([Tool("look", Look, boxes.look)])
-    return AgentContext(factory, chat, tools_for=lambda repo: toolbox)
+    return AgentContext(factory, chat, tools_for=lambda run: toolbox)
 
 
 @pytest.fixture
@@ -79,7 +79,7 @@ def add_issue(session: Session, number: int = 7) -> tuple[int, Issue]:
     user = session.scalar(select(User).where(User.email == "agent@example.com"))
     repo = session.scalar(select(Repo).where(Repo.full_name == "pytorch/ignite"))
     user = user or User(email="agent@example.com", github_id=1)
-    repo = repo or Repo(full_name="pytorch/ignite")
+    repo = repo or Repo(full_name="pytorch/ignite", indexed_commit="0" * 40)
     issue = Issue(
         repo=repo,
         number=number,
@@ -169,6 +169,23 @@ def test_a_worker_that_is_told_to_stop_hands_the_run_over(
     work(ctx, GO_ON, stop_when_idle=True)  # doesn't have to wait for the lease
     assert run_now(session, run_id).status == "done"
     assert boxes.opened == ["red"]
+
+
+def test_an_id_that_comes_back_is_a_new_call(session: Session) -> None:
+    call = ToolCall("call_0", "look", {"box": "red"})
+    asked = Message("assistant", "", tool_calls=(call,))
+    run_id = start_run(session)
+    claim_run(session)
+    waiting = []
+    for message in (asked, tool_result(call, "empty"), asked):
+        state = load_run(session, run_id)
+        assert state is not None
+        waiting.append(len(state.unanswered))
+        add_step(session, state, message, seconds=1)
+    state = load_run(session, run_id)
+    assert state is not None
+
+    assert [*waiting, len(state.unanswered)] == [0, 1, 0, 1]
 
 
 # ---------- Limits ----------

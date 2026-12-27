@@ -48,10 +48,19 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from atlas import answer, digest, evals, fit, issue_cache, storage, worker
 from atlas.agent import loop
-from atlas.agent.codebase import Codebase
-from atlas.agent.loop import AgentContext, code_tools
+from atlas.agent.codebase import Codebase, ProjectFiles
+from atlas.agent.loop import AgentContext
 from atlas.agent.mcp_server import serve
-from atlas.agent.runs import RunExists, RunLimits, TooManyRuns, claim_run, create_run
+from atlas.agent.runs import (
+    NotIndexed,
+    RunExists,
+    RunLimits,
+    TooManyRuns,
+    claim_run,
+    create_run,
+)
+from atlas.agent.toolbox import ToolBox
+from atlas.agent.tools import code_tools, make_tools
 from atlas.config import Settings
 from atlas.embedding import embed_pending
 from atlas.events import EventStream
@@ -646,7 +655,12 @@ def agent_context(settings: Settings) -> AgentContext | None:
     return AgentContext(
         factory,
         make_chat(settings),
-        tools_for=lambda repo: code_tools(Codebase(factory, embedder, repo)),
+        make_tools(
+            factory,
+            embedder,
+            SnapshotStore(make_s3_client(settings), settings.snapshot_bucket),
+            settings.sandbox_images,
+        ),
     )
 
 
@@ -655,6 +669,9 @@ def run_agent_worker() -> int:
     if ctx is None:
         return 1
     configure_logging()
+    for image in Settings().sandbox_images.values():
+        removed = Sandbox(image).remove_leftovers()
+        logging.getLogger("atlas").info("sandboxes removed", extra={"removed": removed})
     logging.getLogger("atlas").info("agent worker started")
     loop.work(ctx, worker.stop_on_signals())
     return 0
@@ -681,7 +698,7 @@ def run_agent(args: argparse.Namespace) -> int:
             return 1
         try:
             run_id = create_run(session, user_id, issue, limits).id
-        except (RunExists, TooManyRuns) as error:
+        except (NotIndexed, RunExists, TooManyRuns) as error:
             print(f"atlas: {error.__doc__}", file=sys.stderr)
             return 1
         claim_run(session, run_id)
@@ -722,7 +739,15 @@ def run_mcp(args: argparse.Namespace) -> int:
         open_database()  # prints the explanation
         return 1
     factory = sessionmaker(worker_engine(settings.database_url))
-    serve(code_tools(Codebase(factory, make_embeddings(settings), args.repo)))
+    with factory() as session:
+        commit = session.scalar(select(Repo.indexed_commit).where(Repo.full_name == args.repo))
+    if commit is None:
+        print(f"atlas: {args.repo} has not been synced yet", file=sys.stderr)
+        return 1
+    snapshots = SnapshotStore(make_s3_client(settings), settings.snapshot_bucket)
+    files = ProjectFiles(snapshots.download(args.repo, commit))
+    codebase = Codebase(factory, make_embeddings(settings), args.repo, files)
+    serve(ToolBox(code_tools(codebase)))
     return 0
 
 

@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D48. Fixed rules decide whether an issue is reproduced (2026-12-27)
+**Decision:** the model names the expected error before the run. `agent/workbench.py` checks the script (it imports the project, raises nothing itself, its asserts name something) and the result (a traceback that ends with the expected error, twice, and not a mistake of the script). A run reads and runs one commit, the one indexed when it started.
+**Why:** a model's report is no evidence: `qwen3:1.7b` claimed a reproduction without running anything, and five of five scripts by `qwen3:8b` crashed for reasons of their own.
+**Rejected:** a second model as the judge (it costs more and can be talked into things); stricter rules against deliberate cheating (a person reads the script in the brief).
+**Measured:** on six fixed bugs with scripts written by hand, the rules say yes before the fix and no after it, twelve of twelve.
+
 ### D47. Fit scores are kept up to date by a job, and depend on what the model read (2026-12-27)
 **Decision:** the scheduler queues `score_fits`, which scores new and changed issues for everyone with a profile, three minutes at a time. A score stores a hash of the issue's description as it stood in the prompt. An answer the model couldn't give is stored as an empty score. The issue's text (up to 20,000 characters) is stored.
 **Why:** a title doesn't say what an issue needs, and an agent can't work from one. The hash of the prompt's text ignores new comments, which would otherwise cost a call per learner each.

@@ -52,6 +52,10 @@ class TooManyRuns(Exception):
     """The user has as many unfinished runs as one person may have."""
 
 
+class NotIndexed(Exception):
+    """Atlas has not read the repository's code yet."""
+
+
 class RunTaken(Exception):
     """The run was cancelled, or another worker has already added this step."""
 
@@ -72,6 +76,7 @@ class RunState:
     id: int
     status: str
     repo: str
+    commit: str
     conversation: list[Message]
     turns: int
     max_turns: int
@@ -95,9 +100,14 @@ class RunState:
     @property
     def unanswered(self) -> list[ToolCall]:
         """Tools the model asked for that have no result yet: the next things to do."""
-        answered = {message.answers.id for message in self.conversation if message.answers}
-        last_reply = next(m for m in reversed(self.conversation) if m.role != "tool")
-        return [call for call in last_reply.tool_calls if call.id not in answered]
+        # Only results after the last reply count: not every provider makes ids that are
+        # unique in the whole conversation.
+        answered = set()
+        for message in reversed(self.conversation):
+            if message.answers is None:
+                return [call for call in message.tool_calls if call.id not in answered]
+            answered.add(message.answers.id)
+        return []
 
 
 def create_run(session: Session, user_id: int, issue: Issue, limits: RunLimits) -> AgentRun:
@@ -111,6 +121,8 @@ def create_run(session: Session, user_id: int, issue: Issue, limits: RunLimits) 
     if unfinished is not None and unfinished >= MAX_UNFINISHED:
         raise TooManyRuns
 
+    if issue.repo.indexed_commit is None:
+        raise NotIndexed
     labels = ", ".join(sorted(label.name for label in issue.labels)) or "none"
     body = issue.body[:BODY_CHARS].strip() or "(no description)"
     task = f"Issue #{issue.number}: {issue.title}\nLabels: {labels}\n\n{body}"
@@ -119,6 +131,7 @@ def create_run(session: Session, user_id: int, issue: Issue, limits: RunLimits) 
         repo_id=issue.repo_id,
         issue_number=issue.number,
         issue_title=issue.title,
+        commit=issue.repo.indexed_commit,
         max_turns=limits.max_turns,
         token_budget=limits.token_budget,
         max_seconds=limits.max_seconds,
@@ -220,6 +233,7 @@ def load_run(session: Session, run_id: int) -> RunState | None:
         id=run.id,
         status=run.status,
         repo=run.repo.full_name,
+        commit=run.commit,
         conversation=[as_message(step) for step in run.steps],
         turns=run.turns,
         max_turns=run.max_turns,
