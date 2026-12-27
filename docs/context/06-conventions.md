@@ -7,6 +7,7 @@
 ├── README.md               what this repo is, how to start
 ├── CLAUDE.md               instructions for AI assistants
 ├── docs/context/           these documents
+├── docs/postmortems/       what went wrong, why, and what changed (lesson 7.13)
 ├── course/                 Quarto site source (lessons as .qmd)
 ├── atlas/                  reference implementation (uv project)
 │   ├── src/atlas/          one package, grows by part
@@ -104,6 +105,7 @@ Writing rules for lessons:
 - LLM-dependent code is tested with a fake provider implementing the same interface; real-model checks live in `evals/`, not in unit tests.
 - Fakes replace only what crosses the process boundary, and are as strict as the real service. Atlas's own code is never mocked.
 - Every new test is seen failing once (red first, or break the code on purpose) before it's trusted.
+- Every alert has a severity (`page` or `ticket`), a promtool test and a section with its name in `atlas/monitoring/runbooks.md`; its summary says what happens next, not only what failed.
 - Coverage is reported in CI, not enforced; read the `Missing` column for blind spots. Async code needs `concurrency = ["greenlet", "thread"]` to be measured correctly.
 - `tests/api_contract.json` pins paths, methods and status codes; refresh it with `UPDATE_CONTRACT=1` only for deliberate changes, and review the diff.
 

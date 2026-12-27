@@ -173,6 +173,17 @@ jobs:
           restored=$(docker compose exec -T db-restored psql -U atlas -At -c "SELECT body FROM issue_notes")
           echo "restored note: $restored"
           test "$restored" = "Written after the backup"
+      # The archive shares the disk, and Postgres stops when it can't archive (lesson 7.13).
+      # The last backup here is 15 MB on a disk of 20, so a second one must not even start.
+      - name: A backup leaves the last space to the archive
+        run: |
+          docker run --rm --user postgres --env PRIMARY_PASSWORD=unused \
+            --tmpfs /backups:size=20m,mode=1777 --volume "$PWD/postgres:/etc/atlas:ro" \
+            --entrypoint bash pgvector/pgvector:pg17 -c '
+              mkdir -p /backups/base/20260101T000000Z
+              head -c 15M /dev/zero > /backups/base/20260101T000000Z/data
+              ! /etc/atlas/backup.sh 2> /tmp/output
+              grep "No backup was taken" /tmp/output'
 
   # The production image (lesson 7.1): built, started and scanned on every change, because
   # some failures only exist inside it (a development-only import crashed it once).

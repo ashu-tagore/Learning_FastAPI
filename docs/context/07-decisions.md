@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D42. Runbooks next to the alerts, and disk space is alerted on (2026-12-27)
+**Decision:** every alert has a severity (`page` or `ticket`) and a section in `atlas/monitoring/runbooks.md`; a test compares the two and checks that the commands name real services. `node-exporter` measures free space on the database and backups volumes only. `backup.sh` refuses to start without room for twice the last backup. Incidents get a blameless postmortem in `docs/postmortems/`.
+**Why:** in a staged outage, a full backups disk stopped the archive, WAL filled the database's disk, and Postgres stopped seven minutes later. The alert had fired, but didn't say that this would follow. Deleting WAL, the obvious repair, destroyed a copy of the database.
+**Rejected:** deleting old backups automatically (can't be undone); an archive command that reports success when the disk is full (a silent hole in the archive); Alertmanager in compose (useless without an account to send to; the lesson says so); runbooks in a wiki (nothing would test them).
+**Open:** nothing warns when the last good backup is old; it is the exercise of lesson 7.13.
+
 ### D41. Load tests with k6, and no scaling until a number asks for it (2026-12-27)
 **Decision:** `atlas/loadtest/visits.js` plays visitors who arrive at a fixed rate, run by k6 as a compose service inside the API's network, so each visitor has an address of their own and the rate limits stay on. CI runs it for five seconds to prove that the image starts as a system. The search cache is checked before the embedding model. Compose keeps one API process; the point to act is 40 visits a second in a normal busy hour.
 **Why:** the expected bottleneck, Postgres, used 39% of a core while the API used all of its own; doubling the database's cores gave 8% more, a second API process 68%. A cached hybrid search still asked the model.

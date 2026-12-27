@@ -112,6 +112,7 @@ website:
           - part-7-production/10-security.qmd
           - part-7-production/11-privacy.qmd
           - part-7-production/12-performance.qmd
+          - part-7-production/13-incident-response.qmd
       - section: "Part 8: AI engineering: Atlas Agents"
         href: part-8-atlas-agents/index.qmd
         contents:

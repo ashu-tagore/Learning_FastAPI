@@ -21,7 +21,9 @@ tests:
       - alertname: RequestsFailing
         eval_time: 10m
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: page
+            exp_annotations:
               summary: 10% of requests fail
               first_step: Search the API's log for level ERROR; its trace_id opens the trace
 
@@ -53,7 +55,9 @@ tests:
       - alertname: AnswersFailing
         eval_time: 10m
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: page
+            exp_annotations:
               summary: 50% of questions get no answer
               first_step: Is the model server up? docker compose logs ollama
 
@@ -84,7 +88,9 @@ tests:
       - alertname: RequestsSlow
         eval_time: 15m
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: page
+            exp_annotations:
               summary: One request in 20 takes longer than 2.425s
               first_step: Find the slow route on the Atlas dashboard, then a slow trace of it
 
@@ -104,7 +110,9 @@ tests:
       - alertname: SearchDegraded
         eval_time: 12m
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
               summary: 100% of searches can't search by meaning
               first_step: Is the model server up? docker compose logs ollama
 
@@ -121,7 +129,9 @@ tests:
       - alertname: AnswersSlow
         eval_time: 20m
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
               summary: One question in 20 waits 1m 57s for a first word
               first_step: Open a slow trace of POST /ask and see which step grew
 
@@ -152,3 +162,28 @@ tests:
             value: 1
           - labels: '{alertname="RefreshTokenReused"}'
             value: 1
+
+  - name: a disk that fills up is noticed before it is full
+    interval: 1m
+    input_series:
+      - series: node_filesystem_size_bytes{mountpoint="/volumes/backups"}
+        values: 100x20
+      - series: node_filesystem_avail_bytes{mountpoint="/volumes/backups"}
+        values: 25x5 15x15
+      - series: node_filesystem_size_bytes{mountpoint="/volumes/database"}
+        values: 100x20
+      - series: node_filesystem_avail_bytes{mountpoint="/volumes/database"}
+        values: 60x20
+    alert_rule_test:
+      - alertname: DiskFilling
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: DiskFilling
+        eval_time: 15m
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              mountpoint: /volumes/backups
+            exp_annotations:
+              summary: Only 15% of /volumes/backups is free
+              first_step: docker compose exec db du -sh /backups/base /backups/wal

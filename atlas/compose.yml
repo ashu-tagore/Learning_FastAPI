@@ -331,7 +331,17 @@ services:
       monitoring-role:
         condition: service_completed_successfully
 
-  # Creates the read-only account the two services above use, then exits.
+  # Free space on the two disks that can stop the database (lesson 7.13). It sees the size
+  # of the volumes, not their contents: the files belong to a user it isn't.
+  disk-exporter:
+    profiles: ["monitoring"]
+    image: prom/node-exporter:v1.13.1
+    command: ["--collector.disable-defaults", "--collector.filesystem"]
+    volumes:
+      - atlas-db:/volumes/database:ro
+      - atlas-backups:/volumes/backups:ro
+
+  # Creates the read-only account Grafana and postgres-exporter use, then exits.
   monitoring-role:
     profiles: ["monitoring"]
     image: pgvector/pgvector:pg17

@@ -1,0 +1,368 @@
+---
+title: "7.13 Incident response"
+description: "A full disk takes the whole site down, and the obvious repair would destroy the database. Live through the outage minute by minute, then write the runbooks, the alerts and the blameless postmortem that make the next one short."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 13 · About 2.5 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The problem", "Theory" and "In the project". The trade-offs section *(deep dive)* covers automatic repairs, on-call for tiny teams, and how much process is too much.
+:::
+
+::: {.callout-note title="Analogy: the card next to the fire extinguisher"}
+A restaurant kitchen has a card on the wall: "Oil on fire: turn off the gas, put the lid on, **no water**." Nobody reads it on a normal day, and every cook could work it out.
+
+But nobody works things out well while something burns. Water is what everyone reaches for, and it makes an oil fire explode. The card was written on a quiet day, by people who had time to think, for people who don't.
+
+A **runbook** is that card. And after the fire, the kitchen doesn't ask "who did this?". It asks "why was the oil next to the flame?", and moves the oil.
+:::
+
+## The problem
+
+It's 05:01. Nobody can sign up for Atlas any more. This is what the log of the database says:
+
+```text
+LOG:  redo done at 0/2EE346A8
+FATAL:  could not write to file "pg_wal/xlogtemp.2753": No space left on device
+LOG:  startup process (PID 2753) exited with exit code 1
+LOG:  database system is shut down
+```
+
+You start it again. It stops again. The disk is full, so you look for what fills it:
+
+```text
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/loop0      672M  656M  2.4M 100% /var/lib/postgresql/data
+
+625M    /var/lib/postgresql/data/pg_wal
+```
+
+There it is: 625 MB in a folder with "wal" in its name, for a database that needs about 30. Every minute, more people see an error. **Would you delete those files?**
+
+Many people have. I tried it on a copy of that disk:
+
+```text
+LOG:  invalid checkpoint record
+PANIC:  could not locate a valid checkpoint record at 0/231A10C0
+LOG:  database system is shut down
+```
+
+There was space now, and that database never opened again. The outage could have ended with four minutes of errors. This would have ended with a restore from a backup, and the newest changes gone.
+
+The knowledge to avoid it was there. Lesson 7.6 explains what WAL is. But at 05:01, with people waiting, nobody opens lesson 7.6. This lesson is about what has to exist *before* that minute.
+
+The outage is real. I ran the whole system on two small disks, sent visitors, and squeezed days of writes into minutes. Every time and output below was recorded.
+
+## Theory
+
+### Incident, on-call, severity
+
+An **incident** is a problem that hurts users, or soon will, and needs a person *now*. A bug that annoys three people is not an incident. It's work.
+
+Being **on call** means: for this week, you are the one who gets woken up. It's a role that rotates, so everyone else can sleep. It only works if being woken up is rare and always worth it. So alerts need a **severity**, and two levels are enough to start with:
+
+| Severity | Means | Example |
+|---|---|---|
+| `page` | wake someone now | requests fail |
+| `ticket` | someone looks during working hours | a disk is 80% full |
+
+If an alert deserves neither, delete it. People who get ten useless alerts a night don't read the eleventh. This is called **alert fatigue**, and it's how real outages are missed.
+
+### Stop the harm first, understand later
+
+An incident has four moments worth writing down. The time between them tells you what to improve:
+
+```{mermaid}
+flowchart LR
+  A["It starts<br/>04:53"] --> B["Someone is told<br/>04:58"]
+  B --> C["Someone acts<br/>05:03"]
+  C --> D["Users are fine again<br/>05:05"]
+  D --> E["The cause is gone<br/>days later"]
+```
+
+- Start to told: **detection**. Better alerts shorten it.
+- Told to acting: on-call shortens it.
+- Acting to fine: **mitigation**. Runbooks shorten it.
+
+Mitigation means that the harm stops. It doesn't mean that the cause is fixed, or even known. Going back to yesterday's version ends an outage in a minute. Reading today's code to find the bug takes an hour. Do the first, then the second. Engineers find this hard, because the bug is the interesting part.
+
+One person **leads**. Alone, that's you. With others, the leader doesn't type commands: they decide, keep the list of what was tried, and tell everyone else what's going on. Two people who repair the same thing without knowing it are a second incident.
+
+### Runbooks
+
+A runbook says what to do when one particular alert fires. A good one is written for someone who was asleep two minutes ago:
+
+1. What do users notice? That decides how fast you have to be.
+2. Which commands do I run, and what do I do with each answer?
+3. How do I know it's over?
+4. **What must I not do?**
+
+The last point is the one people forget to write, because it's obvious to them on that quiet day.
+
+### Blameless postmortems
+
+A **postmortem** is a short document, written after the incident: what happened, why, and what changes now.
+
+**Blameless** means that it never stops at a person. "Sam deleted the wrong folder" is where the questions *begin*. Why did it look right to Sam at that moment? Why did one command suffice? Would it have happened to someone else next month? A person's mistake is the last link in a chain, and it's the only link you can't repair.
+
+There's a practical reason too. If people are punished, they stop telling you what they did. Then you don't know what happened, and it happens again.
+
+Blameless doesn't mean without consequences. The consequences are the list of **actions** at the end. Each is something you can finish. "Be more careful" isn't an action.
+
+## In the project
+
+### The outage, minute by minute
+
+Lesson 7.6 set up two things on the backups disk: base backups, and the archive of WAL files. Postgres keeps each WAL file until it's safely archived. That's a promise, and a good one. Now watch what it does when that disk is full:
+
+| Time | | Backups disk | Database disk |
+|---|---|---|---|
+| 04:53:36 | A backup fails. Nobody is told | 95% | 15% |
+| 04:53:58 | The archive fails too. Postgres starts to keep WAL | 100% | 15% |
+| 04:56:02 | Everything works | 100% | 42% |
+| 04:58:58 | The alert `BackupsFailing` fires. Nobody acts | 100% | 76% |
+| 05:00:57 | **Postgres stops** | 100% | 100% |
+| 05:03:42 | The alert `RequestsFailing` fires. I start to respond | 100% | 100% |
+| 05:03:45 | Started again; it stops at once | | |
+| 05:04:59 | Both disks are bigger. Started again | 12% | 58% |
+| 05:05:02 | **Users can sign up again** | | |
+| 05:05:27 | All 36 waiting files are archived | 55% | 39% |
+
+A full *backups* disk stopped the *database*. Two parts that looked separate were connected by that promise. Most big outages look like this: each part did what it should, and together they failed.
+
+Three details matter for what follows.
+
+**An alert was there two minutes before the outage.** I wrote it in lesson 7.8. It said: "Postgres can't archive its changes, so the newest can't be restored." True, and it sounds like a problem for tomorrow. It didn't say that the clock was running.
+
+**The site looked fine.** `GET /issues` answered with 200, in 8 ms, during the whole outage. Lists come from the replica (lesson 7.5). If you check whether the site works by opening the start page, you'd go back to bed.
+
+**Nothing was lost.** 101 people got a confirmation when they signed up. After the repair, all 101 were in the database. Postgres read its WAL from the last checkpoint and repaired itself in under a second. That's the WAL we didn't delete.
+
+### Four changes
+
+**The alert says what comes next, and how urgent it is.** Every alert in `atlas/monitoring/alerts.yml` now has a severity:
+
+```yaml
+      - alert: BackupsFailing
+        # Urgent although nobody notices yet: Postgres keeps every file it can't archive, and
+        # stops when its own disk is full. That took the whole site down once (lesson 7.13).
+        expr: increase(pg_stat_archiver_failed_count[10m]) > 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: Postgres can't archive its changes; when its own disk is full, it will stop
+          first_step: Check free space on the backups volume, then docker compose logs db
+```
+
+Five of the eleven alerts page: four mean that users are in trouble, and this one is a race. The others are tickets.
+
+**Free space is measured.** Lesson 7.8 said: alert on what users notice, not on causes. A full disk is the exception everyone makes. It's certain to become an outage, and you see it coming long before. The new service `disk-exporter` measures both volumes:
+
+```yaml
+      - alert: DiskFilling
+        # Early, while there is time to make room in peace (lesson 7.13).
+        expr: |
+          node_filesystem_avail_bytes{mountpoint=~"/volumes/.+"}
+            / node_filesystem_size_bytes{mountpoint=~"/volumes/.+"} < 0.2
+        for: 5m
+        labels:
+          severity: ticket
+```
+
+I filled the backups disk again, and after five minutes:
+
+```text
+DiskFilling  firing  Only 2.922% of /volumes/backups is free
+```
+
+The exporter doesn't need to read your data for this. It runs as a user without rights to those files. Asked to list the database's folder, it gets `Permission denied`, and it can still see how full the disk is.
+
+**A backup doesn't take the last space.** The first thing that failed was a backup that filled the disk to the last byte. The archive needed that disk too. Now `backup.sh` looks first:
+
+```bash
+newest=$(find /backups/base -maxdepth 1 -name "2*" | sort | tail --lines=1)
+if [ -n "$newest" ]; then
+    needed=$((2 * $(du --summarize --block-size=1M "$newest" | cut --fields=1)))
+    free=$(df --output=avail --block-size=1M /backups | tail --lines=1 | tr --delete ' ')
+    if [ "$free" -lt "$needed" ]; then
+        echo "not enough space: $free MB free, $needed MB needed. No backup was taken." >&2
+        exit 1
+    fi
+fi
+```
+
+The last backup is a good estimate for the next. Twice its size leaves as much again for the archive. On the nearly full disk:
+
+```text
+not enough space: 72 MB free, 96 MB needed. No backup was taken.
+```
+
+A missing backup is a problem for today. A stopped database is a problem for everyone.
+
+**Every alert has a runbook.** They're all in one file, `atlas/monitoring/runbooks.md`, next to the alerts. Here's the end of the one for `BackupsFailing`:
+
+> **The database has already stopped:** starting it again won't help while its disk is full. Make *both* disks bigger, then `docker compose up -d --wait db`. It repairs itself and archives what was waiting. No confirmed change is lost.
+>
+> **Never delete anything in `pg_wal`,** however big it is and whatever a forum says. Those files aren't logs. They're the newest changes, and without them the database doesn't open again.
+
+And `RequestsFailing` has the lesson from the replica: "Don't judge by the start page."
+
+### A runbook is code nobody runs
+
+That's its weakness. Someone renames a service, or adds an alert, and the runbook is wrong. You find out at 05:01.
+
+So part of it is tested, in `atlas/tests/test_runbooks.py`:
+
+```python
+def test_every_alert_has_a_runbook_and_every_runbook_an_alert() -> None:
+    alerts = re.findall(r"- alert: (\w+)", ALERTS)
+    sections = re.findall(r"^## (\w+)$", RUNBOOKS, re.MULTILINE)
+
+    assert sorted(sections) == sorted(alerts)
+```
+
+A second test finds each `docker compose` command in the runbooks and the alerts, and checks that the service it names exists. A third checks that every alert has a severity.
+
+No test can tell you whether the advice is *good*. Only using it can. That's a **drill**: you break something on purpose and follow the runbook, word by word. Where you have to think, the runbook has a gap. Lesson 7.15 is such a drill, without a guide.
+
+### The postmortem
+
+It's in `docs/postmortems/2026-12-27-database-disk-full.md`, and it fits on a page and a half. Read it now. Notice three things.
+
+*Why it happened* has four causes, not one. "The disk was full" is where a bad postmortem stops. Why was it full? Old backups are never removed automatically. Why did nobody notice? Nothing measured it. Why did one disk take the other with it? Why did the alert not alarm anyone? Each answer led to one of the changes above.
+
+*Where we were lucky* is the most useful section, and the one most often left out. The replica kept reading alive. Without it, everything would have been down. Luck is an outage that hasn't happened yet.
+
+*Actions* are finished, or somebody's. One is open, and it's yours: the exercise.
+
+### Nobody is called yet
+
+Prometheus decides that an alert fires, and shows it on a page. It doesn't send anything. In my drill, I was looking at that page, and waited on purpose, like someone asleep. At 05:01 in real life, nobody is.
+
+Sending needs one more program, **Alertmanager**, and a place to send to: an email account, a chat, or a service that phones people. It reads the `severity` label to decide between them. Atlas doesn't include it, because it's useless without an account of yours. But know this gap before you have real users.
+
+::: {.callout-note title="Watch from outside"}
+Everything that watches Atlas runs next to Atlas. If the machine dies, the alerts die with it, in silence. A free uptime service that requests `/ready` every minute, from somewhere else, covers that case. Use `/ready`, not `/issues`: you saw which one told the truth.
+:::
+
+## Trade-offs *(deep dive)*
+
+**Why not repair it automatically?** A script could delete old backups when the disk is full. Then a wrong clock or a wrong path deletes good ones, at night, on every server. Automate a repair when it can be undone, and after people have done it by hand often enough to know its surprises. Deleting backups is neither.
+
+**A bigger disk only buys time.** It ended the outage, so it was right. But without `DiskFilling`, it would only have moved the outage to next month. Mitigation and repair are two different things, and you need both.
+
+**Should Postgres give up the archive instead of stopping?** You could make the archive command report success when the disk is full. The site would stay up. And there'd be a hole in your archive, which you'd discover on the day you restore. Postgres chooses to stop rather than to lose data quietly. For most systems that's right.
+
+**On-call for one person.** You can't be on call every night. Decide honestly: "Atlas is repaired between 8 and 22." Write it down where users can read it, let only `page` alerts reach your phone, and accept the rest. A promise you keep is better than one you don't.
+
+**When not to bother.** A side project with ten users needs an outside check, a tested backup, and a runbook with three lines. Severities, roles and rotations are for teams. A postmortem pays off even alone, though. It takes half an hour, and in a year you won't remember why that check is there.
+
+## Common mistakes
+
+- **Deleting files because they're big.** First find out what they are. In `pg_wal`, they're your newest data.
+- **Looking for the cause while users wait.** Stop the harm first.
+- **Checking the start page.** Check what the alert was about. Caches and replicas hide outages.
+- **Many changes at once.** If it works again, you don't know why. If it's worse, you don't know that either.
+- **An alert that names the fault, not the danger.** "Archiving fails" is a fact. "The database will stop" makes people get up.
+- **A runbook that explains instead of telling.** Explanations belong in lessons. At night, people need the next command.
+- **"Human error" as the cause.** It's where the questions begin.
+- **Actions without an owner or an end.** Nobody does them.
+
+## Check yourself
+
+::: {.callout-note collapse="true" title="1. Why did a full backups disk stop the database, which has a disk of its own?"}
+Postgres keeps every WAL file until it has been archived. The archive was on the full disk, so no file could be archived, and they piled up on the database's own disk. When that was full, Postgres couldn't write WAL any more. It can't confirm changes without WAL, so it stops.
+:::
+
+::: {.callout-note collapse="true" title="2. A deploy went out ten minutes ago, and now 30% of requests fail. You have an idea which line is wrong. What do you do first?"}
+Go back to the version before. That stops the harm in a minute, whether or not your idea is right. Then look at the line, calmly. The one exception is a deploy whose migration can't work with the old code. Lesson 7.7 (expand and contract) shows how to avoid having such deploys.
+:::
+
+::: {.callout-note collapse="true" title="3. A postmortem says: \"Cause: Kim forgot to remove old backups. Action: Kim will be more careful.\" What's wrong with it?"}
+It stops at a person, and its action can't be finished or checked. Someone else will forget next time. Better questions: why does this depend on someone's memory? Why did nothing warn when the disk filled? They lead to actions that work whoever is on duty, such as an alert on free space.
+:::
+
+## Exercise
+
+The open action in the postmortem. A backup now refuses to start when there isn't enough space. That's safe, but quiet: the script prints a line that nobody reads. In two weeks there are no new backups, and nobody knows.
+
+Add an alert, `BackupTooOld`, that fires when the last good backup is more than 26 hours old. Give it a test and a runbook section.
+
+Hint: `disk-exporter` can also publish numbers it finds in files whose names end in `.prom`. Look for "textfile" in its documentation. So the backup script only has to write down when it finished.
+
+::: {.callout-note collapse="true" title="Solution"}
+At the end of `postgres/backup.sh`, so that only a finished backup gets there:
+
+```bash
+# Read by disk-exporter. Written under another name first, so it never reads half a file.
+echo "atlas_last_backup_timestamp_seconds $(date +%s)" > /backups/base/unfinished.txt
+mv /backups/base/unfinished.txt /backups/base/backup.prom
+```
+
+(Why in `/backups/base`? The script runs as the user `postgres`, who may not create anything directly in `/backups`. My first attempt failed on that.)
+
+In `compose.yml`, `disk-exporter` gets a second collector:
+
+```yaml
+    command:
+      - --collector.disable-defaults
+      - --collector.filesystem
+      - --collector.textfile
+      - --collector.textfile.directory=/volumes/backups/base
+```
+
+The alert:
+
+```yaml
+      - alert: BackupTooOld
+        # The second line: no backup has ever reported, so there is no age to compare.
+        expr: |
+          time() - atlas_last_backup_timestamp_seconds > 26 * 3600
+          or absent(atlas_last_backup_timestamp_seconds)
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: The last good backup is more than a day old
+          first_step: docker compose run --rm backup, and read what it says
+```
+
+And its test. In `promtool`'s world, time starts at 0, so a backup at 0 is 25 hours old after 25 hours:
+
+```yaml
+  - name: a backup that stopped working is noticed, one that works is not
+    interval: 1m
+    input_series:
+      - series: atlas_last_backup_timestamp_seconds
+        values: 0x2000
+    alert_rule_test:
+      - alertname: BackupTooOld
+        eval_time: 25h
+        exp_alerts: []
+      - alertname: BackupTooOld
+        eval_time: 27h
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: The last good backup is more than a day old
+              first_step: docker compose run --rm backup, and read what it says
+```
+
+Why 26 hours and not 24? A daily backup that takes ten minutes longer than yesterday's shouldn't wake a ticket.
+
+Did you notice that `uv run pytest` failed until you wrote the runbook? One more test will complain: the one from lesson 7.8 that compares every `atlas_` name in the rules with what the *API* publishes. This number comes from somewhere else, so add it to the exception next to `atlas_replica`, with the reason.
+:::
+
+## Stretch
+
+- Add Alertmanager to the `monitoring` profile and send `page` alerts to a chat or an email address of yours. Group them: when the database is down, three alerts fire, and you want one message.
+- Pick a runbook other than `BackupsFailing`, break that part of your system on purpose, and follow it word by word. Correct each place where you had to think.
+- Find a public postmortem of a large outage (many companies publish them). Which sentence in it could you have written about Atlas?
+
+## What changed in the project
+
+New `monitoring/runbooks.md`, with `tests/test_runbooks.py`, and the first postmortem in `docs/postmortems/`. `monitoring/alerts.yml`: a severity on every alert, a new `DiskFilling`, and a `BackupsFailing` that says what comes next. A `disk-exporter` service. `postgres/backup.sh` keeps space for the archive. Commit: `feat: Added runbooks, a disk space alert and a first postmortem`.

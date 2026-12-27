@@ -1,12 +1,17 @@
 # What deserves a person's attention (lesson 7.8). Each alert is about something users
 # notice, or about protection that has quietly stopped, and says what to do first.
-# Tested by alerts_test.yml.
+# Tested by alerts_test.yml. runbooks.md has a section for each, with the same name.
+#
+# severity says how urgent it is (lesson 7.13): "page" wakes somebody up, "ticket" can wait
+# for working hours. An alert that nobody has to act on doesn't belong here at all.
 groups:
   - name: users-notice
     rules:
       - alert: ApiDown
         expr: up{job="atlas-api"} == 0
         for: 1m
+        labels:
+          severity: page
         annotations:
           summary: The API has not answered for a minute
           first_step: docker compose ps api, then docker compose logs api
@@ -20,6 +25,8 @@ groups:
             / sum(rate(atlas_request_seconds_count{route!~"/metrics|/health"}[5m])) > 0.05
           and sum(rate(atlas_request_seconds_count{status=~"5.."}[5m])) > 0.05
         for: 2m
+        labels:
+          severity: page
         annotations:
           summary: "{{ $value | humanizePercentage }} of requests fail"
           first_step: Search the API's log for level ERROR; its trace_id opens the trace
@@ -31,6 +38,8 @@ groups:
             rate(atlas_request_seconds_bucket{route!~"/ask|/explain|/metrics"}[5m])
           )) > 1
         for: 5m
+        labels:
+          severity: page
         annotations:
           summary: "One request in 20 takes longer than {{ $value | humanizeDuration }}"
           first_step: Find the slow route on the Atlas dashboard, then a slow trace of it
@@ -40,6 +49,8 @@ groups:
           sum(rate(atlas_answers_total{outcome="model_unavailable"}[5m]))
             / sum(rate(atlas_answers_total[5m])) > 0.2
         for: 2m
+        labels:
+          severity: page
         annotations:
           summary: "{{ $value | humanizePercentage }} of questions get no answer"
           first_step: Is the model server up? docker compose logs ollama
@@ -51,6 +62,8 @@ groups:
           sum(rate(atlas_dependency_calls_total{dependency="embeddings", outcome!="ok"}[5m]))
             / sum(rate(atlas_dependency_calls_total{dependency="embeddings"}[5m])) > 0.2
         for: 5m
+        labels:
+          severity: ticket
         annotations:
           summary: "{{ $value | humanizePercentage }} of searches can't search by meaning"
           first_step: Is the model server up? docker compose logs ollama
@@ -59,6 +72,8 @@ groups:
         expr: |
           histogram_quantile(0.95, sum by (le) (rate(atlas_first_word_seconds_bucket[10m]))) > 60
         for: 5m
+        labels:
+          severity: ticket
         annotations:
           summary: "One question in 20 waits {{ $value | humanizeDuration }} for a first word"
           first_step: Open a slow trace of POST /ask and see which step grew
@@ -69,27 +84,48 @@ groups:
         # A disconnected replica reports no lag at all, so ask whether it is connected (7.5).
         expr: pg_replication_slots_active{slot_name="atlas_replica"} == 0
         for: 2m
+        labels:
+          severity: ticket
         annotations:
           summary: The replica is not receiving changes
           first_step: docker compose logs db-replica
 
       - alert: BackupsFailing
-        # Not failing: recovered means a later file was archived (lesson 7.6).
+        # Urgent although nobody notices yet: Postgres keeps every file it can't archive, and
+        # stops when its own disk is full. That took the whole site down once (lesson 7.13).
         expr: increase(pg_stat_archiver_failed_count[10m]) > 0
         for: 5m
+        labels:
+          severity: page
         annotations:
-          summary: Postgres can't archive its changes, so the newest can't be restored
+          summary: Postgres can't archive its changes; when its own disk is full, it will stop
           first_step: Check free space on the backups volume, then docker compose logs db
+
+      - alert: DiskFilling
+        # Early, while there is time to make room in peace (lesson 7.13).
+        expr: |
+          node_filesystem_avail_bytes{mountpoint=~"/volumes/.+"}
+            / node_filesystem_size_bytes{mountpoint=~"/volumes/.+"} < 0.2
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of {{ $labels.mountpoint }} is free"
+          first_step: docker compose exec db du -sh /backups/base /backups/wal
 
       - alert: DatabaseUnmonitored
         expr: up{job="postgres"} == 0 or pg_up == 0
         for: 2m
+        labels:
+          severity: ticket
         annotations:
           summary: Nothing is known about the database, so the two alerts above can't fire
           first_step: docker compose logs postgres-exporter
 
       - alert: RefreshTokenReused
         expr: increase(atlas_refresh_tokens_reused_total[15m]) > 0
+        labels:
+          severity: ticket
         annotations:
           summary: A refresh token was used twice; Atlas signed that user out everywhere
           first_step: Search the log for POST /auth/refresh with status 401 at that time

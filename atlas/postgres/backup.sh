@@ -7,6 +7,19 @@ set -euo pipefail
 BACKUPS_KEPT=7
 export PGPASSWORD="$PRIMARY_PASSWORD"
 
+# The archive needs this disk too, and Postgres stops when it can't archive for long. A
+# failed backup is a pity; one that takes the last space takes the whole site with it
+# (lesson 7.13). So: room for this backup, and as much again for the archive.
+newest=$(find /backups/base -maxdepth 1 -name "2*" | sort | tail --lines=1)
+if [ -n "$newest" ]; then
+    needed=$((2 * $(du --summarize --block-size=1M "$newest" | cut --fields=1)))
+    free=$(df --output=avail --block-size=1M /backups | tail --lines=1 | tr --delete ' ')
+    if [ "$free" -lt "$needed" ]; then
+        echo "not enough space: $free MB free, $needed MB needed. No backup was taken." >&2
+        exit 1
+    fi
+fi
+
 # A name of its own for each attempt, so one that was interrupted can't be mistaken for a
 # backup, or get in the way of the next.
 unfinished=$(mktemp --directory /backups/base/unfinished-XXXXXX)
