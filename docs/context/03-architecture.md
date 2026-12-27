@@ -128,8 +128,10 @@ There is no tool that writes to GitHub, the network, or the host.
 
 ## Sandbox
 
-- One image per target repo and commit (`sandbox-images/ignite/Dockerfile`), built by CI on a schedule: Python 3.11 (Ignite's documented dev version), CPU-only PyTorch, Ignite installed editable, and only the dev dependencies needed for core areas (`engine`, `metrics`, `handlers`). The heavy experiment-tracker dependencies in Ignite's `requirements-dev.txt` are left out until a run needs them.
-- Run flags locally: `--network none`, memory and CPU limits, `--pids-limit`, read-only root filesystem with a writable tmpfs, non-root user, wall-clock timeout enforced by the worker.
+- One image per target repo (`sandbox-images/ignite/Dockerfile`), built and tried by CI weekly: Python 3.11 (Ignite's documented dev version), CPU-only PyTorch, and only the dev dependencies needed for core areas (`engine`, `metrics`, `handlers`). The heavy experiment-tracker dependencies in Ignite's `requirements-dev.txt` are left out until a run needs them.
+- The project's files aren't in the image: the worker copies the snapshot of the run's commit (lesson 5.4) into each new container.
+- One container per script (`atlas/sandbox.py`, over Docker's HTTP API): no network, 2 GB, 2 CPUs, 128 processes, read-only root filesystem with 256 MB of `/tmp`, user 1000, no capabilities, no new privileges, 120 seconds counted by the worker, 1 MB of log. No host folder and no variable of the worker is passed in.
+- Only `agent-worker` gets Docker's socket, which equals root on the host (accepted risk, see [09-threat-model.md](09-threat-model.md)).
 
 ## Data model
 

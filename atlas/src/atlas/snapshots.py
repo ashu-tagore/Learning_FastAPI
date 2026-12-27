@@ -97,6 +97,11 @@ class SnapshotStore:
             )
         return True
 
+    def download(self, repo: str, commit: str) -> bytes:
+        """The snapshot itself. In memory: its one reader sends it straight on to a sandbox."""
+        stored = self.client.get_object(Bucket=self.bucket, Key=self.key(repo, commit))
+        return stored["Body"].read()
+
     def download_url(self, repo: str, commit: str, expires_in: int = 300) -> tuple[str, datetime]:
         """A link anyone can use to download the snapshot, until it expires.
 

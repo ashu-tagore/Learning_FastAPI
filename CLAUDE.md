@@ -38,6 +38,7 @@ cd atlas && docker build -t atlas .                        # the production imag
 cd atlas && uv run atlas check-site https://...            # check a deployed site from outside (7.14)
 export TEST_DATABASE_URL=postgresql+psycopg://atlas:atlas-dev-password@localhost:5432/atlas_test
 export TEST_REDIS_URL=redis://localhost:6379/15             # queue, cache, stream tests (Part 5 onward)
+export TEST_SANDBOX_IMAGE=atlas-sandbox-ignite:local        # sandbox tests need Docker; any image with Python works (8.4)
 export TEST_S3_URL=http://localhost:8333                   # object storage tests (lesson 5.4; SeaweedFS from compose)
 cd atlas && uv sync && uv run pytest                       # reference tests (DB, Redis and S3 tests skip without their URLs)
 cd atlas && uv run atlas init-db                           # run migrations (needs DATABASE_URL)
@@ -55,6 +56,8 @@ cd atlas && uv run atlas embed --repo pytorch/ignite         # embed pending chu
 cd atlas && uv run atlas ask "How do I stop training early?"  # answer with citations (6.7); POST /ask streams the same over SSE
 cd atlas && uv run atlas agent 3859 --email ada@example.com  # investigate an issue and watch it (8.1, 8.3)
 cd atlas && uv run atlas agent-worker                      # work on agent runs from the database (8.3)
+cd atlas && docker compose build sandbox-ignite            # the image agent scripts run in (8.4)
+cd atlas && uv run atlas sandbox script.py --repo pytorch/ignite  # run a script next to a project's files, cut off from the rest (8.4)
 cd atlas && uv run atlas mcp --repo pytorch/ignite            # the same tools for other agents, over stdin and stdout (8.2)
 cd atlas && uv run atlas eval --thresholds ../evals/thresholds.json --hand-grades ../evals/hand_grades.jsonl  # evaluation (6.8); --retrieval-only takes seconds
 cd atlas && uv run ruff check . && uv run ruff format --check . && uv run mypy src tests

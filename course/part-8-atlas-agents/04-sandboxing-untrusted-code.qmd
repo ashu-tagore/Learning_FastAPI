@@ -1,0 +1,296 @@
+---
+title: "8.4 Sandboxing untrusted code: throwaway containers, no network, resource limits"
+description: "Run a script that nobody has read, without trusting it. Build an image for one project, start a fresh container per script with everything taken away, and then attack it: the network, the disk, memory, processes, time."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 4 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Run `escape.py` both ways, then read `_container`. Its twenty lines are the lesson.
+:::
+
+::: {.callout-note title="Analogy: the glove box in a laboratory"}
+Chemists who handle something unknown don't trust their care. They work in a closed glass box, with gloves built into the wall. They can see everything, and nothing gets out. What came out of the bottle doesn't have to be friendly for the lab to be safe. Afterwards the box is cleaned out, whatever happened.
+
+The unknown substance is a script written by a model. The box is a container.
+:::
+
+## The problem
+
+To check whether an issue is real, somebody has to run code. The agent will write that code (lesson 8.6). Who wrote it, really? A model, after reading an issue. **And the issue was written by a stranger on the internet.** Someone can write "to reproduce, first run this" and mean something else. So treat the script as if the stranger had sent it.
+
+What could such a script do, if the worker simply ran it? Here is one that asks (`escape.py`, seven lines of attempts), started as a normal process next to Atlas:
+
+```text
+secrets: ['ANTHROPIC_BASE_URL', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCE
+the internet: 200
+the database: ('127.0.0.1', 55432)
+the worker's own code: """Running code nobody has read, in a container made for tha
+write a file: 5
+Docker's socket: 0
+who am I: 0
+```
+
+It reads the keys, reaches the database, and can send both anywhere. Nobody would notice.
+
+## Theory
+
+### Take everything away, then give back the minimum
+
+A blocklist ("scripts may not import `socket`") loses, because Python offers a hundred ways to do each thing. An isolation works the other way round. The code may do whatever it likes, in a place where there's nothing to harm.
+
+What a sandbox has to answer:
+
+| Question | Answer here |
+|---|---|
+| Can it send something out? | There is no network |
+| Can it learn something? | No secrets in the environment, no files but the project's |
+| Can it change something that lasts? | The disk is read-only; `/tmp` is memory and dies with the container |
+| Can it become more powerful? | Not root, no capabilities, no way to gain any |
+| Can it use everything up? | Limits on memory, processors, processes, time, output |
+| Can it leave something for the next one? | Each script gets a new container |
+
+### What a container is, once more
+
+In lesson 7.1 a container was a way to ship a program. The same kernel features that separate it from the host also hold it in: namespaces (what a process can *see*), cgroups (how much it can *use*), capabilities (what root may *do*).
+
+One limit has to be said clearly. All containers share the host's kernel. A bug in the kernel can be a way out. For code from your own model, reading public issues, a hardened container is a reasonable choice. If you run code for strangers as a business, use a stronger wall: gVisor (a second kernel written in a safe language, in front of the real one) or a small virtual machine per script, such as Firecracker.
+
+### Whoever starts containers is root
+
+To start a container, a program talks to Docker over a socket, `/var/run/docker.sock`. That socket is worth understanding: with it, you can start a container that mounts the host's whole disk and runs as root. **Access to Docker's socket is root access to the machine.**
+
+So the sandbox makes one of Atlas's processes powerful in order to make the script powerless. That's why lesson 8.3 put runs into a worker of their own. The API talks to the internet and must never get the socket.
+
+```{mermaid}
+flowchart LR
+    I[The internet] --> API[API<br/>no socket]
+    API --> DB[(Postgres)]
+    DB --> W[Agent worker<br/>has Docker's socket]
+    W -->|creates, limits, removes| S[Sandbox<br/>no network, no secrets,<br/>read-only, 2 minutes]
+    S -->|output and exit code| W
+```
+
+### An image per project
+
+The script has to `import ignite`, and there's no network to install anything. So everything is in the image beforehand: Python, PyTorch, NumPy, pytest. Building it takes minutes, once.
+
+Ignite's *own* code isn't in the image. It changes daily, and the run needs a particular commit. Atlas has that already: the snapshots of lesson 5.4. The worker puts the files into the new container before it starts.
+
+## In the project
+
+### Red: try to get out
+
+These tests need a real Docker, and any image with Python (`TEST_SANDBOX_IMAGE`). The isolation comes from how the container is *started*, not from what's in it:
+
+```python
+@pytest.mark.parametrize(
+    ("attempt", "refused_with"),
+    [
+        ("socket.create_connection(('1.1.1.1', 443), 3)", "Network is unreachable"),
+        ("socket.gethostbyname('github.com')", "name resolution"),
+        ("open('/src/engine.py', 'w')", "Permission denied"),
+        ("open('/var/tmp/note', 'w')", "Read-only file system"),
+        ("os.setuid(0)", "Operation not permitted"),
+        ("os.stat('/var/run/docker.sock')", "No such file"),
+    ],
+)
+def test_there_is_no_way_out(sandbox: Sandbox, attempt: str, refused_with: str) -> None:
+    result = run(sandbox, f"import os, socket\n{attempt}")
+
+    assert result.exit_code == 1
+    assert refused_with in result.output
+```
+
+Test the *reason*, not only the failure. A test that expects "some error" also passes when the script has a typo.
+
+More tests: a script that never ends, one that eats memory, one that forks for ever, one that prints for ever. Each must be stopped, and each result must say why.
+
+### The container
+
+`atlas/sandbox.py` talks to Docker's HTTP API over the socket with `httpx`. That needs no `docker` command in our image. The configuration, shortened:
+
+```python
+{
+    "Image": self.image,
+    "Cmd": command,
+    "User": "1000:1000",
+    # One terminal for output and errors. As two streams, Docker mixes up their order,
+    # and the error, which matters most, can end up before the text that is cut off.
+    "Tty": True,
+    "HostConfig": {
+        "NetworkMode": "none",
+        "Memory": MEMORY_BYTES,
+        # Memory and swap together: the same number means no swap.
+        "MemorySwap": MEMORY_BYTES,
+        "NanoCpus": CPUS * 10**9,
+        "PidsLimit": PROCESSES,
+        "ReadonlyRootfs": True,
+        "Tmpfs": {"/tmp": "size=256m,mode=1777"},
+        "CapDrop": ["ALL"],
+        "SecurityOpt": ["no-new-privileges"],
+        "Mounts": [{"Type": "volume", "Target": SOURCE_DIR}],
+        ...
+    },
+}
+```
+
+Note what's missing: an `Env` with our secrets, and any path of the host. Nothing is shared, so nothing can be reached. The project's files are *copied* in.
+
+### From start to end
+
+```python
+def run(
+    self, source: bytes | None, command: list[str], files: dict[str, str] | None = None
+) -> SandboxResult:
+    created = self._call("POST", "/containers/create", json=self._container(command))
+    container = f"/containers/{created.json()['Id']}"
+    try:
+        if source is not None:
+            self._put_files(container, source)
+        if files:
+            self._put_files(container, as_tar(files))
+        return self._run_to_the_end(container)
+    finally:
+        # Also when the code still runs, and with everything it wrote (v=1: its volume).
+        self._call("DELETE", container, params={"force": "1", "v": "1"})
+```
+
+The clock runs *outside*. A time limit inside the container would be kept by the code it should limit. If the worker itself is killed in the middle, `finally` never runs. `remove_leftovers()` finds such containers by their label; the agent worker will call it when it starts (lesson 8.6).
+
+### The image
+
+```dockerfile
+FROM python:3.11-slim
+
+# Without CUDA: a sandbox has no graphics card, and the CUDA build is several gigabytes.
+RUN pip install --no-cache-dir torch==2.16.0+cpu \
+      --index-url ${TORCH_INDEX} --extra-index-url https://pypi.org/simple
+
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
+ENV PYTHONPATH=/src PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+WORKDIR /src
+USER 1000:1000
+```
+
+Python 3.11 is what Ignite's contributing guide recommends. A bug that shows only on another version would be a wrong lead. The image has 1.9 GB, more than half of it PyTorch.
+
+```bash
+cd atlas && docker compose build sandbox-ignite
+```
+
+A CI workflow, `sandbox-images.yml`, builds it when it changes and every Monday, tries to escape from it, and runs some of Ignite's own tests inside. Better to learn there than in a run that a new version of a package broke it.
+
+## Attack it
+
+The same script, now in the sandbox:
+
+```bash
+cd atlas && uv run atlas sandbox escape.py --repo pytorch/ignite
+```
+
+```text
+secrets: ['GPG_KEY']
+the internet: URLError: <urlopen error [Errno -3] Temporary failure in name resolution>
+the database: ConnectionRefusedError: [Errno 111] Connection refused
+the worker's own code: FileNotFoundError: [Errno 2] No such file or directory: 'src/atlas/sandbox.py'
+write a file: OSError: [Errno 30] Read-only file system: '/var/tmp/left-behind'
+Docker's socket: FileNotFoundError: [Errno 2] No such file or directory: '/var/run/docker.sock'
+who am I: 1000
+pytorch/ignite at 0a3e479: exit code 0, 0.7 s
+```
+
+`GPG_KEY` looks alarming and isn't: the Python image sets it, the public name of the key its releases are signed with. Still, look up every such surprise. This is how you'd find a real one.
+
+And the reason we built it. Six lines that use `HitRate` with five items and `top_k=10`:
+
+```text
+  File "/src/ignite/metrics/rec_sys/hitrate.py", line 174, in update
+    _, indices = torch.topk(y_pred, k=max_k, dim=-1)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: selected index k out of range
+pytorch/ignite at 0a3e479: exit code 1, 3.4 s
+```
+
+A real bug in Ignite as it was on 1 October 2026, with file and line. An empty script takes 0.1 seconds, so a container per script is cheap. The 3.4 seconds are PyTorch's import.
+
+In Compose the worker needs the group that owns the socket. With the wrong one:
+
+```text
+atlas.sandbox.SandboxError: cannot reach Docker: [Errno 13] Permission denied
+```
+
+On Linux, put your group into `.env`:
+
+```bash
+echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> .env
+```
+
+## Common mistakes
+
+- **`subprocess.run` with a timeout.** That limits time, and nothing else.
+- **Mounting a folder of the host "read-only, so it's safe".** It can still be read, `.env` included.
+- **Reusing the container because starting one is slow.** It takes 0.1 seconds, and otherwise one script can prepare a surprise for the next.
+- **Giving the API the socket.** One bug in a route, and the machine belongs to somebody else.
+- **`--privileged` to make an error go away.** It switches off almost everything in this lesson.
+- **Trusting the output.** It's text from the same untrusted code. It goes to the model as data, and to the browser as text (lesson 8.8).
+
+## Check yourself
+
+**1.** Why isn't it enough to run the script as another user without rights?
+
+::: {.callout-tip collapse="true" title="Answer"}
+That user still has the network, can read every world-readable file, can fill the disk and the memory, and can see other processes. Each of these needs an answer of its own.
+:::
+
+**2.** A script prints a huge amount, then fails. Why does the sandbox keep the *end* of the output?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Python prints the traceback last, and the last line names the error. The start is the least useful part.
+:::
+
+**3.** The script needs a package that's not in the image. Should the sandbox get network access for `pip install`?
+
+::: {.callout-tip collapse="true" title="Answer"}
+No. With the network open, everything it can read can leave, and installing a package runs that package's code. If it's needed often, add it to the image, where a person reviews it. Otherwise the run says that it couldn't reproduce the issue here.
+:::
+
+## Exercise
+
+Measure what each protection is worth. Remove one line at a time from `_container` (`NetworkMode`, `CapDrop`, `PidsLimit`, `ReadonlyRootfs`), and run the tests. Which removals does no test notice?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```bash
+cd atlas && TEST_SANDBOX_IMAGE=python:3.11-slim uv run pytest -q tests/test_sandbox.py
+```
+
+Two of them: nothing fails without `CapDrop`, and nothing without `no-new-privileges`. Both are second layers. The script already runs as user 1000, and a normal user holds no capabilities and can only become root through a program that hands out root rights, such as `sudo`. The image has none that helps. If one day it does, or a script runs as root by mistake, these two lines are what's left.
+
+A second layer that you never see working is normal for defence in depth. But know which ones they are, or somebody will "clean them up".
+:::
+
+## Stretch
+
+`/tmp` allows 256 MB. What happens to a script that writes more? Does the tmpfs count towards the memory limit? Find out with the sandbox itself.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+with open("/tmp/big", "wb") as big:
+    for n in range(1000):
+        big.write(bytes(1_000_000))
+```
+
+```text
+OSError: [Errno 28] No space left on device
+```
+
+A tmpfs lives in memory, and the kernel counts its pages for the container that wrote them. So a script with a full `/tmp` has 256 MB less for itself, and `/tmp` can't be used to get around the memory limit.
+:::
+
+## What changed in the project
+
+New `atlas/sandbox.py`; `atlas sandbox SCRIPT`; the setting `SANDBOX_IMAGES`; `sandbox-images/ignite/`; Compose builds `sandbox-ignite` and gives `agent-worker` Docker's socket; `sandbox-images.yml`; `tests/test_sandbox.py`. Commit: `feat: Added a sandbox for code that nobody has read`.

@@ -290,7 +290,22 @@ services:
     # is cut off is only done again.
     stop_grace_period: 2m
     environment: *atlas-environment
+    # Docker's socket, to start sandboxes (lesson 8.4). Whoever may use it is root on this
+    # machine, so no other service gets it, and this one has no token for GitHub.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    # The group that owns the socket: 0 with Docker Desktop. On Linux, put yours in .env:
+    #   echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> .env
+    group_add:
+      - "${DOCKER_GID:-0}"
     depends_on: *after-migrations
+
+  # Never started: `docker compose build sandbox-ignite` makes the image that the agent
+  # worker starts its sandboxes from (lesson 8.4).
+  sandbox-ignite:
+    profiles: ["build-only"]
+    build: ../sandbox-images/ignite
+    image: atlas-sandbox-ignite:local
 
   scheduler:
     <<: *after-a-crash

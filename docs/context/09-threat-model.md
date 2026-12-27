@@ -23,11 +23,14 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 | Repository name | An administrator | A path outside the clones folder | The `RepoFullName` type | `test_security.py` |
 | Issue and repository text, in prompts | Its authors | Prompt injection | Delimited as data; the model has no tools with side effects | Part 6, Part 8 |
 | `atlas mcp`, tool calls | An MCP client on the same computer | Reading files outside the index | Arguments checked; reads the index, never a disk; read-only tools | 8.2 |
+| Scripts a model wrote, in the sandbox | Indirectly, authors of issues and code | Stealing secrets, attacking the network, using up the machine | A new container per script: no network, no secrets, read-only, not root, limits on memory, processes and time | `test_sandbox.py` |
 | Model output, in the browser | Indirectly, the above | A script that steals tokens | Text nodes only (6.7), and a content security policy | `test_security.py` |
 | Packages, images, actions | Their maintainers | Malicious or vulnerable versions | Lock file with hashes, pip-audit, Trivy, actions pinned by commit, read-only CI token | CI |
 
 ## Accepted for now
 
+- **The agent worker has Docker's socket**, which equals root on the machine (8.4). It takes no requests, and scripts never see the socket. Stronger: rootless Docker, or a machine of its own for sandboxes.
+- **Sandboxes share the host's kernel.** A kernel bug could be a way out. Before running code for strangers as a service: gVisor or a virtual machine per script.
 - **The database role is a superuser.** SQL injection would reach the whole server. Lesson 7.10's exercise creates a role with less.
 - **A tracked repository can be huge** and fill the worker's disk. Only administrators add repositories.
 - **An attacker can use up an account's logins** and keep its owner out for up to 15 minutes. People already signed in, and GitHub sign-in, aren't affected.

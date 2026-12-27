@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     agent_max_turns: int = Field(default=15, ge=1)
     agent_token_budget: int = Field(default=200_000, ge=1)
     agent_max_minutes: int = Field(default=30, ge=1)
+    # The image in which code about a repository runs (lesson 8.4). As JSON in the
+    # environment. A repository without one has no sandbox.
+    sandbox_images: dict[str, str] = {"pytorch/ignite": "atlas-sandbox-ignite:local"}
 
 
 class ApiSettings(Settings):

@@ -77,6 +77,9 @@ jobs:
       TEST_DATABASE_URL: postgresql+psycopg://atlas:atlas-test-password@localhost:5432/atlas_test
       TEST_REDIS_URL: redis://localhost:6379/0
       TEST_S3_URL: http://localhost:8333
+      # The sandbox's isolation comes from how it is started, so a small image is enough to
+      # test it here (lesson 8.4). The real ones have a workflow of their own.
+      TEST_SANDBOX_IMAGE: python:3.11-slim
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -107,6 +110,8 @@ jobs:
         run: uv run ruff format --check .
       - name: Types
         run: uv run mypy src tests
+      - name: Pull the test sandbox
+        run: docker pull -q "$TEST_SANDBOX_IMAGE"
       - name: Tests
         # Coverage is reported, not enforced: it shows what no test runs (lesson 4.19).
         run: uv run pytest -v --cov --cov-report=term-missing

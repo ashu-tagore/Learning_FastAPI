@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D46. Scripts run in a plain Docker container each, started over Docker's API (2026-12-27)
+**Decision:** `atlas/sandbox.py` creates, limits and removes one container per script through Docker's socket with `httpx`. The image holds a project's dependencies; the project's files are copied in from the snapshot of the run's commit. Only the agent worker gets the socket.
+**Why:** an empty script takes 0.1 s, so nothing has to be reused. Six real bugs of Ignite reproduce in it. An image per commit would mean a build before every run.
+**Rejected:** limits inside Python (a blocklist loses); a hosted sandbox service (an account and money, and code leaves the machine); the `docker` command or SDK in our image (one HTTP client is there already); gVisor (another thing to install for every learner; named as the next step in the threat model).
+
 ### D45. Our own agent loop, with every step a row in Postgres (2026-12-27)
 **Decision:** an agent run is its steps in `run_steps`, added once and never changed; the next step follows from them. One worker process takes one step at a time and saves it. Statuses change through a single conditional `UPDATE`. Runs are taken from Postgres directly. Tools go through one `ToolBox`, which answers a model's mistakes as data and raises everything else; `atlas mcp` offers the same tools to other agents.
 **Why:** killed with `kill -9`, a run goes on in another worker without repeating a step. Few long runs don't need a second queue, and the row exists anyway.

@@ -1,0 +1,17 @@
+# What the tests of Ignite's engine, metrics and handlers need, and nothing else: no
+# experiment trackers, no examples. After a change, pin everything again:
+#   uv pip compile --python-version 3.11 requirements.in -o requirements.txt
+#
+# pytest is the version Ignite pins in its requirements-dev.txt.
+pytest==9.1.1
+pytest-order
+pytest-timeout
+pytest-xdist
+dill
+filelock
+numpy
+packaging
+scipy
+scikit-learn
+nltk
+tqdm

@@ -24,6 +24,7 @@ atlas ask "How do I stop training early?" --repo pytorch/ignite
 atlas agent 3991 --email ada@example.com --repo pytorch/ignite
 atlas agent-worker
 atlas mcp --repo pytorch/ignite
+atlas sandbox script.py --repo pytorch/ignite
 atlas eval --cases ../evals/ignite.jsonl --thresholds ../evals/thresholds.json
 """
 
@@ -64,6 +65,7 @@ from atlas.models import AgentRun, Issue, IssueFit, Job, LlmCall, Repo, RunStep,
 from atlas.notifier import run_notifier as run_notifier_loop
 from atlas.personal_data import apply_retention
 from atlas.queue import RedisQueue
+from atlas.sandbox import Sandbox, SandboxError
 from atlas.search import DEFAULT_EXTENSIONS, search
 from atlas.site_check import check_site
 from atlas.snapshots import SnapshotStore, make_s3_client
@@ -171,6 +173,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp_parser = commands.add_parser("mcp", help="offer the agent's tools to an MCP client")
     mcp_parser.add_argument("--repo", default=DEFAULT_REPO)
+
+    sandbox_parser = commands.add_parser(
+        "sandbox", help="run a Python script next to a project's files, cut off from the rest"
+    )
+    sandbox_parser.add_argument("script", type=Path)
+    sandbox_parser.add_argument("--repo", default=DEFAULT_REPO)
 
     eval_parser = commands.add_parser("eval", help="measure retrieval and answers (lesson 6.8)")
     # evals/ sits next to atlas/ in the course repository; commands run from atlas/.
@@ -710,6 +718,37 @@ def run_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_sandbox(args: argparse.Namespace) -> int:
+    """What an agent's script would do, without an agent (lesson 8.4)."""
+    settings = Settings()
+    image = settings.sandbox_images.get(args.repo)
+    if image is None:
+        print(f"atlas: no sandbox image for {args.repo} (SANDBOX_IMAGES)", file=sys.stderr)
+        return 1
+    session = open_database()
+    if session is None:
+        return 1
+    with session:
+        commit = session.scalar(select(Repo.indexed_commit).where(Repo.full_name == args.repo))
+    if commit is None:
+        print(f"atlas: {args.repo} has not been synced yet", file=sys.stderr)
+        return 1
+
+    snapshots = SnapshotStore(make_s3_client(settings), settings.snapshot_bucket)
+    script = args.script.read_text(encoding="utf-8")
+    try:
+        result = Sandbox(image).run(
+            snapshots.download(args.repo, commit), ["python", "script.py"], {"script.py": script}
+        )
+    except SandboxError as error:
+        print(f"atlas: {error}", file=sys.stderr)
+        return 1
+    print(result.output, end="")
+    how = result.stopped_by or f"exit code {result.exit_code}"
+    print(f"{args.repo} at {commit[:7]}: {how}, {result.seconds} s", file=sys.stderr)
+    return 0 if result.succeeded else 1
+
+
 def run_eval(args: argparse.Namespace) -> int:
     session = open_database()
     if session is None:
@@ -961,6 +1000,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return run_agent_worker()
     if args.command == "mcp":
         return run_mcp(args)
+    if args.command == "sandbox":
+        return run_sandbox(args)
     if args.command == "eval":
         return run_eval(args)
     return run_issue_stats(args)

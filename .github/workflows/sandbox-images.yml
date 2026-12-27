@@ -1,0 +1,50 @@
+name: Sandbox images
+
+# Builds each sandbox image and runs some of the project's own tests in it, without a
+# network, as Atlas would (lesson 8.4). Weekly too: base images and packages change, and it
+# is better to find out here than in the middle of an agent's run.
+on:
+  push:
+    branches: [main]
+    paths: ["sandbox-images/**", "atlas/src/atlas/sandbox.py", ".github/workflows/sandbox-images.yml"]
+  pull_request:
+    paths: ["sandbox-images/**", "atlas/src/atlas/sandbox.py", ".github/workflows/sandbox-images.yml"]
+  schedule:
+    - cron: "47 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ignite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: atlas
+    env:
+      TEST_SANDBOX_IMAGE: atlas-sandbox-ignite:local
+      # The same commit as in evals.yml.
+      IGNITE_COMMIT: 0abbcab445634b98efcdc6e2d19e3235c0e13e3d
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Build the image
+        run: docker compose build sandbox-ignite
+      - name: Try to get out of it
+        run: uv run --locked pytest -v tests/test_sandbox.py
+      - name: Run some of Ignite's tests in it
+        run: |
+          curl -sSfL "https://codeload.github.com/pytorch/ignite/tar.gz/$IGNITE_COMMIT" \
+            | tar -xz --strip-components=1 --one-top-level="$RUNNER_TEMP/ignite"
+          docker run --rm --network none --read-only --tmpfs /tmp \
+            --volume "$RUNNER_TEMP/ignite:/src:ro" "$TEST_SANDBOX_IMAGE" \
+            python -m pytest -q --color no -p no:cacheprovider \
+            tests/ignite/metrics/test_cohen_kappa.py tests/ignite/handlers/test_early_stopping.py
