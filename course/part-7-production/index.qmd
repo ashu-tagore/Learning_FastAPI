@@ -23,5 +23,5 @@ Everything runs locally in Docker (D35): no cloud account and no cost.
 | 7.11 | [Privacy and personal data: what to store, retention, deletion](11-privacy.qmd) | Data retention job |
 | 7.12 | [Performance: load testing, profiling, capacity planning](12-performance.qmd) | Load test script |
 | 7.13 | [Incident response: on-call, runbooks, blameless postmortems](13-incident-response.qmd) | Runbooks |
-| 7.14 | Shipping it (optional): the same image on a free host with Postgres, chosen and price-checked at the time *(coming soon)* | A public URL |
+| 7.14 | [Shipping it (optional): the same image on a free host with Postgres, chosen and price-checked at the time](14-shipping-it.qmd) | A public URL |
 | 7.15 | Review and practice *(coming soon)* | Unguided: a game-day failure drill |

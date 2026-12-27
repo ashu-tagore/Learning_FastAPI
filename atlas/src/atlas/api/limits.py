@@ -87,16 +87,25 @@ def too_many_requests(retry_after: float) -> ApiError:
     )
 
 
+def client_address(request: Request) -> str:
+    """Whose request this is, for limits that apply before anyone has signed in."""
+    header = request.app.state.settings.client_address_header
+    named_by_proxy = request.headers.get(header) if header else None
+    if named_by_proxy:
+        return named_by_proxy
+    # Behind a proxy this is the proxy's own address, the same for every visitor. Sharing one
+    # limit is a nuisance; no limit at all would be a hole (lesson 7.14).
+    return request.client.host if request.client else "unknown"
+
+
 def limit_per_client(
     name: str, limit: int, window_seconds: float = 60
 ) -> Callable[..., Awaitable[None]]:
     """A dependency allowing `limit` requests per window from each client address."""
 
     async def dependency(request: Request, limiter: LimiterDep) -> None:
-        # The address the connection came from. Behind a load balancer this is the load
-        # balancer's own address; lesson 7.14 configures the real client's (X-Forwarded-For).
-        client = request.client.host if request.client else "unknown"
-        retry_after = await limiter.check(f"{name}:ip:{client}", limit, window_seconds)
+        key = f"{name}:ip:{client_address(request)}"
+        retry_after = await limiter.check(key, limit, window_seconds)
         if retry_after is not None:
             raise too_many_requests(retry_after)
 

@@ -313,10 +313,12 @@ def create_app(
             ) from None
         return {"status": "ready"}
 
-    @app.get("/metrics", include_in_schema=False)
-    async def metrics() -> Response:
-        """Every metric's current value, in the text format Prometheus reads."""
-        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+    if settings.serve_metrics:
+
+        @app.get("/metrics", include_in_schema=False)
+        async def metrics() -> Response:
+            """Every metric's current value, in the text format Prometheus reads."""
+            return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     for module in (
         auth,
@@ -333,7 +335,7 @@ def create_app(
     ):
         app.include_router(module.router)
 
-    if settings.web_dir is not None:
+    if settings.web_dir:
         # The ready-made web interface (web/ in the course repository), served as plain files.
         app.mount("/app", StaticFiles(directory=settings.web_dir, html=True), name="web")
 

@@ -37,6 +37,12 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 
+# ---------- The web interface, if the build brings it ----------
+# It lives in ../web, which this build can't see, and compose mounts it. A build for a public
+# host replaces this empty stage with that folder (lesson 7.14):
+#   docker build --build-context web=../web -t atlas .
+FROM scratch AS web
+
 # ---------- Stage 3: what actually runs ----------
 FROM python:3.13-slim AS runtime
 
@@ -80,6 +86,9 @@ COPY --from=build --chown=atlas:atlas /app/.venv /app/.venv
 COPY --from=project --chown=atlas:atlas /app/.venv/lib/python3.13/site-packages/atlas /app/.venv/lib/python3.13/site-packages/atlas
 COPY --from=project --chown=atlas:atlas /app/.venv/lib/python3.13/site-packages/atlas-0.1.0.dist-info /app/.venv/lib/python3.13/site-packages/atlas-0.1.0.dist-info
 COPY --from=project --chown=atlas:atlas /app/.venv/bin/atlas /app/.venv/bin/atlas
+
+# Served when WEB_DIR=/app/web is set.
+COPY --from=web / /app/web/
 
 # The environment's scripts (atlas, uvicorn) come first on PATH. Python output goes
 # straight to the log instead of waiting in a buffer that a crash would lose.

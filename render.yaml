@@ -1,0 +1,53 @@
+# Atlas on Render's free plan (lesson 7.14, optional): the API and the web interface, from the
+# image CI published, with Redis next to it. Postgres is at Neon, because Render deletes its
+# free databases after 30 days. No worker, no scheduler, no model: those aren't free.
+#
+# To use it: render.com, New, Blueprint, choose this repository. In your own copy, put your
+# GitHub name in the image's address.
+services:
+  - type: web
+    name: atlas
+    runtime: image
+    image:
+      # The first deploy only. After that, CI names the exact image to run.
+      url: ghcr.io/ashu-tagore/atlas:latest
+    plan: free
+    region: frankfurt # choose the database's region too: every query crosses the distance
+    # Only "is the process alive": a restart doesn't repair a database, and asking it every few
+    # seconds would keep a free database from ever going to sleep.
+    healthCheckPath: /health
+    # As long as the image takes at most to finish the answers it is writing (lesson 7.9).
+    maxShutdownDelaySeconds: 60
+    envVars:
+      # Where Render looks for the server. The image listens on 8000.
+      - key: PORT
+        value: "8000"
+      # Asked for in the dashboard, never written here. Neon's direct address, without
+      # "-pooler": Atlas sets its time limits while connecting (lesson 7.4).
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: atlas-redis
+          property: connectionString
+      - key: WEB_DIR
+        value: /app/web
+      # Only Render's proxy can reach this port, so believe it that visitors used HTTPS.
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      # But not X-Forwarded-For: visitors can write in that. Render stands behind Cloudflare,
+      # which overwrites this one. `atlas check-site` tests it on the real site.
+      - key: CLIENT_ADDRESS_HEADER
+        value: CF-Connecting-IP
+      - key: SERVE_METRICS
+        value: "false"
+
+  # Rate limits and the search cache. Kept in memory only: a restart forgets them.
+  - type: keyvalue
+    name: atlas-redis
+    plan: free
+    region: frankfurt
+    ipAllowList: [] # reachable only from Render's private network

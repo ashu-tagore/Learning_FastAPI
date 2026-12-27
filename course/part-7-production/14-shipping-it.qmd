@@ -1,0 +1,331 @@
+---
+title: "7.14 Shipping it (optional)"
+description: "Put Atlas on the internet for nothing: the image CI checked, on a free host with a free Postgres. Find out what breaks when a stranger's proxy stands in front, and what free really costs."
+---
+
+::: {.lesson-meta}
+Part 7 · Lesson 14 · About 2 hours · Optional
+:::
+
+::: {.callout-tip title="Minimum path"}
+This whole lesson is optional: nothing later depends on it. If you only want the ideas, read "The problem", "Theory" and "What the proxy changes". The trade-offs section *(deep dive)* covers other hosts, and when to pay.
+:::
+
+::: {.callout-note title="Analogy: the first apartment"}
+Your room at your parents' house has everything. Heating, a kitchen, someone who fixes the light. Then you rent a tiny apartment. Your furniture is the same, and suddenly you learn which things were never yours: the heating has a bill, the door needs a lock, and letters arrive at a shared mailbox where everyone sees your name.
+
+The furniture is your image. The apartment is the **host**. This lesson is about everything that isn't furniture.
+:::
+
+## The problem
+
+Atlas runs in containers, survives load, and has runbooks. And nobody can use it but you.
+
+The image is ready, so let's rent the smallest place there is. A free host gives 0.1 of a processor core and 512 MB of memory. It puts a **proxy** in front: a server that receives every visitor's request and passes it on. (You met one in lesson 2.3's HTTPS.)
+
+I built that situation on my machine: the image, and a proxy in front of it. Then one visitor tried to log in 21 times, and a *different* visitor tried once:
+
+```text
+honest last of 21 logins: 429
+another visitor, first login: 429
+```
+
+The second person did nothing, and is locked out. To Atlas, both have the same address: the proxy's. The login limit from lesson 7.10 counts per address, so now it counts the whole world as one person.
+
+There is a well-known fix, one setting that you find in many guides: trust the header `X-Forwarded-For`. I set it, and let one visitor write an invented address into that header each time:
+
+```text
+lie last of 21 logins: 422
+```
+
+422 means that the form was empty. It does *not* say "too many requests". That visitor can now guess passwords for ever. The popular fix turned a nuisance into a hole.
+
+Nothing about Atlas's code changed. Only where it stands did.
+
+## Theory
+
+### What a platform does for you
+
+A **platform** (also "PaaS", platform as a service) runs your container and takes care of the machine. You give it an image and settings. It gives you:
+
+- a public address with HTTPS, and the certificate for it;
+- a restart when the process dies or stops answering;
+- a way to replace the old version with a new one without a gap;
+- a place for secrets.
+
+It asks for a few things in return. Listen on the port it expects. Keep nothing on the disk, because the disk is thrown away with every restart. Stop politely when told to (lesson 7.1). Atlas does all three already.
+
+```{mermaid}
+flowchart LR
+  V(["Visitor"]) -->|HTTPS| P["The platform's proxy"]
+  P -->|HTTP| A["Atlas image<br/>0.1 CPU, 512 MB"]
+  A --> R[("Redis<br/>same platform")]
+  A -->|TLS| D[("Postgres<br/>another company")]
+  C["CI"] -->|image| G["Registry"]
+  G --> A
+  C -->|migrations| D
+```
+
+### Who is asking? The proxy says so
+
+Behind a proxy, every connection comes from the proxy. So proxies write the visitor's address into a header. There are two kinds of such headers, and the difference is everything:
+
+- **A header that is added to.** `X-Forwarded-For` is a list. Each proxy puts the address it saw at the end. If the visitor sent a list already, it stays in front. Whoever reads the *first* entry reads what the visitor wrote.
+- **A header that is overwritten.** Cloudflare, a company whose proxies stand in front of a large part of the web, sets `CF-Connecting-IP`. Whatever the visitor put there is gone.
+
+The rule: **believe only what your own proxy wrote.** It also explains why there's no setting that is right everywhere. Without a proxy, *any* of these headers is the visitor's invention.
+
+### Free has a shape
+
+Free plans don't give you less of everything. They give you plenty of some things and none of others. Read a free plan like this: what sleeps, what expires, what runs out, and what happens then? I read both companies' own pages on 27 December 2026. **Check them again before you start**: this is the part of the course that ages fastest.
+
+| | Render, web service | Render, Postgres | Neon, Postgres |
+|---|---|---|---|
+| Size | 0.1 CPU, 512 MB | 1 GB | 1 GB per project |
+| Sleeps | after 15 minutes without visitors | no | after 5 minutes without queries |
+| Wakes in | about a minute | | |
+| Runs out | 750 hours a month, enough for one | | 100 CU-hours a month |
+| Expires | no | **after 30 days**, deleted 14 days later | no |
+| Restore | | no backups | to any moment of the last 6 hours |
+
+(A **CU** is Neon's unit of computing: about 4 GB of memory with processor. The smallest database is 0.25 CU, so 100 CU-hours are 400 real hours.)
+
+One entry decides the design. A database that is deleted after 30 days is a trap, not a gift. So Atlas runs at Render and its Postgres at Neon.
+
+And one follows from two others. A month has about 730 hours, and Neon's free plan has 400. If something keeps your database awake all day, it stops in the middle of the month.
+
+## In the project
+
+### What the proxy changes
+
+Atlas gets a setting, `CLIENT_ADDRESS_HEADER`, and one function that decides whose request this is:
+
+```python
+def client_address(request: Request) -> str:
+    """Whose request this is, for limits that apply before anyone has signed in."""
+    header = request.app.state.settings.client_address_header
+    named_by_proxy = request.headers.get(header) if header else None
+    if named_by_proxy:
+        return named_by_proxy
+    # Behind a proxy this is the proxy's own address, the same for every visitor. Sharing one
+    # limit is a nuisance; no limit at all would be a hole (lesson 7.14).
+    return request.client.host if request.client else "unknown"
+```
+
+Unset is the safe default: nobody gets around the limit. With `CF-Connecting-IP`, the same experiment, lies included:
+
+```text
+lie last of 21 logins: 429
+another visitor, first login: 422
+```
+
+The liar is stopped, and the other visitor isn't. That's the result we wanted twice.
+
+A second thing the proxy changes is HTTPS. It ends at the proxy, so Atlas sees plain HTTP. GitHub sign-in (lesson 4.9) would build a return address that starts with `http://`, and leave the "HTTPS only" mark off its cookie. The proxy reports the truth in `X-Forwarded-Proto`. Uvicorn reads that only from proxies it trusts, so on the host we set `FORWARDED_ALLOW_IPS=*`, "trust whoever connects". That's fine there, because nobody but the proxy can reach the port. On a server with an open port, it would be wrong.
+
+And a third: `/metrics` was visible to anyone who could reach the API. On your laptop, that's you. `SERVE_METRICS=false` removes it.
+
+### The image that was checked is the image that ships
+
+CI already builds the image, starts it, and scans it (lesson 7.2). The easy way to deploy would be to let the host build it *again* from the repository. Then the thing that runs isn't the thing that was checked. Different day, different security updates, perhaps a different result.
+
+So CI hands on the image itself. A new job, `deploy`, runs after all others are green:
+
+1. It publishes the image to GitHub's **registry** (a store for images), named after the commit. A name that is never reused makes going back easy: deploy the older name.
+2. It migrates the database.
+3. It calls Render's **deploy hook**, a secret address that means "run this image now".
+
+```yaml
+      # Before the new code runs, and with the old code still running: so a migration must
+      # suit both (lesson 7.7). If it fails, nothing is deployed.
+      - name: Migrate the database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: docker run --rm --env DATABASE_URL atlas:ci atlas init-db
+```
+
+Why not migrate when the container starts, as many guides do? I measured it with 0.1 of a core. Starting Atlas takes 16 to 18 seconds. Checking the migrations first takes another 12.6, and a free service starts again after every nap. Every sleepy visitor would pay for it.
+
+The whole job is off until you set the repository variable `DEPLOY` to `true`.
+
+One thing was missing in the image: the web interface. It lives in `web/`, next to `atlas/`, where the image build can't see it, and compose mounts it. The Dockerfile now has an empty stage with a name:
+
+```dockerfile
+FROM scratch AS web
+...
+COPY --from=web / /app/web/
+```
+
+`docker build --build-context web=../web .` replaces that stage with the real folder. Without the option, the build works as before, with an empty folder.
+
+### The host, in a file
+
+You could click all settings together on Render's website. In a year, you wouldn't know what you clicked. `render.yaml`, in the root of the repository, describes them instead. The interesting lines:
+
+```yaml
+    # Only "is the process alive": a restart doesn't repair a database, and asking it every few
+    # seconds would keep a free database from ever going to sleep.
+    healthCheckPath: /health
+    envVars:
+      # Asked for in the dashboard, never written here. Neon's direct address, without
+      # "-pooler": Atlas sets its time limits while connecting (lesson 7.4).
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+```
+
+`/health` or `/ready`? Lesson 4.4 made both, and here the difference has a price. Render restarts a service whose check fails for a minute. A restart doesn't help when the *database* is away. And `/ready` asks the database something every few seconds, so it would never sleep while Atlas is awake.
+
+A misspelt setting is ignored without a word, and `/metrics` would stay public. A test compares every name in `render.yaml` with Atlas's real settings.
+
+### Checking the real site
+
+Tests run Atlas without the platform. But what we changed is all *about* the platform. So there's a check for the real thing, from outside:
+
+```bash
+uv run atlas check-site https://atlas-example.onrender.com
+```
+
+It asks what a careful visitor would: does the site reach its database? Is there a web interface? Is `/metrics` hidden? And it plays the attacker: 21 logins with an invented address, once in each of four headers. Against my rehearsal with a few settings forgotten:
+
+```text
+problem: not HTTPS: passwords would travel readable
+problem: no web interface at /app/: is WEB_DIR set?
+problem: everyone can read /metrics: set SERVE_METRICS=false
+problem: an invented X-Forwarded-For gets around the login limit, or Redis is down
+```
+
+::: {.callout-warning title="What I haven't checked"}
+I rehearsed the site on my own machine, with the free plan's limits and a proxy that follows Cloudflare's rules. The `deploy` job hasn't run yet either. Nothing has been deployed to a real account. Render says that Cloudflare stands in front of its services, but its documentation doesn't mention `CF-Connecting-IP`. People who run sites there report that it works. That's a rumour with a good reputation, and `check-site` turns it into a fact. Run it before you tell anyone the address.
+
+It can't see one thing: whether two *different* visitors are told apart. Try too many logins on your computer, then one from your phone with Wi-Fi off. The phone must not get "too many requests".
+:::
+
+### Your turn: put it online
+
+About 30 minutes. Neither plan costs anything, as of December 2026. Work in your own copy of the repository, and put your GitHub name into the image's address in `render.yaml`, in small letters.
+
+1. **The database.** Create a project at Neon in Frankfurt (or change `region` in `render.yaml`). Copy the connection string with *connection pooling switched off*: its address doesn't contain `-pooler`.
+2. **CI.** On GitHub, under Settings: create an environment `production` with the secret `DATABASE_URL`. Then set the repository *variable* `DEPLOY` to `true`, and push a commit. The `deploy` job publishes the image, creates the tables, and says that there is no hook yet.
+3. **The image.** It's private at first. On your GitHub profile, under Packages, make `atlas` public. This can't be undone, but the image holds only what is in your public repository. (That's what the allowlist in lesson 7.1 was for.)
+4. **The host.** At Render: New, Blueprint, choose the repository. It asks for `DATABASE_URL`.
+5. **The hook.** In the service's settings, copy the deploy hook. Save it on GitHub in `production` as `RENDER_DEPLOY_HOOK`. From now on, every green push to `main` goes live.
+6. **Content.** From your computer, with the same connection string:
+
+```bash
+DATABASE_URL="postgresql://..." uv run atlas index --path ~/code/ignite --repo pytorch/ignite
+```
+
+(A string that starts with `postgresql://`, without `+psycopg`, is fine: since version 2.1, SQLAlchemy uses psycopg for it.) An indexed Ignite with some issues needed 22 MB in my database. A gigabyte is plenty.
+
+7. **The check.** `uv run atlas check-site https://...`, then the phone.
+
+### What doesn't live there
+
+There's no free worker, no scheduler and no model. So nothing is synced, and search works by words only. Questions get an honest answer at once (20 milliseconds on my computer):
+
+```text
+event: error
+data: {"code": "model_unavailable", "message": "The language model isn't reachable right now. Try again in a minute."}
+```
+
+That's lesson 7.9 paying off. A missing model is just a model that is down, and Atlas knows how to live with that.
+
+Also absent: monitoring, and the daily job that deletes old personal data (7.11). If strangers sign up, you're responsible for their data, on a hobby server too. Run `atlas retention` from your computer now and then, or don't share the address widely.
+
+## Trade-offs *(deep dive)*
+
+**Keeping it awake.** Many guides suggest a service that visits your site every few minutes, so it never sleeps. The host allows 750 hours, so that seems to work. But if those visits reach the database, it runs all month: 0.25 CU for 730 hours is about 183 CU-hours, and the plan has 100. Around day 16, the database stops, and stays stopped until the next month. If you must ping, ping `/health`.
+
+**When to pay.** When somebody relies on it. Paying doesn't buy speed first. It buys "doesn't sleep", then a worker, then backups that are older than six hours. Look at what each step costs on the day you need it, and compare it with one small rented server that runs your `compose.yml`. The server is often cheaper, and then the updates, the disk and the alarm at 05:01 are yours.
+
+**Another host?** Koyeb, Fly.io, Railway and others change their free plans often. In late 2026, several were reported to want a credit card. Little here depends on Render: the image is ordinary, and all settings are environment variables. To move, you replace `render.yaml` and the last step of the CI job, and look up which header the new proxy overwrites.
+
+**Two companies, one request.** Atlas and its database now talk over the open internet. The connection is encrypted. The distance is the bigger issue: `GET /issues` runs a handful of queries, and each one waits for the round trip. In the same city, that's about a millisecond. Across an ocean, it's a tenth of a second, several times. Choose the same region for both.
+
+**When not to bother.** If you want to show your work, a two-minute recording never sleeps. Ship it when you want to learn from strangers, or when someone should really use it.
+
+## Common mistakes
+
+- **Trusting `X-Forwarded-For` as it comes.** The first entry is whatever the visitor wrote.
+- **Not looking at limits behind a proxy at all.** One visitor locks out everyone.
+- **Copying the header's name from another host.** A header is safe only where a proxy overwrites it.
+- **Letting the host build again.** Then CI checked something else.
+- **A free database with an end date.** Write the date down, or choose another.
+- **`/ready` as the restart check.** A database problem becomes a restart loop.
+- **Secrets in the settings file.** `render.yaml` is public. It names secrets and doesn't contain them.
+- **"It works", after opening the start page.** Lesson 7.13 has a word on that.
+
+## Check yourself
+
+::: {.callout-note collapse="true" title="1. Atlas runs on a server with a public address and no proxy. Someone sets CLIENT_ADDRESS_HEADER=CF-Connecting-IP. What happens?"}
+Every visitor can write that header, because no proxy overwrites it. Whoever invents a new address for each request gets around the login limit. The header isn't safe or unsafe by itself. It depends on who stands in front.
+:::
+
+::: {.callout-note collapse="true" title="2. CI migrates the database before the new version runs. For a minute, the old version runs with the new tables. When is that a problem?"}
+When the migration removes or renames something the old code uses. Those requests fail until the new version has taken over. Expand and contract (lessons 4.13 and 7.7) avoids it: first add, then switch the code, and remove in a later deploy.
+:::
+
+::: {.callout-note collapse="true" title="3. Your host's free plan allows 750 hours a month. Why isn't that the number that limits a site that never sleeps?"}
+A month has about 730 hours, so the web service would fit. The database wouldn't: at 0.25 CU, its 100 CU-hours last 400 hours, about 16 days. A system stops when its *first* part runs out. It's the bottleneck from lesson 7.12 again, with a calendar.
+:::
+
+## Exercise
+
+After a deploy, you want to know *which* version is running. "The new one, I think" isn't good enough when something breaks.
+
+Let `/health` name the commit, and let CI put it there. Keep it honest when nobody has set it.
+
+::: {.callout-note collapse="true" title="Solution"}
+In the last stage of the Dockerfile, near the end, so that a new commit doesn't rebuild the layers above:
+
+```dockerfile
+ARG COMMIT=unknown
+ENV COMMIT=$COMMIT
+```
+
+A setting in `ApiSettings`:
+
+```python
+    # Which commit the image was built from; the image sets it itself.
+    commit: str = "unknown"
+```
+
+And in `create_app`:
+
+```python
+    @app.get("/health", tags=["operations"])
+    async def health() -> dict[str, str]:
+        """Liveness: the process is up and answering, and which commit it runs."""
+        return {"status": "ok", "commit": settings.commit}
+```
+
+In CI, `build-args` takes several lines:
+
+```yaml
+          build-args: |
+            SECURITY_UPDATES_DATE=${{ steps.date.outputs.today }}
+            COMMIT=${{ github.sha }}
+```
+
+The answer from the finished image:
+
+```text
+{"status":"ok","commit":"2e202709292d5e9d4e784aa9e76c08965a0c8011"}
+```
+
+One test in `test_api_operations.py` fails now, because it compares the whole answer of `/health`. That's its job: update it on purpose.
+
+Does this tell an attacker too much? For a public repository, no: the code is there for everyone. For a private one, it still reveals how old your version is. Then show it only to administrators.
+:::
+
+## Stretch
+
+- Let CI finish the job: after the deploy hook, wait until `/health` names the new commit, then run `atlas check-site`. How long do you wait before you call the deploy failed, given that a free service may take a minute to start?
+- One office or one phone network often shares one IPv4 address. With IPv6 it's the other way round: one household has a whole block of addresses (a /64) and can use a new one for every request. Change `client_address` so that it counts an IPv6 block as one visitor.
+- Rent the smallest server you can find for a month, and run `compose.yml` on it. List everything you had to do that Render did for you.
+
+## What changed in the project
+
+New `render.yaml`, and a `deploy` job in `ci.yml` that is off until you switch it on. Runs on `main` now wait for each other instead of cancelling. The Dockerfile can include the web interface. `config.py`: `client_address_header` and `serve_metrics`; `limits.py` uses the first. New `site_check.py` with the command `atlas check-site`, and `tests/test_deployed.py`. Commit: `feat: Added an optional deploy to a free host and a check for the real site`.

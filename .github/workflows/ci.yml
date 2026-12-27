@@ -18,10 +18,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels the run for the previous push, which nobody needs.
+# A new push to a pull request cancels the run for the previous push, which nobody needs. On
+# main it waits its turn instead: a deploy that has begun is finished (lesson 7.14).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Secrets that were committed, and weaknesses in these workflows themselves (lesson 7.10).
@@ -207,8 +208,10 @@ jobs:
         with:
           context: atlas
           tags: atlas:ci
+          # The web interface, which compose mounts and a public host needs inside (7.14).
+          build-contexts: web=web
           build-args: SECURITY_UPDATES_DATE=${{ steps.date.outputs.today }}
-          # Into the runner's Docker, for the checks below; pushing is lesson 7.14's job.
+          # Into the runner's Docker, for the checks below.
           load: true
           # Layers cached between runs, so an unchanged lock file means an unchanged
           # dependency layer here too.
@@ -241,4 +244,57 @@ jobs:
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c \
             image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 atlas:ci
+      # Handed on as a file, so what is published is the very image that was checked.
+      - name: Keep the image for the job below
+        if: github.event_name == 'push' && vars.DEPLOY == 'true'
+        run: docker save atlas:ci | gzip > atlas.tar.gz
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'push' && vars.DEPLOY == 'true'
+        with:
+          name: atlas-image
+          path: atlas/atlas.tar.gz
+          retention-days: 1
 
+  # Ships the checked image to a public host (lesson 7.14, optional). Off until the repository
+  # variable DEPLOY is "true". Needs two secrets in the environment "production":
+  # DATABASE_URL (a direct connection, not a pooled one) and RENDER_DEPLOY_HOOK.
+  deploy:
+    if: github.event_name == 'push' && vars.DEPLOY == 'true'
+    needs: [security, atlas, restore-drill, image]
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/atlas
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: atlas-image
+      # Named after the commit, a name that is never reused: going back means deploying an
+      # older one. "latest" is only for the host's very first deploy.
+      - name: Publish the image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load --input atlas.tar.gz
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for tag in "$GITHUB_SHA" latest; do
+            docker tag atlas:ci "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+      # Before the new code runs, and with the old code still running: so a migration must
+      # suit both (lesson 7.7). If it fails, nothing is deployed.
+      - name: Migrate the database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: docker run --rm --env DATABASE_URL atlas:ci atlas init-db
+      - name: Tell Render to run the new image
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "No RENDER_DEPLOY_HOOK yet: the image is published, and nothing was deployed."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 30 --get --data-urlencode "imgURL=$IMAGE:$GITHUB_SHA" "$HOOK"

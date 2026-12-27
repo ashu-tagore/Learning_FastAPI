@@ -180,7 +180,7 @@ There is no cloud deployment (D35). "Production" is the same image and compose s
 - Personal data has an inventory, [10-personal-data.md](10-personal-data.md), and an end (7.11): people can export and delete their account, the scheduler applies retention periods once a day, errors are logged without values, and deletions are repeated after a restore.
 - One API process takes about 60 visits a second (three requests each) on a machine with 4 cores; its own core is the limit, not Postgres (7.12). `atlas/loadtest/visits.js` measures it, as the compose service `loadtest`.
 - Secrets (LLM API key, GitHub token, JWT secret) come from environment variables or an untracked `.env`, never from images or git.
-- Lesson 7.14, optional, runs the same image on a free host with a managed Postgres, chosen and price-checked when it's written.
+- Optional public site (7.14): `render.yaml` runs the API and web UI from the image CI publishes to ghcr.io, on Render's free plan (0.1 CPU, 512 MB, asleep after 15 idle minutes), with Render's free Redis and Postgres at Neon (free, 1 GB, reached directly, not through its pooler). No worker, scheduler, notifier or model there: search answers by words, and questions get no answer. CI's `deploy` job migrates the database, then calls Render's deploy hook; it runs only when the repository variable `DEPLOY` is `true`.
 
 ## Security summary
 

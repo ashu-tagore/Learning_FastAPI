@@ -17,6 +17,7 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 |---|---|---|---|---|
 | API requests | Anyone | Injection, reading others' data, forged tokens | Placeholders (3.8), ownership checks (4.11), pinned algorithm (4.8) | `test_api_*.py` |
 | Login | Anyone | Guessing passwords | Argon2; 20 requests a minute per address, 10 logins per account in 15 minutes | `test_security.py` |
+| Headers that name an address, behind a proxy | Anyone | Getting around limits per address | Only the header the platform overwrites is believed (7.14); `atlas check-site` tries the others | `test_deployed.py` |
 | Webhook | Anyone | Pretending to be GitHub | HMAC signature (5.2) | `test_api_jobs.py` |
 | Files of a tracked repository | Its contributors | Links to files on the worker | Links are never followed; the worker has no signing key | `test_security.py` |
 | Repository name | An administrator | A path outside the clones folder | The `RepoFullName` type | `test_security.py` |
@@ -30,7 +31,7 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 - **A tracked repository can be huge** and fill the worker's disk. Only administrators add repositories.
 - **An attacker can use up an account's logins** and keep its owner out for up to 15 minutes. People already signed in, and GitHub sign-in, aren't affected.
 - **The login limit fails open** when Redis is down (5.5). Argon2 still makes each guess slow.
-- **`/metrics` is readable by anyone who reaches the API** (7.8). Block it at the proxy on a public host.
+- **`/metrics` is readable by anyone who reaches the API** (7.8), unless `SERVE_METRICS=false`, as on the public host (7.14).
 - **A stolen access token can delete an account that signs in with GitHub**, since there is no password to ask for (7.11). It lives for 15 minutes.
 - **Compose services are pinned by tag**, not by hash. They run on a laptop with invented data.
 
@@ -41,7 +42,8 @@ Deleting it from the code or the history is not enough: assume it was copied. **
 | Secret | How to change it | What users notice |
 |---|---|---|
 | `SECRET_KEY` | New value from `openssl rand -hex 32`, restart the API | Nothing: clients refresh by themselves |
-| Database password | `ALTER ROLE atlas PASSWORD '...'`, then the services' settings, `pgbouncer-users.txt` included | A short restart |
+| Database password | `ALTER ROLE atlas PASSWORD '...'`, then the services' settings, `pgbouncer-users.txt` included; for the public site, the GitHub secret and Render's setting | A short restart |
+| Render deploy hook | *Regenerate hook* in the service's settings, then the GitHub secret | Nothing |
 | GitHub token, webhook and OAuth secrets | A new one on GitHub, restart, delete the old one | Nothing |
 | LLM key, S3 keys | A new one at the provider, restart, delete the old one | Nothing |
 

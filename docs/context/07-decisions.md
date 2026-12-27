@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D43. The optional public host is Render, with Postgres at Neon (2026-12-27)
+**Decision:** `render.yaml` describes the API and Redis on Render's free plan; the database is a free Neon project. CI publishes the very image it checked, migrates, then deploys it by commit name. All of it is off until the owner sets `DEPLOY` and two secrets. `CLIENT_ADDRESS_HEADER` names the header with the visitor's address, `SERVE_METRICS=false` hides `/metrics`, and `atlas check-site` tests both on the real site. The health check is `/health`, so a free database can sleep.
+**Why:** prices and limits read on both hosts' own pages on 2026-12-27: Render needs no payment for a container, and says what happens without a card; its free Postgres is deleted after 30 days (plus 14 of grace), Neon's isn't. Behind a proxy as it was, one visitor's 21 logins locked out everyone; trusting X-Forwarded-For let one visitor log in without limit.
+**Rejected:** Render building from the repository (another image than the one CI checked, and without the web UI); migrating in the start command (12.6 s more on every wake-up at 0.1 CPU); Render's free Postgres; Koyeb and Fly.io (reported to want a card); a request every few minutes to keep the site awake (0.25 CU all month is about 183 CU-hours, more than the 100 Neon gives).
+**Not verified:** nobody has deployed it to a real account yet, and Render doesn't document CF-Connecting-IP. `check-site` is how to find out.
+
 ### D42. Runbooks next to the alerts, and disk space is alerted on (2026-12-27)
 **Decision:** every alert has a severity (`page` or `ticket`) and a section in `atlas/monitoring/runbooks.md`; a test compares the two and checks that the commands name real services. `node-exporter` measures free space on the database and backups volumes only. `backup.sh` refuses to start without room for twice the last backup. Incidents get a blameless postmortem in `docs/postmortems/`.
 **Why:** in a staged outage, a full backups disk stopped the archive, WAL filled the database's disk, and Postgres stopped seven minutes later. The alert had fired, but didn't say that this would follow. Deleting WAL, the obvious repair, destroyed a copy of the database.

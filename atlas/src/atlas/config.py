@@ -72,5 +72,13 @@ class ApiSettings(Settings):
     # Where traces go, over the OpenTelemetry protocol (lesson 7.8), for example
     # http://localhost:4318. Unset or empty: no traces are made.
     otlp_endpoint: str | None = None
+    # /metrics shows how busy Atlas is to anyone who can reach the API. Turn it off where the
+    # API is public and no proxy hides it (lesson 7.14).
+    serve_metrics: bool = True
+    # The header in which the hosting platform's proxy names the visitor's address, such as
+    # CF-Connecting-IP behind Cloudflare (lesson 7.14). Only for a header that the proxy always
+    # overwrites: in any other, a visitor can write whatever they like. Unset: the address the
+    # connection comes from.
+    client_address_header: str | None = None
     # Shared with GitHub when creating the webhook (lesson 5.2). Unset disables the route.
     github_webhook_secret: SecretStr | None = None

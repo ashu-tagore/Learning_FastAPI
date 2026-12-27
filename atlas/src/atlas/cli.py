@@ -5,6 +5,7 @@ atlas stats --path ~/code/ignite
 atlas issues --repo pytorch/ignite
 atlas commits --repo pytorch/ignite
 atlas init-db
+atlas check-site https://atlas-example.onrender.com
 atlas index --path ~/code/ignite --repo pytorch/ignite
 atlas find "event handlers" --repo pytorch/ignite
 atlas issue-stats --repo pytorch/ignite
@@ -55,6 +56,7 @@ from atlas.notifier import run_notifier as run_notifier_loop
 from atlas.personal_data import apply_retention
 from atlas.queue import RedisQueue
 from atlas.search import DEFAULT_EXTENSIONS, search
+from atlas.site_check import check_site
 from atlas.snapshots import SnapshotStore, make_s3_client
 from atlas.stats import collect_stats
 from atlas.timeouts import WORKER_LIMITS, hit_lock_timeout
@@ -105,6 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
     commits_parser.add_argument("--limit", type=int, default=10, help="how many (1 to 100)")
 
     commands.add_parser("init-db", help="create or upgrade the database tables")
+
+    check_parser = commands.add_parser("check-site", help="check a deployed Atlas from outside")
+    check_parser.add_argument("url", help="for example https://atlas-example.onrender.com")
 
     admin_parser = commands.add_parser("make-admin", help="give a user the admin role")
     admin_parser.add_argument("--email", required=True)
@@ -375,6 +380,16 @@ def run_init_db() -> int:
         "atlas: couldn't lock a table to migrate it; run init-db again to continue", file=sys.stderr
     )
     return 1
+
+
+def run_check_site(args: argparse.Namespace) -> int:
+    problems = asyncio.run(check_site(args.url))
+    for problem in problems:
+        print(f"problem: {problem}")
+    if problems:
+        return 1
+    print(f"{args.url} is fine")
+    return 0
 
 
 def run_make_admin(args: argparse.Namespace) -> int:
@@ -801,6 +816,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return run_commits(args)
     if args.command == "init-db":
         return run_init_db()
+    if args.command == "check-site":
+        return run_check_site(args)
     if args.command == "make-admin":
         return run_make_admin(args)
     if args.command == "index":
