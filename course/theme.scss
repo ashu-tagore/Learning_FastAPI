@@ -32,6 +32,13 @@ svg.mermaid-js .cluster rect {
   fill: transparent !important;
 }
 
+// Behind the text on an arrow, Mermaid paints a light grey, also in the dark theme. It takes
+// the page's colour here, not none, or the arrow would run through the text.
+.edgeLabel .labelBkg,
+.edgeLabel p {
+  background-color: var(--bs-body-bg) !important;
+}
+
 // By default the text in diagrams takes the link colour, which is dark blue on black in the
 // dark theme. This follows the text of the page in both.
 :root {
