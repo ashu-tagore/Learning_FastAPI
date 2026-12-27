@@ -64,6 +64,7 @@ class UserOut(BaseModel):
     github_login: str | None
     role: Literal["user", "admin"]
     skills_profile: str
+    email_when_ready: bool
     created_at: datetime
 
 
@@ -78,6 +79,7 @@ class UserUpdate(BaseModel):
     model_config = REQUEST_BODY
 
     skills_profile: str = Field(default="", max_length=2000)
+    email_when_ready: bool = False
 
 
 class TokenPair(BaseModel):
@@ -458,3 +460,15 @@ class ErrorDetail(BaseModel):
 
 class ErrorResponse(BaseModel):
     error: ErrorDetail
+
+
+# ---------- For other services (lesson 9.5) ----------
+
+
+class Recipient(BaseModel):
+    run_id: int
+    status: str
+    repo: str
+    issue_number: int
+    issue_title: str
+    email: str | None

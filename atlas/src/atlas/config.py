@@ -90,3 +90,6 @@ class ApiSettings(Settings):
     client_address_header: str | None = None
     # Shared with GitHub when creating the webhook (lesson 5.2). Unset disables the route.
     github_webhook_secret: SecretStr | None = None
+    # What the email service shows when it asks whom to write to (lesson 9.5). Unset: nobody
+    # may ask.
+    courier_token: SecretStr | None = Field(default=None, min_length=32)

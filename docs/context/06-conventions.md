@@ -14,6 +14,7 @@
 │   ├── src/atlas/          one package, grows by part
 │   ├── migrations/         Alembic
 │   └── tests/
+├── courier/                the capstone (lesson 9.5): spec, contract, acceptance tests, a solution
 ├── web/                    ready-made web UI (no build step)
 ├── sandbox-images/         one Dockerfile per target repo
 ├── evals/                  evaluation cases, thresholds, hand grades (runner: `atlas eval`)

@@ -78,6 +78,12 @@
       "200"
     ]
   },
+  "/internal/runs/{run_id}/recipient": {
+    "get": [
+      "200",
+      "422"
+    ]
+  },
   "/issues": {
     "get": [
       "200",

@@ -1,0 +1,8 @@
+{
+  "run_id": 7,
+  "status": "waiting_approval",
+  "repo": "pytorch/ignite",
+  "issue_number": 3859,
+  "issue_title": "EarlyStopping ignores min_delta",
+  "email": "ada@example.com"
+}

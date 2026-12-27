@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D56. Courier asks Atlas, and is tested as a black box (2026-12-27)
+**Decision:** `GET /internal/runs/{id}/recipient` tells `courier`, with a token of its own, whom to write to. The address is only in the answer while the brief waits and if the person switched emails on (`users.email_when_ready`, off by default). `courier/SPEC.md` has twelve rules; the tests in `courier/acceptance/` start the program, kill it and look at the emails. Two files in `courier/contract/` are read by the tests of both sides.
+**Why:** learners may choose their own tables, libraries and even language, so a test can't know the inside. Nine broken versions of the solution were tried: three passed the first tests, which led to better ones, and those then found three bugs in the solution itself.
+**Rejected:** the address inside the event (it would stay in the stream after an account is deleted); a database login for `courier` (services that share tables can't be changed separately); emails on by default (Atlas doesn't check that an address belongs to the person).
+
 ### D55. Events about runs go through an outbox, thin and at least once (2026-12-27)
 **Decision:** `change_status` writes an event into the table `outbox` in its own transaction. The process `atlas relay` publishes the unmarked ones to the Redis stream `atlas:events:runs`, one relay at a time, and marks them. An event holds the run's number and its new status, nothing about the person; a consumer asks Atlas for the rest. Published events are kept for seven days.
 **Why:** measured with processes that die in one case of ten: publishing after the commit lost 61 of 952 events, publishing before it invented 34, the outbox neither. The capstone's emails depend on these events.

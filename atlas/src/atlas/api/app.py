@@ -37,6 +37,7 @@ from atlas.api.routes import (
     auth,
     briefs,
     digests,
+    internal,
     issues,
     jobs,
     notes,
@@ -344,6 +345,7 @@ def create_app(
         ask,
         runs,
         briefs,
+        internal,
     ):
         app.include_router(module.router)
 

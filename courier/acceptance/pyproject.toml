@@ -1,0 +1,32 @@
+[project]
+name = "courier-acceptance"
+version = "0.1.0"
+description = "Does your courier do what SPEC.md says? Knows it only from the outside."
+requires-python = ">=3.13"
+dependencies = [
+    "aiosmtpd>=1.4.6",
+    "psycopg[binary]>=3.2",
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.8.0",
+    "redis>=8.1.0",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = ["mypy>=2.4.1", "ruff>=0.17.5"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+strict = true
+
+[[tool.mypy.overrides]]
+module = "aiosmtpd.*"
+ignore_missing_imports = true

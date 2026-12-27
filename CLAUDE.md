@@ -48,6 +48,9 @@ cd atlas && uv run alembic revision --autogenerate -m "..."  # new migration; re
 cd atlas && SECRET_KEY=dev-only-key-at-least-32-characters-long WEB_DIR=../web uv run uvicorn atlas.api.app:create_app --factory --reload --no-access-log  # API + web UI at /app; JSON request logs (lesson 4.15)
 cd atlas && S3_ENDPOINT_URL=http://localhost:8333 AWS_ACCESS_KEY_ID=atlas AWS_SECRET_ACCESS_KEY=atlas-dev-secret-key uv run atlas worker  # background jobs (5.1, snapshots 5.4)
 cd atlas && uv run atlas scheduler                         # queues syncs and snapshots (5.2); `atlas notifier` (5.6); `atlas relay` (9.3); `atlas digest` (5.7)
+cd atlas && docker compose --profile mail up -d            # Mailpit, a test inbox: SMTP on 1025, web page on 8025 (9.5)
+cd courier/acceptance && uv run pytest -n 4                # the capstone's tests against courier/solution; needs db and redis (9.5)
+cd courier/solution && uv run ruff check . && uv run ruff format --check . && uv run mypy src  # same in acceptance/, with `mypy .`
 cd atlas && docker compose exec ollama ollama pull qwen3:1.7b      # local chat model (Part 6); also nomic-embed-text
 cd atlas && uv run atlas retention --dry-run               # personal data past its time; without --dry-run it deletes; run after every restore (7.11)
 cd atlas && uv run atlas llm "question" --stream             # ask the configured model (6.2); `atlas llm-usage` sums the cost log

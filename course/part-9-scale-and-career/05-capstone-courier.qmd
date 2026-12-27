@@ -1,0 +1,317 @@
+---
+title: "9.5 Capstone: build courier on your own"
+description: "Build a whole service from a written spec, without step-by-step help, until tests that know nothing about its inside are satisfied."
+---
+
+::: {.lesson-meta}
+Part 9 · Lesson 5 · Unguided capstone · About 15 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Rules 1 to 9 of the spec, on your own. Then read *The solution*. Rules 10 to 12 and the review can wait for another week.
+:::
+
+::: {.callout-note title="Analogy: the driving test"}
+In driving lessons, somebody sits next to you with a second brake pedal. In the test, the examiner tells you where to go, and not how to get there. They don't look at your feet. They watch what the car does.
+
+This lesson is the test drive. The spec says where to go. The tests watch what the car does. You know all the streets already.
+:::
+
+## The problem
+
+An agent run takes minutes. At the end, the brief waits for you (lesson 8.7), and you've gone for a coffee. Nobody tells you.
+
+In lesson 9.3, Atlas learned to publish every change of a run, and we drew a service next to it that doesn't exist yet: `courier`, which writes an email. You build it now. It's small: the solution has about 350 lines. What makes it a capstone is what it has to survive.
+
+## What's there already
+
+- [`courier/SPEC.md`](https://github.com/ashu-tagore/Learning_FastAPI/blob/main/courier/SPEC.md): what courier talks to, and twelve rules.
+- `courier/contract/`: an example of an event, and of Atlas's answer.
+- `courier/acceptance/`: 24 tests. Their names begin with the number of the rule.
+- `courier/solution/`: one solution. **Don't open it before yours passes.** You can build something for the first time only once.
+
+### Atlas's side
+
+Atlas needed two small additions. They are finished, and you can read them.
+
+**A switch.** In the profile, there's a new box, "Email me when a brief is ready". It's off until the person turns it on. That's polite, and it's also caution: Atlas never checked that an email address belongs to the person who typed it.
+
+**An answer for courier, and for nobody else:**
+
+```python
+@router.get("/runs/{run_id}/recipient")
+```
+
+It wants a token that only `courier` has, and says to whom to write about this run:
+
+```json
+{
+  "run_id": 7,
+  "status": "waiting_approval",
+  "repo": "pytorch/ignite",
+  "issue_number": 3859,
+  "issue_title": "EarlyStopping ignores min_delta",
+  "email": "ada@example.com"
+}
+```
+
+`email` is `null` as soon as there's no reason to write: the brief isn't waiting any more, or the person didn't ask for emails. So the address never leaves Atlas without a need.
+
+Why isn't the address simply part of the event? Events lie in Redis for days. If Ada deletes her account today, Atlas forgets her address, and the stream would still have it (lesson 7.11).
+
+### A test inbox
+
+Never try out an email program with real addresses. **Mailpit** is a mail server that accepts every email and delivers none. You read them on a web page:
+
+```bash
+cd atlas && docker compose up -d --wait db redis
+```
+
+```bash
+docker compose --profile mail up -d mailpit
+```
+
+It takes email on port 1025 and shows it at <http://localhost:8025>.
+
+## Diagram
+
+```{mermaid}
+flowchart LR
+    ATLAS[Atlas] -- every change of a run --> S[(Redis stream)]
+    S --> C{{courier: yours}}
+    C <--> DB[(its own database)]
+    C -- whom do I write to? --> ATLAS
+    C --> M[mail server]
+    M --> P[a person]
+```
+
+Six arrows, and each can break. Before you write any code, go through them and ask: what if this one fails, takes forever, or happens twice?
+
+## How to work
+
+**1. Read the spec twice.** The second time, write down every question. Most are answered in it. For the others, decide yourself and note your reason. That's what you'd do at work, after asking.
+
+**2. Design on one page, before the code** (lesson 9.2). What does your table look like? In which order do you read, store, acknowledge, ask, send and mark as done? For each gap between two steps: what happens if the program dies right there?
+
+**3. Create your own project**, in a repository of its own, next to `my-atlas`:
+
+```bash
+uv init --package courier
+```
+
+**4. Take one rule after the other.** Start with a program that does nothing, and see the first test fail:
+
+```bash
+cd courier/acceptance && COURIER_COMMAND="uv run --quiet --project $HOME/code/courier courier" uv run pytest -x
+```
+
+`COURIER_COMMAND` is whatever starts your program. `-x` stops at the first failure. With a program that only sleeps, it says:
+
+```text
+E   AssertionError: waited 20 seconds in vain: emails about runs (7,)
+E   Emails so far: []
+E   Your courier said:
+=========================== short test summary info ============================
+FAILED test_courier.py::test_1_a_ready_brief_becomes_an_email - AssertionErro...
+```
+
+After *Your courier said* comes your program's own output. Log well, and this is your best tool.
+
+**5. Commit after every rule that turns green.** Then clean up, then the next one.
+
+**6. At the end, run everything** with `-n 4` (about half a minute), and three times in a row. A test that fails once in three times is telling you something about your program. Don't just run it again.
+
+### Tests that don't know your code
+
+So far, tests called your functions. These can't. They don't know which functions you have, or even which language you use. They start your program as a **process**, with a fake Atlas and a fake mail server around it. They publish events, kill the program, start it again, and count the emails. Such tests are called **black-box** or **acceptance** tests.
+
+They're slower, and they don't say *where* the mistake is. In exchange, you can rewrite your whole service, and not one test has to change.
+
+You'll still want some small tests of your own, for example for the growing wait. Write them where a black-box test would be slow or vague.
+
+## Hints
+
+Open one only after you've been stuck for half an hour. Each gives away one step.
+
+::: {.callout-tip collapse="true" title="Hint: where do I start?"}
+Rule 1, with everything in memory: read from the stream, ask Atlas, send. Thirty lines, no database. Python's standard library has `smtplib` and `email.message.EmailMessage`. Then rule 5 forces you to write something down, and rule 10 forces you to write it down at the right moment.
+:::
+
+::: {.callout-tip collapse="true" title="Hint: events from before the first start"}
+A consumer group begins where you tell it to: `$` means "from now on", `0` means "from the beginning" (lesson 5.6).
+:::
+
+::: {.callout-tip collapse="true" title="Hint: what does the table need?"}
+The event's id as the primary key answers "did I have this one already?". Then you need to know what is still to do, and *when* to try again. This is the queue of lesson 5.1 again, in a small version.
+:::
+
+::: {.callout-tip collapse="true" title="Hint: when do I acknowledge an event?"}
+When it's safe in your own database. Not before, or a crash loses it. Not only after the email, or one slow mail server holds up the stream. From then on, Redis is out of the picture.
+:::
+
+::: {.callout-tip collapse="true" title="Hint: an event disappears if I'm killed at the wrong moment"}
+Redis gave it to a consumer that no longer exists, and waits for its acknowledgement for ever. Somebody has to take over such events: `XAUTOCLAIM` (lesson 5.6).
+:::
+
+::: {.callout-tip collapse="true" title="Hint: two couriers send the same email"}
+Both read the row while it was still to do. `FOR UPDATE SKIP LOCKED` helps only as long as the transaction is open, and you mustn't keep it open while you talk to a mail server (lesson 7.4). So the row must say, after a very short transaction, that somebody has it, and until when.
+:::
+
+::: {.callout-tip collapse="true" title="Hint: one of the two dies at the first start"}
+Both create the table at the same moment. `IF NOT EXISTS` doesn't see what another transaction hasn't committed yet. An advisory lock lets one of them go first (lesson 7.7).
+:::
+
+::: {.callout-tip collapse="true" title="Hint: rule 12 fails, and I never log an address"}
+Do you log exceptions? A mail server's refusal often repeats the address: `550 ada@example.com unknown`. And some libraries log every request.
+:::
+
+## Check your design
+
+Before you look at the solution, answer these for your own version, in a sentence each:
+
+- Which line makes sure that no event is lost, and which one that no email is sent twice?
+- When exactly can an email still go out twice? Can you prevent it?
+- What does your courier do if Atlas is down for three hours? How many requests does it send in that time?
+- What grows without an end?
+- What would you see if it stopped working silently? (Atlas's alert `EventsWaiting` only watches the way into Redis.)
+
+## The solution
+
+Open this when your tests are green, or after an honest fight.
+
+::: {.callout-note collapse="true" title="One solution, explained"}
+The code is in `courier/solution/`: `inbox.py` (the table) and `main.py` (everything else). The heart is one statement in `inbox.py`:
+
+```sql
+UPDATE inbox
+SET attempts = attempts + 1,
+    next_attempt_at = now() + least(%s * power(2, attempts), %s)
+WHERE event_id = (
+    SELECT event_id FROM inbox
+    WHERE finished_at IS NULL AND next_attempt_at <= now()
+    ORDER BY next_attempt_at
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING event_id, run_id, attempts
+```
+
+Taking a task already plans its next attempt. If everything goes well, the task is marked as finished, and the plan is never used. If Atlas is down, the mail server refuses, or the process is killed, *nothing has to be done*: the task becomes due again by itself. There's no code for cleaning up after a crash, because a crash looks like any other failure.
+
+The same field keeps the second courier away. Until `next_attempt_at`, the task belongs to whoever took it. That's a lease (lesson 9.1), and it has the same condition: an attempt must be over before its lease is. So all timeouts together stay below the 60 seconds.
+
+The rest, from the stream to the mail server:
+
+1. **Store, then acknowledge.** `ON CONFLICT DO NOTHING` makes a copy harmless.
+2. **Ask Atlas**, outside of any transaction. Only the code `run_not_found` ends a task. Any other 404 may be a wrong address in the settings.
+3. **Send, then mark as finished.** If the process dies between the two, the email goes out again.
+
+This last gap can't be closed. The mail server took the email, and the answer got lost: nobody can know (lesson 9.1). We chose "perhaps twice" over "perhaps never". Both copies have the same `Message-ID`, made from the event's id, so a mail program can recognise them.
+:::
+
+### It works
+
+This is a real run, with Atlas, its relay, `courier` and Mailpit. I'd started `courier` a moment before Atlas:
+
+```text
+14:06:45,208 INFO courier started
+14:06:45,268 WARNING courier run 1, attempt 1: Atlas can't be reached: ConnectError
+14:06:48,630 INFO courier run 3: sent
+14:07:45,710 INFO courier run 1: not needed
+```
+
+Run 1 came from a leftover event. A minute later, Atlas was there and said that this brief isn't waiting any more. Run 3 became ready at about 14:06:47. Its email in Mailpit:
+
+```text
+Subject: Your brief for #1 is ready: Invented issue 1 about metrics
+
+Atlas has finished its work on an issue of pytorch/ignite:
+
+  #1 Invented issue 1 about metrics
+
+Read the brief and decide: http://localhost:8000/app/
+
+You get this email because you asked for it in your profile. Turn it off there.
+```
+
+### Are the tests any good?
+
+Tests that pass prove little, unless they'd also fail. So I built nine broken versions of the solution, each with one mistake that a sensible person might make:
+
+| The mistake | Did the first tests notice? |
+|---|---|
+| Acknowledges an event before storing it | **no** |
+| Never takes over the events of a dead courier | **no** |
+| Creates its table without a lock | **no** |
+| Doesn't plan the next attempt when it takes a task | yes, by luck |
+| Marks an email as sent before sending it | yes |
+| Takes every 404 for "the run is gone" | yes |
+| Puts the title into the subject as it is | yes |
+| Makes a new `Message-ID` for each attempt | yes |
+| Logs the mail while the server refuses it | yes |
+
+The three that got through all need bad luck within a few milliseconds. The tests already killed the program eight times at random moments, and never hit one. So the tests no longer wait for bad luck: they make it. A trigger in the database makes storing an event take three seconds, and the program is killed in the middle. The fourth was caught, and in a later run it wasn't. Now the fake mail server takes 0.2 seconds per email, and it fails every time.
+
+Then I read the solution once more, with the question "what would I send to break it?". A run number with 23 digits, bytes that aren't text, and an answer with `null` for a title each stopped it. All tests had been green. Now there are tests for that, too.
+
+## Trade-offs *(deep dive)*
+
+**One loop, one task at a time.** While a mail server is silent for five seconds, everything waits. For a few emails a minute that's fine, and a second process helps. For thousands, you'd use threads or `asyncio` (lesson 2.6).
+
+**A new database connection for each step.** It costs a few milliseconds and saves all code for broken connections. The API would never do this (lesson 7.7).
+
+**A service at all?** A job in Atlas's own worker could send this email, with far less effort. Lesson 9.3 gave the reasons for a separate one: it alone knows the mail server's password, and its failures stay its own. In a small team with one product, I'd choose the job.
+
+**Mail in the real world** needs more: an encrypted connection, a provider, records that prove your domain is yours (SPF, DKIM), and a reaction to addresses that don't exist. That's why most teams pay for a mail service. The rules in the spec stay the same.
+
+## Common mistakes
+
+- **Opening the solution too early.** An evening of being stuck teaches more than an evening of reading.
+- **Building all of it, then testing.** With `-x` and one rule at a time, you always know what broke it: your last change.
+- **`except Exception: pass`,** to make a red test green. The next one asks why the email never came.
+- **Extending the spec.** HTML emails and templates aren't in it. Finish first.
+- **Making the test wait longer** when it fails sometimes.
+
+## Check yourself
+
+**1.** Your courier passes all tests. A colleague changes the order: first it marks the task as finished, then it sends. Their reason: "Then no email can go out twice." What do you answer?
+
+::: {.callout-tip collapse="true" title="Answer"}
+That's true, and now an email can get lost. If the process dies or the mail server refuses, the task is already finished and nobody tries again. You can choose which of the two mistakes you prefer, not avoid both. For "your brief is ready", a second copy is a small nuisance. For a bank transfer, you'd have to decide differently, or ask the receiver to recognise copies.
+:::
+
+**2.** Finished rows are deleted after 30 days. Why not directly after sending?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The row is the memory that this event was handled. Without it, a copy would send the email again. Atlas can repeat an event as long as it keeps it, which is seven days after publishing. So the memory has to be longer than that.
+:::
+
+**3.** Why does Atlas's test suite read the same two files in `courier/contract/` as the tests of `courier`?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The fake Atlas in the acceptance tests answers with these files. If the real Atlas renamed a field, the fake would still use the old name, `courier`'s tests would stay green, and in reality no email would come. Because Atlas's tests compare its real answer with the same files, the rename turns *Atlas's* tests red, at the desk of the person who changed it.
+:::
+
+## Exercise
+
+Ask for a **review**, from another person if you can. If not, wait two days and do it yourself, with this list and a pencil. Write each finding as a comment on a line, as on a pull request.
+
+::: {.callout-tip collapse="true" title="What a good reviewer asks"}
+- Can I say in one sentence what each file is for?
+- Is there a timeout on *every* call to another program? The database and Redis are other programs too.
+- What happens at three in the morning if Redis restarts? Try it: `docker compose restart redis`, while your courier runs.
+- If I read only the log, do I know which run failed and why, and still don't know whose it was?
+- Which code could be deleted, and all tests would still pass? Either it needs a test, or it can go.
+- Does the README tell a stranger how to start it within five minutes?
+:::
+
+## Stretch
+
+- **Confirm the address.** Before the first email to an address, send one with a link that has to be opened. Which side should do this, Atlas or `courier`? Write half a page before you write code.
+- **Break your own.** Copy your courier, build in one mistake from the table above, and see whether the tests notice. Then invent a mistake that they don't notice, and write the test.
+- **Watch it.** Add a `/metrics` page with the age of the oldest unfinished email, and an alert (lesson 7.8).
+- **Another language.** The tests don't care. If you're curious about Go or Rust, this is the right size.
+
+## What changed in the project
+
+New `courier/` with a spec, a contract, acceptance tests and a solution, and a CI job that runs them. In Atlas: `users.email_when_ready` (migration 0023) with a box in the profile, `GET /internal/runs/{run_id}/recipient` with its own token `COURIER_TOKEN`, and Mailpit in the compose profile `mail`. Commit: `feat: Added the capstone, an email service built from a spec`.

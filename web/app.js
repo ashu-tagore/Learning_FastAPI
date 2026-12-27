@@ -605,7 +605,10 @@ $("#profile-form").addEventListener("submit", async (event) => {
   await api("/users/me", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ skills_profile: $("#skills").value }),
+    body: JSON.stringify({
+      skills_profile: $("#skills").value,
+      email_when_ready: $("#email-when-ready").checked,
+    }),
   });
   show("Saved.", $("#profile-message"));
 });
@@ -619,6 +622,7 @@ async function start() {
     const me = await api("/users/me");
     $("#who").textContent = me.email || `@${me.github_login}`;
     $("#skills").value = me.skills_profile;
+    $("#email-when-ready").checked = me.email_when_ready;
     $("#signin").hidden = true;
     $("#app").hidden = false;
     $("#account").hidden = false;

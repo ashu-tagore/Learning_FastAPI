@@ -235,6 +235,8 @@ services:
       # Only the API signs tokens, so only the API gets the key: a worker tricked into
       # giving away its secrets has no such secret (lesson 7.10).
       SECRET_KEY: dev-only-key-at-least-32-characters-long
+      # Lets the email service of lesson 9.5 ask whom to write to.
+      COURIER_TOKEN: dev-only-courier-token-at-least-32-characters
       # Through the pooler: every API process opens up to 15 connections (lesson 7.7).
       DATABASE_URL: postgresql+psycopg://atlas:atlas-dev-password@pgbouncer:6432/atlas
       # If the replica isn't running, the API reads from db instead (lesson 7.5).
@@ -361,6 +363,15 @@ services:
     command: ["atlas", "relay"]
     environment: *atlas-environment
     depends_on: *after-migrations
+
+  # Accepts every email and delivers none: read them at http://localhost:8025 (lesson 9.5).
+  #   docker compose --profile mail up -d
+  mailpit:
+    profiles: ["mail"]
+    image: axllent/mailpit:v1.30
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
 
   # ---------- Watching it (lesson 7.8) ----------
 

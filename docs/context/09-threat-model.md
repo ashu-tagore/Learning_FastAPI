@@ -27,10 +27,14 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 | Scripts by the model, and the project's own code | Indirectly, the above | Taking over the worker | A container per script: no network, no root, no secrets, read-only, limits on memory, processes and time (8.4) | `test_sandbox.py` |
 | Issue Briefs | Indirectly, the above | Links, images or commands that harm the reader | Neutralised Markdown; links and commands come from Atlas (8.8) | `test_agent_security.py` |
 | History of a run | Anyone with SQL access as Atlas | Hiding what the agent did | Append-only by trigger (8.8) | `test_agent_security.py` |
+| `/internal/...` (9.5) | Our own services; anyone who reaches the API can try | Collecting email addresses | A token of its own, compared in constant time; an address only for a waiting brief of a person who wants email; nginx doesn't pass `/internal/` on | `test_internal.py` |
 | Model output, in the browser | Indirectly, the above | A script that steals tokens | Text nodes only (6.7), and a content security policy | `test_security.py` |
 | Packages, images, actions | Their maintainers | Malicious or vulnerable versions | Lock file with hashes, pip-audit, Trivy, actions pinned by commit, read-only CI token | CI |
 
 ## Accepted for now
+
+- **Atlas doesn't check that an email address belongs to the person** (9.5). Somebody could sign up with a stranger's address and switch emails on. The stranger would get mail about briefs, with an issue's title in it. Before sending to real mail servers: confirm the address first.
+- **`courier` speaks to the mail server without encryption.** The mail server is a test inbox on the same machine.
 
 - **The agent worker has Docker's socket**, which equals root on the machine (8.4). It takes no requests, and scripts never see the socket. Stronger: rootless Docker, or a machine of its own for sandboxes.
 - **Sandboxes share the host's kernel.** A kernel bug could be a way out. Before running code for strangers as a service: gVisor or a virtual machine per script.
@@ -56,6 +60,7 @@ Deleting it from the code or the history is not enough: assume it was copied. **
 | Database password | `ALTER ROLE atlas PASSWORD '...'`, then the services' settings, `pgbouncer-users.txt` included; for the public site, the GitHub secret and Render's setting | A short restart |
 | Render deploy hook | *Regenerate hook* in the service's settings, then the GitHub secret | Nothing |
 | GitHub token, webhook and OAuth secrets | A new one on GitHub, restart, delete the old one | Nothing |
+| `COURIER_TOKEN` | New value from `openssl rand -hex 32` for the API and for `courier`, restart both | Emails wait until both have it; none is lost |
 | LLM key, S3 keys | A new one at the provider, restart, delete the old one | Nothing |
 
 Then look at the logs for its use since the leak. If the attacker could read the database, users have to be told.

@@ -142,6 +142,54 @@ jobs:
           uv run alembic downgrade -1
           uv run alembic upgrade head
 
+  # The capstone (lesson 9.5). The acceptance tests start the solution as a program and know it
+  # only from the outside, as they know a learner's own.
+  courier:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: courier-test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-retries 15
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      TEST_DATABASE_SERVER: postgresql://postgres:courier-test-password@localhost:5432
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Solution
+        working-directory: courier/solution
+        run: |
+          uv sync --locked
+          uv export --locked --no-dev --format requirements-txt --no-emit-project > "$RUNNER_TEMP/requirements.txt"
+          uvx --from pip-audit==2.10.0 pip-audit -r "$RUNNER_TEMP/requirements.txt" --require-hashes --disable-pip
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy src
+      - name: Acceptance tests
+        working-directory: courier/acceptance
+        run: |
+          uv sync --locked
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy .
+          uv run pytest -v -n 4
+
   # A backup nobody has restored is only a hope (lesson 7.6). Delete data by mistake, then
   # get it back with the same scripts and compose services as a real restore.
   restore-drill:

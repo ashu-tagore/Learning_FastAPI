@@ -33,6 +33,7 @@ flowchart LR
 | Postgres | All durable state, full-text search, vectors (pgvector) | One database keeps the course simpler than adding a vector DB |
 | Scheduler and notifier | `atlas scheduler` queues syncs; `atlas notifier` turns `issue.updated` stream events into notifications | Small loops with one job each; safe to duplicate |
 | Relay | `atlas relay` copies committed events from the table `outbox` to the Redis stream `atlas:events:runs` | An event about our own change must exist exactly when the change does (9.3) |
+| Courier | A separate service with its own database, in `courier/`: reads the run events, asks Atlas for the recipient, sends an email. Only its solution is in the repository; it isn't part of the compose stack | The capstone: built by the learner from a spec (9.5, D56) |
 | Redis | Local queue, search cache, rate limits, the `issue.updated` event stream | Fast shared state between processes |
 | Object storage | Repository snapshots (`snapshots/<repo>/<commit>.tar.gz`), downloaded through presigned links | Large immutable files don't belong in Postgres or pass through the API |
 

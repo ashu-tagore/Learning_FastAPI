@@ -1,0 +1,32 @@
+[project]
+name = "courier"
+version = "0.1.0"
+description = "Emails a person when an Issue Brief waits for them (a solution of lesson 9.5)"
+requires-python = ">=3.13"
+dependencies = [
+    "httpx>=0.28.1",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.16.3",
+    "redis>=8.1.0",
+]
+
+[project.scripts]
+courier = "courier.main:main"
+
+[dependency-groups]
+dev = ["mypy>=2.4.1", "ruff>=0.17.5"]
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+strict = true
+mypy_path = "src"

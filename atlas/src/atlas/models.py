@@ -42,6 +42,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -199,6 +200,8 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(10), default="user", server_default="user")
     # Free text the learner writes about their skills; Part 6 uses it to rank issues.
     skills_profile: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # An email when a brief waits for them (lesson 9.5). Only for people who asked for it.
+    email_when_ready: Mapped[bool] = mapped_column(default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     saved_issues: Mapped[list[Issue]] = relationship(secondary="saved_issues")
