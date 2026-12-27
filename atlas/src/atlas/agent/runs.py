@@ -121,7 +121,10 @@ class RunState:
         return []
 
 
-def create_run(session: Session, user_id: int, issue: Issue, limits: RunLimits) -> AgentRun:
+def create_run(
+    session: Session, user_id: int, issue: Issue, limits: RunLimits, commit: str | None = None
+) -> AgentRun:
+    """`commit` is for evaluations (lesson 8.9); a run normally takes the indexed one."""
     # Locks the user's row: two requests at once would both count two runs and add a third.
     session.execute(select(User.id).where(User.id == user_id).with_for_update())
     unfinished = session.scalar(
@@ -132,7 +135,8 @@ def create_run(session: Session, user_id: int, issue: Issue, limits: RunLimits) 
     if unfinished is not None and unfinished >= MAX_UNFINISHED:
         raise TooManyRuns
 
-    if issue.repo.indexed_commit is None:
+    commit = commit or issue.repo.indexed_commit
+    if commit is None:
         raise NotIndexed
     labels = ", ".join(sorted(label.name for label in issue.labels)) or "none"
     body = issue.body[:BODY_CHARS].strip() or "(no description)"
@@ -143,7 +147,7 @@ def create_run(session: Session, user_id: int, issue: Issue, limits: RunLimits) 
         repo_id=issue.repo_id,
         issue_number=issue.number,
         issue_title=issue.title,
-        commit=issue.repo.indexed_commit,
+        commit=commit,
         max_turns=limits.max_turns,
         token_budget=limits.token_budget,
         max_seconds=limits.max_seconds,

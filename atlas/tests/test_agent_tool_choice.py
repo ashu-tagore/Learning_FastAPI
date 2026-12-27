@@ -9,7 +9,6 @@ from atlas.agent.runs import RunState
 from atlas.agent.tools import MAX_SANDBOX_RUNS, make_tools
 from atlas.llm import Message, ToolCall, tool_result, user
 from atlas.sandbox import as_tar
-from atlas.snapshots import SnapshotStore
 from tests.fake_llm import FakeEmbeddings
 
 
@@ -31,7 +30,7 @@ def test_a_repository_without_an_image_gets_no_sandbox() -> None:
     tools_for = make_tools(
         cast("sessionmaker[Session]", None),
         FakeEmbeddings(),
-        cast(SnapshotStore, snapshots),
+        snapshots.download,
         {"pytorch/ignite": "some-image"},
     )
 
@@ -54,7 +53,7 @@ def test_the_runs_already_made_are_counted_and_the_code_is_the_runs_own() -> Non
     tools_for = make_tools(
         cast("sessionmaker[Session]", None),
         FakeEmbeddings(),
-        cast(SnapshotStore, snapshots),
+        snapshots.download,
         {"pytorch/ignite": "some-image"},
     )
     test = ToolCall("1", "run_tests", {"path": "tests/a.py"})

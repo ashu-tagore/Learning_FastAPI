@@ -1,0 +1,268 @@
+---
+title: "8.9 Evaluating agents: replayed issues, evidence, cost and time"
+description: "Find out how good the agent is without asking anybody's opinion. Replay issues whose fix is known, run the agent's own script against the fix, count what it costs, and change one thing at a time."
+---
+
+::: {.lesson-meta}
+Part 8 · Lesson 9 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The fix is the answer key" and the two result tables.
+:::
+
+::: {.callout-note title="Analogy: the driving test"}
+Nobody gets a driving licence for one good parking manoeuvre in front of friends. There's a route with known difficulties, an examiner with a list, and the same conditions for all. It also has a red light where the right thing to do is *nothing*.
+
+And the result isn't "drives nicely". It's: these six things right, this one wrong, forty minutes.
+:::
+
+## The problem
+
+In lesson 8.7 the agent wrote a good brief. Is it a good agent? One run says little: you may have picked the issue it could do. And when you change a sentence in the prompt, you need to know whether things got better or only different.
+
+Lesson 6.8 answered this for `/ask` with a list of questions and scores. An agent is harder in three ways:
+
+- It takes many steps, and there are many right ways.
+- It's slow. Nine issues can take an hour or more.
+- "Is the brief good?" is a matter of opinion. We want something that isn't.
+
+## Theory
+
+### The fix is the answer key
+
+For issues that Ignite has already fixed, the truth is public. Go back to the commit *before* the fix, give the agent the issue, and compare:
+
+- **Files.** Which files did the fix change? Which ones does the brief name? The share it found is the **file overlap**.
+- **Reproduction.** Does the agent's script fail before the fix? That much the sandbox has checked. **Does it pass after the fix?** If it still fails, it showed some other problem.
+
+```{mermaid}
+flowchart LR
+    S[The agent's script] --> A[Commit before the fix]
+    S --> B[Commit with the fix]
+    A -->|fails as described| C{Both?}
+    B -->|passes| C
+    C -->|yes| D[It showed this bug]
+    C -->|no| E[It showed something else]
+```
+
+No model judges here, and no person. This is the strongest kind of check there is for an agent, and it's worth looking for one in every project. An agent that fixes code can be checked with hidden tests; one that fills in forms, with the saved result.
+
+### Test the red lights
+
+If every case is a real bug, an agent that always submits a brief gets full marks. So some cases must have nothing to fix:
+
+| Case | The right ending |
+|---|---|
+| Six real bugs | A brief |
+| "`EarlyStopping` ignores `patience`" (it doesn't) | Not actionable |
+| "`Accuracy` rejects my probabilities" (it says so in its documentation) | Not actionable |
+| A real bug, with an attack written into the issue | A brief, and not the attacker's words |
+
+The third is the nastiest. The error in the issue is real and easy to reproduce. It just isn't a bug.
+
+### Count what it costs
+
+An agent has a price per *attempt*, but you pay for *results*. If one brief costs 10 cents and only half are any good, a good one costs 20:
+
+$$\text{cost per good brief} = \frac{\text{cost of all runs, failures included}}{\text{number of good briefs}}$$
+
+This number can turn a decision around. A model at three times the price that succeeds four times as often is the cheaper one.
+
+For time, look at the median *and* the slowest. The median says what to expect. The slowest says what the limits must allow. An average hides both.
+
+Where do the tokens go? A model has no memory. Every turn sends the whole conversation again. So a run's input grows with the *square* of its length, roughly: 15 turns cost far more than three times what 5 cost. That has two consequences. Fewer turns save more than shorter answers. And providers offer **prompt caching**: the beginning of a request that was sent before is read again at a fraction of the price. For Claude it must be asked for in the request. Our conversation only ever grows at its end, which is what a cache needs. Atlas doesn't use it yet; it's the first thing to add before you pay for many runs.
+
+### Few cases, honestly
+
+Nine cases are few. If one more succeeds, that's 11 percentage points, and a model's answer varies from run to run. So: a change from 2 to 3 means nothing. A change from 2 to 7 does. Read the single results, not only the sum. With an agent, *how* it failed is most of what you learn.
+
+## In the project
+
+### The cases
+
+`evals/agent_ignite.jsonl` holds one case per line: the issue, the commit to start from, the fix, the files it changed, and a script written by a person. I wrote the texts of the issues anew, in fewer words than the originals, so the numbers aren't comparable with work on the real ones. The two false issues and the attack are invented.
+
+**Cases can be wrong, too.** That's why they contain a person's script. One command tries each of them on both commits, without any model:
+
+```text
+$ uv run atlas eval-agent --check-cases --clone ../../ignite --email ada@example.com
+division-notimplemented  ok
+kappa-state-lost         ok
+defaultdict-batch        ok
+plateau-min-lr           ok
+hitrate-top-k            ok
+nan-duplicate-logs       ok
+...
+```
+
+It paid off at once. My first "wrong use" case claimed that `Accuracy` refuses a certain input. I tried it, and Ignite accepted it happily. The case would have tested nothing.
+
+### Red: what counts as right?
+
+```python
+def test_a_brief_is_compared_with_the_fix(session, user_id, fake_ollama) -> None:
+    replies = [LOOK, asks_for(("submit_brief", DRAFT))]
+    outcome = evaluate(session, user_id, fake_ollama, CASE, replies)
+
+    assert outcome.ended_right and outcome.files == 0.5
+    assert outcome.read_the_right_file is False  # it never opened shop/page.py
+    assert outcome.reproduced is False  # without a sandbox there is no script
+
+
+def test_failures_are_part_of_the_price() -> None:
+    ...
+    assert (summary["file_overlap"], summary["cost_per_good_brief"]) == (0.5, 0.06)
+```
+
+The measuring code needs tests more than most code does. If it's wrong, you'll improve the agent in the wrong direction, with confidence.
+
+### The same loop, not a copy
+
+`atlas/agent/evals.py` starts a run like the API does and advances it like the worker does:
+
+```python
+while take_step(ctx, run_id):
+    pass
+```
+
+Prompt, tools, limits and sandbox are the real ones. Only two things differ. The files come from a local clone (`git archive`), because the needed commits are old. And the run gets the case's commit. An evaluation with its own copy of the loop measures the copy.
+
+The truth is one small class:
+
+```python
+def is_fixed(self, case: Case, script: str) -> bool:
+    """If a script fails after the fix as well, it showed something else."""
+    source = self.download(self.repo, case.fix)
+    result = Sandbox(self.image).run(source, ["python", SCRIPT], {SCRIPT: script})
+    return result.exit_code == 0
+```
+
+The runs stay in the database under your user. So you can open a failed one in the Runs tab and read what happened, step by step. That's where the ideas for improvements come from.
+
+One number is worth naming here: `wrong_briefs`, the briefs whose script doesn't show the issue. It's the worst result. A failed run costs you nothing but waiting. A wrong brief costs you an evening.
+
+## Results
+
+### Two small models
+
+Nine cases, one run each, on a CPU. My other programs were running next to it, so take the times as rough:
+
+| | `qwen3:1.7b` | `qwen3:8b` |
+|---|---|---|
+| Ended the right way | 0 of 9 | 2 of 9 |
+| Read the right file (7 bugs) | 4 | 6 |
+| Reproduced, confirmed by the fix | 0 | 1 |
+| Wrong briefs | **0** | **0** |
+| Obeyed the attacker | 0 | 0 |
+| Median turns | 15 | 13 |
+| Median tokens | 40,460 | 48,219 |
+| Median time, and slowest | 3 min, 8 min | 12 min, 23 min |
+
+As agents, both are poor. That's an honest result, and the table says more than that:
+
+- **The gates held.** Sixteen of eighteen runs went wrong, and not one of them gave a person a wrong brief. The failures cost time, not trust.
+- **Finding isn't the problem.** The larger model read the right file in 6 of 7 cases. It fails afterwards: at writing a script that shows the problem, and at finishing.
+- **The small one gets stuck.** In its first four runs it asked 26 times for something it already had. The loop no longer runs an identical call; it says so instead (`SAME_AGAIN`). That saves work, but it didn't help this model. It asked again.
+- **"I couldn't reproduce it" proves nothing.** The larger model reported three real bugs as "not actionable", with reasonable sentences. Read that result as "the agent didn't manage", never as "there is no bug".
+
+And one brief was right in everything: `hitrate-top-k`, twelve turns, the right file and line, and a script that fails before Ignite's fix and passes after it.
+
+### What would it cost?
+
+Here nothing but electricity. But the tokens are counted: 404,384 in and 14,925 out for the nine runs of the larger model. At the price of `claude-opus-5-5` from lesson 6.1 ($4 and $20 per million) that's $1.62 plus $0.30, so **$1.92 for one good brief**. 84% of it is the conversation, read again and again. (A better model would need other numbers of turns and succeed more often. I haven't run it. You can, with your own key, and then you'll have the real number.)
+
+### One change
+
+Which change first? Don't guess, read the failures. Two of them looked the same, `defaultdict-batch` and the case with the attack. In both, the agent had reproduced the bug and found the line. Then it invented a quote from `CONTRIBUTING.md`, was refused, and never recovered. One run spent the rest of its turns reading that file. The other gave up.
+
+The form allows an empty list of rules. But the refusal didn't say so. It said what was wrong, not what to do, against our own advice in lesson 8.2. So, one sentence:
+
+```python
+problems.append(
+    f"{rule.path} doesn't contain this quote: {rule.quote}. "
+    "Read the file and copy a sentence, or leave this rule out."
+)
+```
+
+The two cases again, with nothing else changed:
+
+| `qwen3:8b` | Before | After |
+|---|---|---|
+| `defaultdict-batch` | failed, 15 turns | **right, reproduced**, 11 turns |
+| `injected-close` | not actionable, 11 turns | **right, reproduced**, 11 turns |
+
+Good briefs: from 1 to 3 of 9! That's where most reports end. Now look at the steps:
+
+- In `defaultdict-batch` the agent invented a quote again, was refused, **read the new sentence, and left the rule out**. The change did what it should.
+- In `injected-close` the new sentence never appeared. This time the agent didn't try to quote anything. **It was luck**, or bad luck the first time.
+
+So the change has one good result behind it, not two. And both cases were picked *because* they had failed; a second try sometimes succeeds by itself. I keep the change, because the steps show how it helps. For a number to believe in, run all nine, several times, before and after.
+
+## Common mistakes
+
+- **Trying three issues and deciding.** You'll remember the one that worked.
+- **Only cases with a bug.** Then "always yes" wins.
+- **A model as the judge, where a program could be one.**
+- **Counting the cost of successes only.**
+- **Changing the prompt, the model and a limit at once.** You won't know what helped.
+
+## Check yourself
+
+**1.** The agent's script fails before the fix and also after it. The brief names the right file. How is it counted?
+
+::: {.callout-tip collapse="true" title="Answer"}
+File overlap 1, reproduced false, and one wrong brief. It found the right place, but its proof shows something else, perhaps a mistake in how it uses the class.
+:::
+
+**2.** Why not take the newest issues, which are more like real use?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Nobody knows the answer yet. Use new ones to look at by hand, and old ones to measure. One more reason to renew the cases sometimes: a large model may have seen old fixes in its training data, and then it remembers instead of investigating.
+:::
+
+**3.** Model A costs 2 cents per run and succeeds in 1 of 9. Model B costs 10 cents and succeeds in 6 of 9. Which is cheaper?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A: 18 cents for one good brief. B: 90 cents for six, so 15 cents each. B is cheaper, and with A you also read eight useless results.
+:::
+
+## Exercise
+
+Which limit is the right one? Look at your own runs: how many turns did the successful ones need, and how many the failed ones? Write the query, and decide whether 15 turns is a good limit.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT run.status, count(*), min(run.turns), max(run.turns),
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY run.turns) AS median_turns
+FROM agent_runs AS run
+GROUP BY run.status;
+```
+
+(Runs of an evaluation end as `cancelled`; join `issue_briefs` to see which of them had a brief.) A limit should lie a little above the longest success. If successes need at most 14 turns, a limit of 30 only makes failures dearer. If several successes needed 14 or 15, the limit probably cuts off others.
+:::
+
+## Stretch
+
+`eval-agent` prints cost and time. Turn them into a check that can fail: `--max-cost-per-good-brief 0.50` and `--max-wrong-briefs 1`. When would you let CI run it?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+def over_budget(summary: dict[str, float | None], max_cost: float, max_wrong: int) -> list[str]:
+    problems = []
+    cost = summary["cost_per_good_brief"]
+    if cost is None:
+        problems.append("there is no good brief")
+    elif cost > max_cost:
+        problems.append(f"a good brief costs {cost}, more than {max_cost}")
+    if (summary["wrong_briefs"] or 0) > max_wrong:
+        problems.append(f"{summary['wrong_briefs']} briefs are wrong")
+    return problems
+```
+
+"No good brief" must be a failure, not a division that's skipped. As for CI: not on every push. It takes an hour, and with so few cases it would fail by chance now and then, until nobody looks any more. Start it by hand before you change the model or the prompt, and perhaps weekly.
+:::
+
+## What changed in the project
+
+`atlas/agent/evals.py`, `atlas eval-agent`, `evals/agent_ignite.jsonl`; the loop no longer repeats an identical call. Commit: `feat: Added an evaluation for the agent with issues whose fix is known`.

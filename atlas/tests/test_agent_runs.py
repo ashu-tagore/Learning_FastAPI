@@ -161,6 +161,19 @@ def test_a_model_that_only_talks_is_reminded_and_then_given_up(
     assert run.reason == "The model stopped without a brief."
 
 
+def test_asking_for_the_same_again_is_not_done_twice(
+    ctx: AgentContext, session: Session, fake_ollama: FakeOllama, boxes: Boxes
+) -> None:
+    red, blue = asks_for(("look", {"box": "red"})), asks_for(("look", {"box": "blue"}))
+    fake_ollama.replies += [red, blue, red, FINISH]
+    run_id = start_run(session)
+    work(ctx, GO_ON, stop_when_idle=True)
+
+    assert boxes.opened == ["red", "blue"]
+    third_look = run_now(session, run_id).steps[6]
+    assert third_look.is_error and "exactly this before" in third_look.content
+
+
 def test_another_worker_goes_on_where_the_first_one_stopped(
     ctx: AgentContext, session: Session, fake_ollama: FakeOllama, boxes: Boxes
 ) -> None:

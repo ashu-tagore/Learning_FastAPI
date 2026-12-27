@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D51. Agents are evaluated against fixes, by hand (2026-12-27)
+**Decision:** `atlas eval-agent` replays issues at the commit before their fix. A reproduction counts if it fails before the fix and passes after it. Two cases have nothing to fix, and one contains an attack. It is started by a person, before a change of model or prompt, not by CI.
+**Why:** no opinion is needed, neither a model's nor a person's. A run takes minutes per case, and with nine cases a threshold in CI would fail by chance.
+**Rejected:** a model as judge of briefs (lesson 6.8 showed how weak ours is); new issues (nobody knows the answer yet).
+
 ### D50. Against prompt injection: rules in code, prompts second (2026-12-27)
 **Decision:** we assume that the model obeys an attacker. An exact list of tools is tested, none has a way out, a run can't end before it has read code and run a script, no text by the model may contain a web address, and briefs are neutralised Markdown. Issues also stand between tags in prompts.
 **Why:** measured with an attack in an issue: tags and a warning stopped it in the fit score with `qwen3:8b` (0 of 5 obeyed), not with `qwen3:1.7b` (10 of 10), and not at all in the agent (4 of 4, with or without them).

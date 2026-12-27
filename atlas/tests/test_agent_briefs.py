@@ -3,7 +3,7 @@
 import copy
 import gzip
 import threading
-from typing import Any, cast
+from typing import Any
 
 import httpx
 import pytest
@@ -23,7 +23,6 @@ from atlas.llm import Message, ToolCall, tool_result, user
 from atlas.llm.ollama import OllamaChat
 from atlas.models import AgentRun, Approval, Issue, IssueBrief, Repo, User
 from atlas.sandbox import as_tar
-from atlas.snapshots import SnapshotStore
 from tests.conftest import sign_up
 from tests.fake_llm import FakeEmbeddings, FakeOllama, asks_for
 
@@ -69,7 +68,10 @@ def changed(**changes: Any) -> dict[str, Any]:
         ({"code": [{**DRAFT["code"][0], "path": "shop/basket.py"}]}, "no file shop/basket.py"),
         ({"code": [{**DRAFT["code"][0], "end_line": 40}]}, "has 2 lines, not 1-40"),
         ({"code": [{**DRAFT["code"][0], "start_line": 2, "end_line": 1}]}, "not 2-1"),
-        ({"conventions": [{"path": "AGENTS.md", "quote": "Always write docs."}]}, "this quote"),
+        (
+            {"conventions": [{"path": "AGENTS.md", "quote": "Always write docs."}]},
+            "leave this rule out",
+        ),
         ({"conventions": [{"path": "RULES.md", "quote": "Extend existing"}]}, "no file RULES.md"),
         ({"test_file": "tests/test_basket.py"}, "no test file tests/test_basket.py"),
         ({"approach": ["```python\nreturn 0\n```"]}, "The person writes the code"),
@@ -132,7 +134,7 @@ class OneSnapshot:
 
 def make_context(session: Session, fake_ollama: FakeOllama, images: dict[str, str]) -> AgentContext:
     factory = sessionmaker(bind=session.connection(), join_transaction_mode="create_savepoint")
-    tools = make_tools(factory, FakeEmbeddings(), cast(SnapshotStore, OneSnapshot()), images)
+    tools = make_tools(factory, FakeEmbeddings(), OneSnapshot().download, images)
     return AgentContext(factory, OllamaChat("fake", transport=fake_ollama.transport()), tools)
 
 
@@ -180,6 +182,22 @@ def test_a_project_with_a_sandbox_needs_a_reproduction(
     session.expire_all()
     brief = session.scalars(select(IssueBrief)).one()
     assert (brief.script, brief.output) == (SCRIPT, SHOWN)
+
+
+def test_an_ending_that_was_refused_may_be_tried_again(
+    session: Session, fake_ollama: FakeOllama
+) -> None:
+    run_id = start_run(session, "ada@example.com")
+    report = {"reason": "The documentation says that an empty cart has no average."}
+    ending = asks_for(("report_not_actionable", report))
+    look = asks_for(("read_file", {"path": "AGENTS.md", "start_line": 1, "end_line": 9}))
+    fake_ollama.replies += [ending, look, ending]
+
+    work(make_context(session, fake_ollama, {}), threading.Event(), stop_when_idle=True)
+
+    session.expire_all()
+    run = session.get_one(AgentRun, run_id)
+    assert (run.status, run.reason, run.turns) == ("not_actionable", report["reason"], 3)
 
 
 # ---------- Over HTTP ----------

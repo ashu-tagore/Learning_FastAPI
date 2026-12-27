@@ -36,6 +36,7 @@ import re
 import sys
 import textwrap
 import time
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -47,6 +48,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from atlas import answer, digest, evals, fit, issue_cache, storage, worker
+from atlas.agent import evals as agent_evals
 from atlas.agent import loop
 from atlas.agent.briefs import as_markdown
 from atlas.agent.codebase import Codebase, ProjectFiles
@@ -198,6 +200,17 @@ def build_parser() -> argparse.ArgumentParser:
     eval_parser.add_argument("--thresholds", type=Path, help="fail if a score is below these")
     eval_parser.add_argument("--hand-grades", type=Path, help="check the judge against these")
     eval_parser.add_argument("--report", type=Path, help="write every result here, as JSON")
+
+    cases_parser = commands.add_parser(
+        "eval-agent", help="let the agent work on issues whose answer is known (lesson 8.9)"
+    )
+    cases_parser.add_argument("--cases", type=Path, default=Path("../evals/agent_ignite.jsonl"))
+    cases_parser.add_argument("--only", nargs="+", default=[], help="ids of cases to run")
+    cases_parser.add_argument("--clone", type=Path, required=True, help="the project")
+    cases_parser.add_argument("--email", required=True, help="whose runs they are")
+    cases_parser.add_argument("--repo", default=DEFAULT_REPO)
+    cases_parser.add_argument("--check-cases", action="store_true", help="are the cases right?")
+    cases_parser.add_argument("--report", type=Path, help="write every result here, as JSON")
 
     retention_parser = commands.add_parser(
         "retention", help="delete personal data that has outlived its purpose"
@@ -659,7 +672,7 @@ def agent_context(settings: Settings) -> AgentContext | None:
         make_tools(
             factory,
             embedder,
-            SnapshotStore(make_s3_client(settings), settings.snapshot_bucket),
+            SnapshotStore(make_s3_client(settings), settings.snapshot_bucket).download,
             settings.sandbox_images,
         ),
     )
@@ -826,6 +839,56 @@ def run_eval(args: argparse.Namespace) -> int:
     for problem in problems:
         print(f"FAIL {problem}", file=sys.stderr)
     return 1 if problems else 0
+
+
+def run_agent_eval(args: argparse.Namespace) -> int:
+    settings = Settings()
+    ctx = agent_context(settings)
+    if ctx is None:
+        return 1
+    cases = agent_evals.load_cases(args.cases)
+    if args.only:
+        cases = [case for case in cases if case.id in args.only]
+    download = agent_evals.archive_from(args.clone)
+    truth = agent_evals.Truth(download, args.repo, settings.sandbox_images[args.repo])
+    if args.check_cases:
+        problems = {case.id: truth.problem_with(case) for case in cases}
+        for case_id, problem in problems.items():
+            print(f"{case_id:<24} {problem or 'ok'}")
+        return 1 if any(problems.values()) else 0
+
+    embedder = make_embeddings(settings)
+    ctx = replace(
+        ctx, tools_for=make_tools(ctx.session_factory, embedder, download, settings.sandbox_images)
+    )
+    limits = RunLimits(
+        settings.agent_max_turns, settings.agent_token_budget, settings.agent_max_minutes * 60
+    )
+    with ctx.session_factory() as session:
+        user_id = session.scalar(select(User.id).where(User.email == args.email.lower()))
+    if user_id is None:
+        print("atlas: no such user", file=sys.stderr)
+        return 1
+
+    outcomes = []
+    for case in cases:
+        outcome = agent_evals.run_case(ctx, case, user_id, limits, truth)
+        outcomes.append(outcome)
+        right = "right" if outcome.ended_right else "WRONG"
+        print(
+            f"{case.id:<24} {right}  {outcome.status:<17} files {outcome.files}"
+            f"  reproduced {outcome.reproduced}  {outcome.turns} turns"
+            f"  {outcome.tokens:,} tokens  {outcome.seconds:.0f} s",
+            flush=True,
+        )
+        # After every case: an hour of work shouldn't be lost with the last one.
+        summary = agent_evals.summarize(outcomes)
+        if args.report is not None:
+            report = {"summary": summary, "outcomes": [asdict(outcome) for outcome in outcomes]}
+            args.report.write_text(json.dumps(report, indent=2) + "\n")
+    for name, value in summary.items():
+        print(f"{name:<20} {value}")
+    return 0
 
 
 def stream_to_stdout(chat: ChatProvider, request: ChatRequest) -> ChatResult:
@@ -1039,6 +1102,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return run_mcp(args)
     if args.command == "sandbox":
         return run_sandbox(args)
+    if args.command == "eval-agent":
+        return run_agent_eval(args)
     if args.command == "eval":
         return run_eval(args)
     return run_issue_stats(args)

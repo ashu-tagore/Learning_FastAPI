@@ -113,6 +113,11 @@ class Workbench:
             raise ToolError("No sandbox runs are left. Finish with what you know.")
 
 
+def package_of(repo: str) -> str:
+    """The name a project's code is imported by: "pytorch/ignite" is ignite, "a/my-tool" my_tool."""
+    return repo.split("/")[1].replace("-", "_")
+
+
 def problem_with(script: str, package: str) -> str | None:
     """What is wrong with a script before it runs: does it use the project, honestly?"""
     try:

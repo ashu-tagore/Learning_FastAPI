@@ -61,6 +61,7 @@ cd atlas && uv run atlas sandbox script.py --repo pytorch/ignite  # run a script
 cd atlas && uv run atlas mcp --repo pytorch/ignite            # the same tools for other agents, over stdin and stdout (8.2)
 cd atlas && uv run atlas eval --thresholds ../evals/thresholds.json --hand-grades ../evals/hand_grades.jsonl  # evaluation (6.8); --retrieval-only takes seconds
 cd atlas && uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
+cd atlas && uv run atlas eval-agent --clone <ignite clone> --email ada@example.com --report report.json  # agent evals, minutes per case (8.9); --check-cases tries the cases without a model
 python3 course/_tools/generate_part_pages.py               # after editing 04-curriculum.md or adding a lesson
 quarto preview course                                      # course site locally (Quarto 1.6.42, as in CI)
 ```

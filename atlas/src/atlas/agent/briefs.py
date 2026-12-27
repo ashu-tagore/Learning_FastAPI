@@ -101,7 +101,10 @@ def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:
         if text is None:
             problems.append(f"There is no file {rule.path}.")
         elif not is_quoted(rule.quote, text):
-            problems.append(f"{rule.path} doesn't contain this quote: {rule.quote}")
+            problems.append(
+                f"{rule.path} doesn't contain this quote: {rule.quote}. "
+                "Read the file and copy a sentence, or leave this rule out."
+            )
     if files.read(draft.test_file) is None:
         problems.append(f"There is no test file {draft.test_file}.")
     prose = [draft.summary, draft.why_actionable, *draft.approach, *draft.open_questions]

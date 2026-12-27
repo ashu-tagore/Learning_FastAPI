@@ -29,7 +29,7 @@ from atlas.agent.runs import (
     retry_later,
 )
 from atlas.agent.toolbox import ToolBox
-from atlas.llm import ChatProvider, ChatRequest, ToolCall, user
+from atlas.llm import ChatProvider, ChatRequest, ToolCall, tool_result, user
 from atlas.models import IssueBrief
 
 logger = logging.getLogger("atlas.agent")
@@ -49,6 +49,9 @@ that. Only the two finishing tools end your work; don't answer in plain text."""
 
 REMINDER = """Your work isn't finished yet. Go on with the tools, or finish it with submit_brief
 or report_not_actionable."""
+
+SAME_AGAIN = """You did exactly this before, and the answer above would be the same. Read it
+again, then change something."""
 
 # Claude thinks inside this limit too, so it is far more than an answer needs.
 MAX_TOKENS = 4096
@@ -130,13 +133,25 @@ def take_step(ctx: AgentContext, run_id: int) -> bool:
 
 def _run_a_tool(ctx: AgentContext, state: RunState, call: ToolCall) -> bool:
     started = time.monotonic()
-    result = ctx.tools_for(state).run(call)
+    if was_answered(state, call):
+        result = tool_result(call, SAME_AGAIN, is_error=True)
+    else:
+        result = ctx.tools_for(state).run(call)
     is_the_end = call.name in ENDINGS and not result.is_error
     with ctx.session_factory() as session, session.begin():
         add_step(session, state, result, time.monotonic() - started)
         if is_the_end:
             end_run(session, state, call)
     return not is_the_end
+
+
+def was_answered(state: RunState, call: ToolCall) -> bool:
+    """Whether the model asks for exactly what it already got. Looking and running give the
+    same answer again. An ending is different: it may be accepted now."""
+    if call.name in ENDINGS:
+        return False
+    answered = [message.answers for message in state.conversation if message.answers]
+    return any((old.name, old.arguments) == (call.name, call.arguments) for old in answered)
 
 
 def end_run(session: Session, state: RunState, call: ToolCall) -> None:

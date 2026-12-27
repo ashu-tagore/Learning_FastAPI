@@ -126,6 +126,7 @@ website:
           - part-8-atlas-agents/06-the-reproduction-loop.qmd
           - part-8-atlas-agents/07-human-in-the-loop-and-the-issue-brief.qmd
           - part-8-atlas-agents/08-security-for-agents.qmd
+          - part-8-atlas-agents/09-evaluating-agents.qmd
       - section: "Part 9: Scale and career"
         href: part-9-scale-and-career/index.qmd
         contents:
