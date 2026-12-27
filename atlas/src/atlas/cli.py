@@ -896,6 +896,9 @@ def run_agent_eval(args: argparse.Namespace) -> int:
     cases = [case for case in cases if case.split == args.split]
     if args.only:
         cases = [case for case in cases if case.id in args.only]
+    if not cases:
+        print(f"atlas: no such case in the half {args.split}", file=sys.stderr)
+        return 1
     embedder = make_embeddings(settings)
     ctx = replace(
         ctx, tools_for=make_tools(ctx.session_factory, embedder, download, settings.sandbox_images)
