@@ -16,6 +16,7 @@ from atlas.agent.experiments import (
     compare,
     likely_range,
     merge,
+    misleads_nobody,
     open_report,
     read_report,
     setup_of,
@@ -23,8 +24,9 @@ from atlas.agent.experiments import (
     write_report,
 )
 from atlas.agent.loop import take_step
-from atlas.agent.runs import RunLimits, change_status, claim_run, copy_run, load_run
+from atlas.agent.runs import RunLimits, add_step, change_status, claim_run, copy_run, load_run
 from atlas.agent.workbench import REPRODUCED
+from atlas.llm import Message, ToolCall, tool_result
 from atlas.llm.ollama import OllamaChat
 from atlas.models import AgentRun, LlmCall, RunStep
 from tests.fake_llm import FakeOllama, asks_for
@@ -168,11 +170,14 @@ def test_results_of_two_versions_are_never_mixed(tmp_path: Path) -> None:
 
 def test_a_setup_names_everything_that_changes_a_result() -> None:
     small, large = OllamaChat("small"), OllamaChat("large")
+    thinking = OllamaChat("small", think=True)
     setup = setup_of(small, RunLimits())
 
     assert setup == setup_of(small, RunLimits())
     assert setup != setup_of(large, RunLimits())
     assert setup != setup_of(small, RunLimits(max_turns=20))
+    assert setup != setup_of(thinking, RunLimits())
+    assert setup != setup_of(small, RunLimits(), phases=True)
     assert len(setup["agent"]) == 12
 
 
@@ -198,6 +203,17 @@ def test_versions_are_compared_case_by_case() -> None:
 
     assert (result.better, result.worse, result.same) == (["a", "b"], ["c"], ["d"])
     assert result.by_luck == 1.0
+
+
+def test_wrong_briefs_are_compared_in_the_same_way() -> None:
+    """A model may find more and be wrong more often, too (lesson 10.7)."""
+    wrong = {"ended_right": True, "reproduced": False}
+    before = [outcome(case="a"), outcome(case="b", **wrong), outcome(case="c")]
+    after = [outcome(case="a", **wrong), outcome(case="b", **wrong), outcome(case="c")]
+
+    result = compare(before, after, misleads_nobody)
+
+    assert (result.better, result.worse, result.same) == ([], ["a"], ["b", "c"])
 
 
 def test_one_sided_changes_are_hard_to_get_by_luck() -> None:
@@ -228,6 +244,7 @@ def test_reports_can_be_added_up_and_compared_on_the_command_line(
 
     printed = capsys.readouterr().out
     assert "good runs: 100%" in printed and "better: a\n" in printed
+    assert "more wrong briefs: none (luck: 100%)" in printed
     assert len(read_report(paths["sum"]).outcomes) == 4
 
 
@@ -263,6 +280,24 @@ def test_a_copy_has_the_first_steps_and_leaves_the_original_alone(
     assert copy.conversation == before.conversation[:3]
     assert (copy.status, copy.turns, copy.tokens_used) == ("queued", 1, 49)
     assert session.get_one(AgentRun, old_id).status == "not_actionable"
+
+
+def test_a_copy_has_only_the_time_that_its_original_had_left(
+    session: Session, fake_ollama: FakeOllama
+) -> None:
+    call = ToolCall("1", "read_file", {"path": "shop/cart.py"})
+    asked = Message("assistant", "", tool_calls=(call,))
+    old_id = start_run(session, "ada@example.com")
+    claim_run(session, old_id)
+    for message, seconds in [(asked, 40), (tool_result(call, "code"), 5), (asked, 60)]:
+        state = load_run(session, old_id)
+        assert state is not None
+        add_step(session, state, message, seconds)
+    change_status(session, old_id, "failed")
+
+    new_id = copy_run(session, old_id, before_step=3)
+
+    assert session.get_one(AgentRun, new_id).seconds_used == pytest.approx(45, abs=1)
 
 
 @pytest.mark.parametrize("step", [0, 2, 99])

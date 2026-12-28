@@ -25,6 +25,9 @@ SEARCH_RESULTS = 8
 # long file is paid for many times.
 MAX_LINES = 120
 TESTS_SHOWN = 5
+# What the next phase gets to read of a place: a few lines alone explain nothing.
+LINES_AROUND = 20
+TEST_LINES = 60
 
 
 class SearchCodebase(BaseModel):
@@ -58,6 +61,17 @@ class FindTests(BaseModel):
     path: str = Field(
         max_length=300, description="A source file, for example ignite/metrics/accuracy.py"
     )
+
+
+class FoundCode(BaseModel):
+    """Name the one place that the issue is about, after you have read it. This ends the
+    search."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(max_length=300, description="For example ignite/engine/engine.py")
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
 
 
 @dataclass(frozen=True)
@@ -138,24 +152,49 @@ class Codebase:
         )
         return f"{wanted.path}, lines {wanted.start_line}-{last} of {len(lines)}\n{shown}"
 
+    def found(self, place: FoundCode) -> str:
+        """The place with the lines around it, and how the closest test file begins: its
+        imports and first tests show how this code is called (lesson 10.6)."""
+        around = ReadFile(
+            path=place.path,
+            start_line=max(1, place.start_line - LINES_AROUND),
+            end_line=place.end_line + LINES_AROUND,
+        )
+        code = self.read(around)
+        closest = self.closest_tests(place.path)
+        if not closest:
+            return code
+        test = self.read(ReadFile(path=closest[0][0], start_line=1, end_line=TEST_LINES))
+        return f"{code}\n\nHow its tests use it:\n\n{test}"
+
     def find_tests(self, wanted: FindTests) -> str:
         if self.files.read(wanted.path) is None:
             raise ToolError(
                 f"There is no file {wanted.path}. Use a path that search_codebase returned."
             )
-        folder, _, file_name = wanted.path.rpartition("/")
-        name = file_name.removesuffix(".py")
+        found = self.closest_tests(wanted.path)
+        if not found:
+            return f"No test file mentions {module_name(wanted.path)}."
+        name = module_name(wanted.path)
+        return "\n".join(f"{path}, mentions {name} {times} times" for path, times in found)
+
+    def closest_tests(self, path: str) -> list[tuple[str, int]]:
+        """Test files that cover a source file, and how often each one names it."""
+        folder = path.rpartition("/")[0]
+        name = module_name(path)
         # "accuracy" should also find the class Accuracy, but not "inaccuracy".
         word = re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE)
         found = []
-        for path, text in self.files.test_files().items():
+        for test_path, text in self.files.test_files().items():
             mentions = len(word.findall(text))
-            has_its_name = path.endswith(f"/test_{name}.py")
-            is_its_twin = path == f"tests/{folder}/test_{name}.py"
+            has_its_name = test_path.endswith(f"/test_{name}.py")
+            is_its_twin = test_path == f"tests/{folder}/test_{name}.py"
             if mentions or has_its_name:
                 closeness = (is_its_twin, has_its_name, mentions)
-                found.append((closeness, f"{path}, mentions {name} {mentions} times"))
-        if not found:
-            return f"No test file mentions {name}."
+                found.append((closeness, test_path, mentions))
         closest = sorted(found, reverse=True)[:TESTS_SHOWN]
-        return "\n".join(line for _, line in closest)
+        return [(test_path, mentions) for _, test_path, mentions in closest]
+
+
+def module_name(path: str) -> str:
+    return path.rpartition("/")[2].removesuffix(".py")

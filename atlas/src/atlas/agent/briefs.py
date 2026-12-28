@@ -16,6 +16,7 @@ from atlas.agent.runs import RunState
 from atlas.agent.toolbox import ToolError
 from atlas.agent.workbench import REPRODUCED
 from atlas.answer import github_url
+from atlas.llm import Message
 from atlas.models import AgentRun, Approval, IssueBrief
 from atlas.untrusted import fenced, has_address, plain
 
@@ -80,9 +81,9 @@ class Reproduction:
     output: str
 
 
-def reproduction_of(run: RunState) -> Reproduction | None:
-    """The newest script of this run that failed as described, by the sandbox's judgment."""
-    for message in reversed(run.conversation):
+def reproduction_in(conversation: list[Message]) -> Reproduction | None:
+    """The newest script here that failed as described, by the sandbox's judgment."""
+    for message in reversed(conversation):
         if message.answers is None or not message.content.startswith(REPRODUCED):
             continue
         if message.answers.name == "run_in_sandbox":

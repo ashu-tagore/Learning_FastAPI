@@ -1,5 +1,7 @@
 """The provider interface: Ollama and Claude behind the same neutral types (lesson 6.2)."""
 
+import json
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
@@ -11,6 +13,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from atlas.agent.briefs import BriefDraft
+from atlas.config import Settings
 from atlas.llm import (
     ChatRequest,
     ChatResult,
@@ -22,7 +26,7 @@ from atlas.llm import (
     tool_result,
     user,
 )
-from atlas.llm.calls import cost_usd, record
+from atlas.llm.calls import cost_usd, make_chat, record
 from atlas.llm.claude import ClaudeChat
 from atlas.llm.ollama import OllamaChat
 from atlas.models import LlmCall
@@ -67,6 +71,19 @@ def test_ollama_answer_comes_back_in_atlas_types(
     sent = ollama.requests[0]
     assert sent["messages"][0] == {"role": "system", "content": "Be brief."}
     assert sent["options"]["num_predict"] == 1024
+
+
+@pytest.mark.parametrize("think", [False, True])
+def test_a_local_model_thinks_only_when_asked_to(ollama: FakeOllama, think: bool) -> None:
+    settings = Settings(chat_think=True) if think else Settings()
+    ollama.replies.append("It runs the training loop.")
+    chat = make_chat(settings)
+    assert isinstance(chat, OllamaChat)
+    chat.client = httpx.Client(base_url="http://ollama", transport=ollama.transport())
+
+    chat.complete(request())
+
+    assert ollama.requests[0]["think"] is think
 
 
 def test_a_cut_off_answer_says_so(local_chat: OllamaChat, ollama: FakeOllama) -> None:
@@ -205,6 +222,14 @@ def test_cost_comes_from_the_price_list() -> None:
     assert cost_usd(result("anthropic", "claude-model-from-the-future")) is None
 
 
+def test_cached_tokens_have_their_own_prices() -> None:
+    call = replace(
+        result("anthropic", "claude-opus-5-5"), cache_read_tokens=1000, cache_write_tokens=100
+    )
+    # 100 tokens at $4, 100 stored at $5, 1,000 read from the cache at $0.20, 300 out at $20.
+    assert cost_usd(call) == Decimal("0.007100")
+
+
 def test_calls_are_recorded(session: Session) -> None:
     record(session, result("anthropic", "claude-opus-5-5"))
     session.flush()
@@ -240,6 +265,25 @@ class ReadLines(BaseModel):
 
 
 READ_LINES = ToolSpec("read_lines", "Read lines of a file.", ReadLines)
+
+
+def test_ollama_gets_the_nested_parts_of_a_form_written_out(
+    local_chat: OllamaChat, ollama: FakeOllama
+) -> None:
+    """Gemma's template drops "$defs", so a reference to it leads nowhere (lesson 10.7)."""
+    form = ToolSpec("submit_brief", "Finish.", BriefDraft)
+    ollama.replies.append("Done.")
+
+    local_chat.complete(request(tools=(form,)))
+
+    parameters = ollama.requests[-1]["tools"][0]["function"]["parameters"]
+    assert "$" not in json.dumps(parameters)
+    assert parameters["properties"]["code"]["items"]["required"] == [
+        "path",
+        "start_line",
+        "end_line",
+        "why",
+    ]
 
 
 def test_ollama_is_given_the_tools_and_room_for_their_results(
@@ -318,6 +362,31 @@ def test_claude_gets_strict_tools_and_its_own_words_back_unchanged() -> None:
         ("toolu_1", False),
         ("toolu_2", True),
     ]
+
+
+def test_claude_stores_an_agents_prompt_and_reports_what_the_cache_did() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def respond(body: dict[str, Any], http: httpx2.Request) -> httpx2.Response:
+        seen.append(body)
+        message = claude_message("Empty.")
+        message["usage"] = {
+            "input_tokens": 100,
+            "cache_read_input_tokens": 9000,
+            "cache_creation_input_tokens": 900,
+            "output_tokens": 300,
+        }
+        return httpx2.Response(200, json=message)
+
+    chat = claude(respond)
+    chat.complete(request())
+    reply = chat.complete(request(tools=(READ_LINES,)))
+
+    assert "cache_control" not in seen[0]  # asked once: storing it would only cost more
+    assert seen[1]["cache_control"] == {"type": "ephemeral"}
+    # Everything the model read, whoever delivered it: the token budget counts on that.
+    assert reply.input_tokens == 10_000
+    assert (reply.cache_read_tokens, reply.cache_write_tokens) == (9000, 900)
 
 
 def test_claude_can_go_on_with_another_models_conversation() -> None:

@@ -370,6 +370,8 @@ class LlmCall(Base):
     model: Mapped[str] = mapped_column(String(100))
     purpose: Mapped[str] = mapped_column(String(50))
     input_tokens: Mapped[int]
+    # How many of them came from the provider's prompt cache (lesson 10.5).
+    cached_tokens: Mapped[int] = mapped_column(server_default="0")
     output_tokens: Mapped[int]
     # Exact decimal dollars: floats would drift when thousands of tiny costs are summed.
     # Null when the price isn't known (a model added to the API after this code).

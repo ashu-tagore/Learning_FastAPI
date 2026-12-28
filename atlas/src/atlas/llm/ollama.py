@@ -56,8 +56,10 @@ class OllamaChat:
         base_url: str = "http://localhost:11434",
         timeout: float = 300.0,
         transport: httpx.BaseTransport | None = None,
+        think: bool = False,
     ) -> None:
         self.model = model
+        self.thinking = "on" if think else "off"
         # A long timeout: a small CPU can take minutes to read a long prompt.
         patience = httpx.Timeout(timeout, connect=CONNECT_SECONDS)
         self.client = httpx.Client(base_url=base_url, timeout=patience, transport=transport)
@@ -97,9 +99,9 @@ class OllamaChat:
             "model": self.model,
             "messages": messages,
             "stream": stream,
-            # Qwen3 can "think" before answering; on a CPU that multiplies the wait for
-            # little gain on Atlas's short tasks, so it's off.
-            "think": False,
+            # On a CPU, thinking multiplies the wait. Said out loud either way: some models
+            # think unless they are told not to.
+            "think": self.thinking == "on",
             "options": {"num_predict": request.max_tokens},
         }
         if request.output_schema is not None:
@@ -113,7 +115,7 @@ class OllamaChat:
                     "function": {
                         "name": tool.name,
                         "description": tool.description,
-                        "parameters": tool.arguments.model_json_schema(),
+                        "parameters": written_out(tool.arguments.model_json_schema()),
                     },
                 }
                 for tool in request.tools
@@ -163,6 +165,27 @@ class OllamaChat:
             purpose=request.purpose,
             tool_calls=calls,
         )
+
+
+def written_out(schema: dict[str, Any]) -> dict[str, Any]:
+    """The schema of a tool, with its nested forms in the place where they are used.
+
+    Pydantic puts them into "$defs" and refers to them. Not every model's template passes that
+    part on: Gemma was asked for a list of "$defs/CodePlace" and never told what one is.
+    """
+    forms = schema.get("$defs", {})
+
+    def fill_in(part: Any) -> Any:
+        if isinstance(part, list):
+            return [fill_in(item) for item in part]
+        if not isinstance(part, dict):
+            return part
+        if "$ref" in part:
+            return fill_in(forms[part["$ref"].removeprefix("#/$defs/")])
+        return {key: fill_in(value) for key, value in part.items() if key != "$defs"}
+
+    filled: dict[str, Any] = fill_in(schema)
+    return filled
 
 
 def as_ollama_message(message: Message) -> dict[str, Any]:

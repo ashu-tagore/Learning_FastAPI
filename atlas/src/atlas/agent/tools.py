@@ -5,8 +5,21 @@ from functools import lru_cache
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas.agent.briefs import BriefDraft, NotActionable, check_draft, check_report, reproduction_of
-from atlas.agent.codebase import Codebase, FindTests, ProjectFiles, ReadFile, SearchCodebase
+from atlas.agent.briefs import (
+    BriefDraft,
+    NotActionable,
+    check_draft,
+    check_report,
+    reproduction_in,
+)
+from atlas.agent.codebase import (
+    Codebase,
+    FindTests,
+    FoundCode,
+    ProjectFiles,
+    ReadFile,
+    SearchCodebase,
+)
 from atlas.agent.runs import RunState
 from atlas.agent.toolbox import Tool, ToolBox, ToolError
 from atlas.agent.workbench import RunScript, RunTests, Workbench, package_of
@@ -35,7 +48,12 @@ def make_tools(
         tools = code_tools(codebase)
         image = sandbox_images.get(run.repo)
         if image is not None:
-            used = [m for m in run.conversation if m.answers and m.answers.name in SANDBOX_TOOLS]
+            # A request that was refused as a repetition ran nothing.
+            used = [
+                m
+                for m in run.conversation
+                if m.answers and m.answers.name in SANDBOX_TOOLS and not m.is_error
+            ]
             workbench = Workbench(
                 Sandbox(image),
                 source,
@@ -49,7 +67,7 @@ def make_tools(
         has_sandbox = image is not None
 
         def submit(draft: BriefDraft) -> str:
-            if has_sandbox and reproduction_of(run) is None:
+            if has_sandbox and reproduction_in(run.conversation) is None:
                 raise ToolError(
                     "No script has failed as described yet. Use run_in_sandbox first, or "
                     "report_not_actionable if the problem can't be reproduced."
@@ -62,6 +80,7 @@ def make_tools(
             return "Noted."
 
         tools += [
+            Tool("found_code", FoundCode, codebase.found),
             Tool("submit_brief", BriefDraft, submit),
             Tool("report_not_actionable", NotActionable, report),
         ]
