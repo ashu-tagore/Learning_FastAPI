@@ -1,0 +1,291 @@
+---
+title: "10.1 Reading failures: where runs go wrong"
+description: "The agent fails two times out of three. Before you change anything, find out where. Sort the runs by how far they got, read a pile of them step by step, count what you see, and discover that some of them had already solved the problem."
+---
+
+::: {.lesson-meta}
+Part 10 · Lesson 1 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "Four piles" and "The bug was on the screen". Then read three failed runs of your own, from the first step to the last, before you go on.
+:::
+
+::: {.callout-note title="Analogy: the doctor and the fever"}
+"The patient has a fever" is a fact, and no plan. Fever comes from fifty illnesses. A doctor who gives the same pill for every fever helps some patients by accident.
+
+So the doctor asks questions in a fixed order: where does it hurt, since when, what did you do before? Each answer throws out half of the illnesses. Only then comes the prescription.
+
+"The agent fails in 19 of 27 runs" is a fever.
+:::
+
+## The problem
+
+This part makes the agent from Part 8 better. It's an advanced part, for after the main course: everything it needs is there, and nothing later depends on it.
+
+In lesson 8.9 the agent ended the right way in 2 of 9 cases. I ran the same nine cases again, three times each this time (the next lesson shows how), with the same local model, `qwen3:8b`:
+
+```text
+runs                 27
+good                 8
+```
+
+What would you change? A longer prompt? A larger model? More turns? A better search, because the code base has 400 files and the model is small? Each is a day of work, and each sounds right. At most one of them helps. This lesson finds out by looking.
+
+## Theory
+
+### Outcomes say whether, steps say why
+
+A run leaves two things behind:
+
+- its **outcome**: good or bad, one word;
+- its **trace**: every step, in order, with what the model asked for and what it got.
+
+You need the outcome to notice a problem and the trace to understand it. The trace costs nothing extra here. Since lesson 8.3 every step is a row in `run_steps`.
+
+Reading traces and sorting them is called **error analysis**. It's the least glamorous work in AI engineering, and the most useful. It has three rounds: sort by *how far* they got, read and sort by *what went wrong*, then ask *what the agent had seen* just before.
+
+### How far did it get?
+
+Our agent's work has an order: it finds the code, runs a script, the script shows the bug, the brief gets written. A run that never found the code can't have a good script. So we ask how far each run got, and see where most of them stop.
+
+```{mermaid}
+flowchart LR
+    A[searching] --> B[found the code] --> C[ran a script] --> D[reproduced] --> E[finished]
+```
+
+This is a **funnel**. Web shops count the same way: visited, put in the basket, paid. If a thousand people fill a basket and ten pay, you don't work on the home page.
+
+Work where the funnel narrows. Improvements before that point only bring more runs to the place where they die.
+
+### The first mistake, not the last
+
+A failed run usually ends with something absurd. The absurd thing is rarely the cause. Go back from the end until you find **the first step where a good colleague would have done something else**. Then look at the step before *that*: what had the agent been told?
+
+Quite often the answer is: something true and useless.
+
+### Categories come from the data
+
+Don't write down the list of failure types first. Read ten runs and note for each, in your own words, what happened. Then group the notes. Categories that you invent beforehand contain what you expected to see, and you'll find it.
+
+Give each run **one** category, the first mistake that decided it. Then count. A failure that happens once is a story. One that happens nine times is work to do.
+
+## In the project
+
+### Red: how far did it get?
+
+```python
+@pytest.mark.parametrize(
+    ("steps", "has_brief", "stage"),
+    [
+        ...
+        # The furthest point counts, not the last step.
+        ([READ, GOOD_SCRIPT, FAILED_SCRIPT], False, "reproduced"),
+        ([READ, GOOD_SCRIPT], True, "finished"),
+    ],
+)
+def test_a_run_is_sorted_by_how_far_it_got(steps, has_brief, stage) -> None:
+    assert stage_of(steps, {"shop/cart.py"}, has_brief) == stage
+```
+
+`stage_of` in `atlas/agent/evals.py` reads the steps from the best ending backwards:
+
+```python
+results = [step for step in steps if step.kind == "tool" and not step.is_error]
+scripts = [step.content for step in results if step.tool_name == "run_in_sandbox"]
+if has_brief:
+    return "finished"
+if any(answer.startswith(REPRODUCED) for answer in scripts):
+    return "reproduced"
+if scripts:
+    return "ran a script"
+return "found the code" if expected and expected <= files_read(steps) else "searching"
+```
+
+Nothing new is stored. The steps already know. That's the reward for keeping them all, and it means that you can sort old runs too.
+
+### A wrong bill
+
+While I was there, a test for the costs failed:
+
+```python
+# The second call belongs to somebody else's evaluation at the same time.
+assert cost_of(session, run_id) == 0.25
+```
+
+In lesson 8.9 the evaluation added up *all* calls the agent had made since the run began. Two evaluations at the same time each paid for both. With one at a time, nobody notices. Now the bill comes from the run's own steps. Measuring tools have bugs like all others, only nobody complains about them.
+
+### The funnel
+
+Seven of the nine cases are real bugs, so 21 runs should reach the end:
+
+```text
+real bugs, by how far the run got
+  searching            0
+  found the code       0
+  ran a script        13 #############
+  reproduced           2 ##
+  finished             6 ######
+```
+
+There's one answer already. **Not one run died while searching.** A better search would have improved nothing at all. The agent finds the code, writes a script, runs it, and there it stops: 13 of 21.
+
+### Four piles
+
+Then I went through all 19 failed runs, step by step. These are the piles:
+
+| What decided it | Runs |
+|---|---|
+| **Stuck.** Repeats one identical request until the turns run out | 9 |
+| **Ran out.** Stops calling tools, or needs a 16th turn | 4 |
+| **False alarm.** Reports documented behaviour as a bug | 3 |
+| **Gave up.** Calls a real bug "not actionable" | 3 |
+
+The first pile surprised me most. This is `division-notimplemented`, first run, from step 10:
+
+```text
+10 run_in_sandbox  NOT reproduced. It failed differently:
+                   AttributeError: 'int' object has no attribute 'ndimension'
+12 run_in_sandbox  You did exactly this before, and the answer above would be the same.
+14 run_in_sandbox  You did exactly this before, and the answer above would be the same.
+16 run_in_sandbox  You did exactly this before, and the answer above would be the same.
+... six more ...
+```
+
+Nine times the same script, letter for letter. You can count this without reading:
+
+```sql
+SELECT count(*) AS requests,
+       count(*) FILTER (WHERE content LIKE 'You did exactly this before%') AS repeated
+FROM run_steps
+WHERE kind = 'tool';
+```
+
+```text
+ requests | repeated
+----------+----------
+      297 |       81
+```
+
+**More than a quarter of everything the agent does is asking for something it already has.** In lesson 8.9 I had seen this in the small model, added the sentence "You did exactly this before", and noted that it didn't help. Then I went on to other things. Now there's a number on it.
+
+Why does a model do that? It continues a text. In its text, the last request was this script. After the third identical request, a fourth is the most likely continuation: the pattern has become stronger than the instruction. So a remark at the end of a long conversation is weak medicine, however clear it is.
+
+### The bug was on the screen
+
+Now the second question: what had the agent been told, just before?
+
+Not counting the repeats, the agent ran 74 scripts. These were the answers:
+
+| Answer | Times |
+|---|---|
+| It failed differently (some other error) | 29 |
+| The script ended without an error | 20 |
+| The script itself is wrong (a missing import, a wrong name) | 14 |
+| This fails as described | 11 |
+
+Look at one of the twenty. The issue `plateau-min-lr` says: I set `min_lr=0.3`, and the learning rate goes far below it. The agent wrote a script that sets `min_lr=0.3`, takes ten steps and prints the learning rate:
+
+```text
+NOT reproduced. The script ended without an error.
+Exit code 0, output:
+0.0009765625
+```
+
+**It had reproduced the bug.** The number on the screen is three hundred times smaller than the limit. A person would have shouted. And our tool answered "NOT reproduced".
+
+The tool wasn't lying. By the rules of lesson 8.6, only a script that *fails* counts as proof, and that's a good rule: a program can check it. But this kind of bug doesn't crash. It quietly returns a wrong number. To prove it, the script has to say what it expected:
+
+```python
+assert lr >= 0.3, f"the learning rate fell to {lr}"
+```
+
+Does the answer say so? No. It says that something was wrong with the attempt, and not what to do. The agent was one line away from a good brief, and we sent it off in another direction.
+
+I've made this mistake before. Lesson 8.2 says that an error must tell the model what to do next. Lesson 8.9 found a refusal that didn't, and repaired *that one*. The lesson from both should have been to look at all of them.
+
+### What we know now
+
+| Observation | Idea | Lesson |
+|---|---|---|
+| Quiet bugs are shown and then not recognised | The answer says how to turn a wrong value into a failing script | 10.4 |
+| A sandbox where scripts may not write to their own folder (two runs of `kappa-state-lost`) | Say where they may | 10.4 |
+| Stuck runs repeat, and the remark doesn't help | Change what the model reads, not only the last line | 10.5 |
+| "False alarm" and "gave up" are decided too early | Separate the steps, each with its own question | 10.6 |
+
+These are guesses about cures, not cures. Each of them could turn out useless. To find out, we need a measurement that can tell a real improvement from a lucky day, and nine cases can't. That's the next lesson.
+
+## Common mistakes
+
+- **Starting with the cure.** "Let's try a better prompt" is an answer to a question nobody asked.
+- **Reading only the last step.** The end is where the run died, not where it got ill.
+- **Reading two traces and generalising.** I'd have found the stuck runs, and missed the learning rate.
+- **Blaming the model first.** Two of our findings are sentences that *we* wrote.
+- **Asking a model to sort the failures before you've read any.** It gives you tidy categories, and you can't tell whether they're right. Read thirty yourself. After that, a model may sort the next three hundred.
+
+## Check yourself
+
+**1.** Of 21 runs, 13 stop at "ran a script". A colleague suggests a better embedding model for the search. What do you say?
+
+::: {.callout-tip collapse="true" title="Answer"}
+No run died while searching, so at best the runs reach the same obstacle sooner. Work on what happens after the first script. The better search may be worth it later, when the narrow place has moved.
+:::
+
+**2.** A run ends with ten identical requests. Is "stuck" the cause of the failure?
+
+::: {.callout-tip collapse="true" title="Answer"}
+It's how the run died. Look at the last answer before the loop. If that answer didn't show a way forward, repairing it may prevent the loop. That's why you note both: the pile, and what the agent had just been told.
+:::
+
+**3.** Why does `stage_of` count the furthest point and not the last step?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A run may reproduce the bug, then try a "nicer" script that fails. It could do the hard part. If it counted as "ran a script", you'd look for its problem in the wrong place.
+:::
+
+## Exercise
+
+Which answer comes just before a run gets stuck? Write a query that finds, for each run, the last tool result before its first repeated request.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+WITH first_repeat AS (
+    SELECT run_id, min(ordinal) AS ordinal
+    FROM run_steps
+    WHERE content LIKE 'You did exactly this before%'
+    GROUP BY run_id
+)
+SELECT DISTINCT ON (step.run_id)
+       step.run_id, step.tool_name, left(step.content, 80) AS answer
+FROM run_steps AS step
+JOIN first_repeat ON first_repeat.run_id = step.run_id
+WHERE step.kind = 'tool' AND step.ordinal < first_repeat.ordinal
+ORDER BY step.run_id, step.ordinal DESC;
+```
+
+`DISTINCT ON` keeps the first row of each run, and the order makes that the latest one. Sixteen of my 27 runs repeated something. Eight times the answer before it was a "NOT reproduced" from the sandbox, five times a refused brief. So in 13 of 16 runs the loop began right after we had said no.
+:::
+
+## Stretch
+
+Group the scripts' answers by their first sentence, for good and for bad runs. Is there an answer that good runs get as often as bad ones?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```sql
+SELECT split_part(step.content, '.', 2) AS answer,
+       count(*) FILTER (WHERE brief.run_id IS NOT NULL) AS with_brief,
+       count(*) FILTER (WHERE brief.run_id IS NULL) AS without
+FROM run_steps AS step
+LEFT JOIN issue_briefs AS brief ON brief.run_id = step.run_id
+WHERE step.tool_name = 'run_in_sandbox' AND NOT step.is_error
+GROUP BY 1
+ORDER BY 3 DESC
+LIMIT 10;
+```
+
+In my runs one stands out: "The script itself is wrong: NameError: name 'torch' is not defined". All three runs of `defaultdict-batch` got it, added the import, and succeeded at once. An answer that names one small, certain mistake is one the model can use. That's a hint for lesson 10.4.
+:::
+
+## What changed in the project
+
+`stage_of`, `count_stages` and `cost_of` in `atlas/agent/evals.py`; the report shows how far the runs got. Commit: `feat: Added the stage each run reached to the agent evaluation`.
