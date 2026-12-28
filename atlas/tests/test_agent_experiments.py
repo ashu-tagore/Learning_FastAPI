@@ -24,8 +24,9 @@ from atlas.agent.experiments import (
     write_report,
 )
 from atlas.agent.loop import take_step
-from atlas.agent.runs import RunLimits, change_status, claim_run, copy_run, load_run
+from atlas.agent.runs import RunLimits, add_step, change_status, claim_run, copy_run, load_run
 from atlas.agent.workbench import REPRODUCED
+from atlas.llm import Message, ToolCall, tool_result
 from atlas.llm.ollama import OllamaChat
 from atlas.models import AgentRun, LlmCall, RunStep
 from tests.fake_llm import FakeOllama, asks_for
@@ -279,6 +280,24 @@ def test_a_copy_has_the_first_steps_and_leaves_the_original_alone(
     assert copy.conversation == before.conversation[:3]
     assert (copy.status, copy.turns, copy.tokens_used) == ("queued", 1, 49)
     assert session.get_one(AgentRun, old_id).status == "not_actionable"
+
+
+def test_a_copy_has_only_the_time_that_its_original_had_left(
+    session: Session, fake_ollama: FakeOllama
+) -> None:
+    call = ToolCall("1", "read_file", {"path": "shop/cart.py"})
+    asked = Message("assistant", "", tool_calls=(call,))
+    old_id = start_run(session, "ada@example.com")
+    claim_run(session, old_id)
+    for message, seconds in [(asked, 40), (tool_result(call, "code"), 5), (asked, 60)]:
+        state = load_run(session, old_id)
+        assert state is not None
+        add_step(session, state, message, seconds)
+    change_status(session, old_id, "failed")
+
+    new_id = copy_run(session, old_id, before_step=3)
+
+    assert session.get_one(AgentRun, new_id).seconds_used == pytest.approx(45, abs=1)
 
 
 @pytest.mark.parametrize("step", [0, 2, 99])

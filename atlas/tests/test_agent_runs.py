@@ -17,6 +17,8 @@ from atlas.agent.loop import MAX_ATTEMPTS, MAX_REMINDERS, AgentContext, advance,
 from atlas.agent.phases import Phase
 from atlas.agent.runs import (
     ALLOWED_FROM,
+    LEASE,
+    MODEL_SECONDS,
     RunExists,
     RunLimits,
     RunTaken,
@@ -387,6 +389,12 @@ def test_a_run_is_taken_over_only_when_its_lease_is_over(session: Session) -> No
 
     session.execute(update(AgentRun).values(lease_until=func.now() - timedelta(seconds=1)))
     assert claim_run(session) == run_id
+
+
+def test_a_worker_never_waits_for_a_model_longer_than_its_lease() -> None:
+    """Otherwise a second worker takes the run over while the first one still waits."""
+    time_to_save_the_step = 60
+    assert MODEL_SECONDS + time_to_save_the_step < LEASE.total_seconds()
 
 
 @pytest.fixture

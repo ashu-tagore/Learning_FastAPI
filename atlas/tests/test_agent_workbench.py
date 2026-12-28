@@ -100,6 +100,13 @@ def test_every_no_says_what_to_do_next(result: SandboxResult, next_step: str) ->
     assert next_step in advice(BUG, result, "total: 0.25", "shop")
 
 
+def test_a_crash_is_never_advised_as_the_proof() -> None:
+    """A model takes the part it can do at once, and proves its own mistake (lesson 10.4)."""
+    crash = failed(traceback("KeyError: 'x'", IN_SHOP))
+    next_step = advice(BUG, crash, "total: 0.25", "shop")
+    assert "KeyError" not in next_step and next_step.count("expected_error") == 1
+
+
 def test_a_script_that_catches_the_error_is_told_to_let_it_through() -> None:
     catching = "import shop\ntry:\n    shop.total([])\nexcept Exception as e:\n    print(e)"
     printed = SandboxResult(0, "division by zero\n", 1.0)
