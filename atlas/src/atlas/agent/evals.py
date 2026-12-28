@@ -204,8 +204,15 @@ def cost_of(session: Session, run_id: int) -> float:
 
 
 def files_read(steps: list[RunStep]) -> set[str]:
-    reads = [step for step in steps if step.tool_name == "read_file" and not step.is_error]
-    return {step.arguments["path"] for step in reads if step.arguments}
+    paths = set()
+    for step in steps:
+        if step.is_error or not step.arguments:
+            continue
+        if step.tool_name == "read_file":
+            paths.add(step.arguments["path"])
+        if step.tool_name == "found_code":
+            paths |= {place["path"] for place in step.arguments["code"]}
+    return paths
 
 
 def stage_of(steps: list[RunStep], expected: set[str], has_brief: bool) -> Stage:

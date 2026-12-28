@@ -43,6 +43,7 @@ def test_a_repository_without_an_image_gets_no_sandbox() -> None:
         "find_tests",
         "run_in_sandbox",
         "run_tests",
+        "found_code",
         "submit_brief",
         "report_not_actionable",
     ]

@@ -5,7 +5,15 @@ from functools import lru_cache
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas.agent.briefs import BriefDraft, NotActionable, check_draft, check_report, reproduction_of
+from atlas.agent.briefs import (
+    BriefDraft,
+    FoundCode,
+    NotActionable,
+    check_draft,
+    check_places,
+    check_report,
+    reproduction_in,
+)
 from atlas.agent.codebase import Codebase, FindTests, ProjectFiles, ReadFile, SearchCodebase
 from atlas.agent.runs import RunState
 from atlas.agent.toolbox import Tool, ToolBox, ToolError
@@ -53,8 +61,17 @@ def make_tools(
             ]
         has_sandbox = image is not None
 
+        def found_code(found: FoundCode) -> str:
+            check_places(found, files)
+            # Shown once more: this answer is what the next phase knows of the search.
+            shown = [
+                codebase.read(ReadFile(path=p.path, start_line=p.start_line, end_line=p.end_line))
+                for p in found.code
+            ]
+            return "\n\n".join(shown)
+
         def submit(draft: BriefDraft) -> str:
-            if has_sandbox and reproduction_of(run) is None:
+            if has_sandbox and reproduction_in(run.conversation) is None:
                 raise ToolError(
                     "No script has failed as described yet. Use run_in_sandbox first, or "
                     "report_not_actionable if the problem can't be reproduced."
@@ -67,6 +84,7 @@ def make_tools(
             return "Noted."
 
         tools += [
+            Tool("found_code", FoundCode, found_code),
             Tool("submit_brief", BriefDraft, submit),
             Tool("report_not_actionable", NotActionable, report),
         ]

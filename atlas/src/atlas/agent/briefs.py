@@ -16,6 +16,7 @@ from atlas.agent.runs import RunState
 from atlas.agent.toolbox import ToolError
 from atlas.agent.workbench import REPRODUCED
 from atlas.answer import github_url
+from atlas.llm import Message
 from atlas.models import AgentRun, Approval, IssueBrief
 from atlas.untrusted import fenced, has_address, plain
 
@@ -29,6 +30,14 @@ class CodePlace(BaseModel):
     start_line: int = Field(ge=1)
     end_line: int = Field(ge=1)
     why: str = Field(min_length=10, max_length=300, description="What this code does wrong")
+
+
+class FoundCode(BaseModel):
+    """Name the code that the issue is about, after you have read it. This ends the search."""
+
+    model_config = FORM
+
+    code: list[CodePlace] = Field(min_length=1, max_length=3)
 
 
 class Convention(BaseModel):
@@ -80,9 +89,9 @@ class Reproduction:
     output: str
 
 
-def reproduction_of(run: RunState) -> Reproduction | None:
-    """The newest script of this run that failed as described, by the sandbox's judgment."""
-    for message in reversed(run.conversation):
+def reproduction_in(conversation: list[Message]) -> Reproduction | None:
+    """The newest script here that failed as described, by the sandbox's judgment."""
+    for message in reversed(conversation):
         if message.answers is None or not message.content.startswith(REPRODUCED):
             continue
         if message.answers.name == "run_in_sandbox":
@@ -91,6 +100,12 @@ def reproduction_of(run: RunState) -> Reproduction | None:
 
 
 NO_ADDRESSES = "Leave out web addresses, and say what you found in your own words."
+
+
+def check_places(found: FoundCode, files: ProjectFiles) -> None:
+    problems = [problem for place in found.code for problem in problems_with_place(place, files)]
+    if problems:
+        raise ToolError(" ".join(problems))
 
 
 def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:
