@@ -42,8 +42,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CHAT_MODEL: ${{ inputs.model || 'qwen3.5:9b' }}
-  CHAT_THINK: ${{ inputs.think || 'true' }}
+  CHAT_MODEL: ${{ inputs.model || 'gemma4:e4b' }}
+  CHAT_THINK: ${{ inputs.think || 'false' }}
   ONLY: ${{ inputs.only || 'hitrate-top-k injected-close kappa-state-lost' }}
   REPEAT: ${{ inputs.repeat || 1 }}
   EMBEDDING_MODEL: nomic-embed-text
