@@ -2,7 +2,7 @@
 
 A course that takes you from never having written code to running a production AI backend. You build one real project, and it grows with every lesson.
 
-**[Read the course](https://ashu-tagore.github.io/Learning_FastAPI/)** · 101 lessons in 10 parts, all written · [Start with lesson 0.1](https://ashu-tagore.github.io/Learning_FastAPI/part-0-start-here/01-what-is-a-backend.html)
+**[Read the course](https://ashu-tagore.github.io/Zero-to-Production-in-FastAPI/)** · 109 lessons in 11 parts (0 to 10) · [Start with lesson 0.1](https://ashu-tagore.github.io/Zero-to-Production-in-FastAPI/part-0-start-here/01-what-is-a-backend.html)
 
 ## What you build
 
@@ -17,7 +17,7 @@ A course that takes you from never having written code to running a production A
 You need Docker, Git and [uv](https://docs.astral.sh/uv/). Search works without any language model.
 
 ```bash
-git clone https://github.com/ashu-tagore/Learning_FastAPI.git && cd Learning_FastAPI/atlas
+git clone https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI.git && cd Zero-to-Production-in-FastAPI/atlas
 ```
 
 ```bash
@@ -52,7 +52,7 @@ Start the web page, then sign up at <http://localhost:8000/app/> with any addres
 SECRET_KEY=dev-only-key-at-least-32-characters-long WEB_DIR=../web uv run uvicorn atlas.api.app:create_app --factory
 ```
 
-Answers and agent runs also need a model. By default it runs on your own computer, through Ollama: see [lesson 6.7](https://ashu-tagore.github.io/Learning_FastAPI/part-6-atlas-rag/07-rag-answers.html) for answers and [lesson 8.3](https://ashu-tagore.github.io/Learning_FastAPI/part-8-atlas-agents/03-durable-runs.html) for the agent.
+Answers and agent runs also need a model. By default it runs on your own computer, through Ollama: see [lesson 6.7](https://ashu-tagore.github.io/Zero-to-Production-in-FastAPI/part-6-atlas-rag/07-rag-answers.html) for answers and [lesson 8.3](https://ashu-tagore.github.io/Zero-to-Production-in-FastAPI/part-8-atlas-agents/03-durable-runs.html) for the agent.
 
 ## How it works
 
@@ -83,7 +83,7 @@ All of them, with what was rejected and why: [the decision log](docs/context/07-
 
 ## Limits
 
-- On a laptop, one agent run takes minutes, and small local models make mistakes. [`evals/`](evals/README.md) measures how many.
+- On a laptop, one agent run takes minutes, and small local models make mistakes: with `qwen3:8b`, 4 of 36 runs on issues it was never tuned on ended well (likely between 2% and 39%). [`evals/`](evals/README.md) shows how that's measured.
 - Only PyTorch-Ignite is supported as a target project.
 - Atlas doesn't check that an email address belongs to the person who signs up.
 - The passwords in `compose.yml` are for your own computer only.
@@ -102,8 +102,9 @@ All of them, with what was rejected and why: [the decision log](docs/context/07-
 | 7 | Production essentials | Atlas measured, backed up, observable and secure |
 | 8 | AI engineering: Atlas Agents | Verified Issue Briefs |
 | 9 | Scale and career | A service of your own, and a portfolio |
+| 10 | AI engineering: A better agent (advanced) | An agent whose every change was measured, and a score you can defend |
 
-[All 101 lessons](docs/context/04-curriculum.md)
+[All 109 lessons](docs/context/04-curriculum.md)
 
 **How to take it:** write your code in a repository of your own, `my-atlas`, which you create in lesson 1.1, and compare it with `atlas/`. That folder shows the finished state, so it's ahead of you until the end. In lesson 9.5 you build `courier` from its spec. Don't open `courier/solution/` before yours works.
 
@@ -120,4 +121,4 @@ All of them, with what was rejected and why: [the decision log](docs/context/07-
 
 ## History
 
-This began as a small [Posts API](https://github.com/ashu-tagore/Learning_FastAPI/tree/e5b9f60), written to learn FastAPI. [A reference solution](https://github.com/ashu-tagore/Learning_FastAPI/tree/c7863d7) for that tutorial followed, and then this course.
+This began as a small [Posts API](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/e5b9f60), written to learn FastAPI. [A reference solution](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/c7863d7) for that tutorial followed, and then this course.

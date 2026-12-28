@@ -57,3 +57,11 @@ def has_commit(path: Path, commit: str) -> bool:
         ["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=path, capture_output=True
     )
     return result.returncode == 0
+
+
+def clean_commit(path: Path) -> str | None:
+    """The commit whose files are in this folder; None if it's no clone, or was edited."""
+    is_a_clone = (path / ".git").exists()
+    if not is_a_clone or git("status", "--porcelain", "--untracked-files=no", cwd=path):
+        return None
+    return git("rev-parse", "HEAD", cwd=path)

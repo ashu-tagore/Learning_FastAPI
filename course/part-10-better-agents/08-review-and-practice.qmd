@@ -1,0 +1,301 @@
+---
+title: "10.8 Review and practice"
+description: "Pull Part 10 together, practise across it, find three planted mistakes (two of them slipped past every test), and build a flight recorder for the agent on your own."
+---
+
+::: {.lesson-meta}
+Part 10 · Lesson 8 · About 4 hours
+:::
+
+## Recap
+
+You started with an agent that failed two times out of three. You leave with an agent that still fails most of the time, and that you know a lot about: where it stops, what doesn't help, and how sure you can be of both. And you have the tools to find out the rest.
+
+| Idea | One line | Lesson |
+|---|---|---|
+| Error analysis | Outcomes say whether, steps say why; look for the first mistake, not the last | [10.1](01-reading-failures.qmd) |
+| A held-out half | Tune on one half; the other one is run at the start and at the end, and nobody reads its steps | [10.2](02-a-benchmark-you-can-believe.qmd) |
+| Uncertainty | A score without a range is a guess that looks like knowledge | [10.2](02-a-benchmark-you-can-believe.qmd) |
+| Quick look and measurement | A copied run tests an idea in minutes; only a full measurement may be reported | [10.3](03-faster-experiments.qmd) |
+| The sign test | Compare case by case, and ask how often luck does the same | [10.3](03-faster-experiments.qmd) |
+| Useful feedback | What happened, what it means, and the one next step that fits | [10.4](04-feedback-a-model-can-use.qmd) |
+| Record and context | Keep every step; let the model read a view of them | [10.5](05-what-the-model-reads.qmd) |
+| Phases | Facts cross the border, opinions don't; and here the borders cost more than they gave | [10.6](06-guided-phases.qmd) |
+| Model choice | Count all runs in the price of a good one, write the rule down first, and look at what each model gets to read | [10.7](07-choosing-models.qmd) |
+
+One sentence for the whole part: **an idea about an agent is worth nothing until it has been measured, and most good ideas don't survive that.**
+
+## Mixed practice
+
+No step-by-step hints; each needs several lessons.
+
+1. **Your own funnel.** Take ten failed runs of your agent. Sort them by stage, then by the first mistake. Do your piles look like mine from lesson 10.1? What would you change first, and which pile should shrink?
+2. **A sentence, start to finish.** Change one sentence of `advice`. Take it through the whole routine of lesson 10.3: quick look with and without the change, measurement, comparison, a note about what came out. Write the note even if nothing came out.
+3. **One border.** Lesson 10.6 ended with an idea: search on a desk of its own, then everything else in one conversation. Build it next to `guided`. Before you measure, write down which result would make you keep it.
+4. **A better drawer.** Somebody has read the steps of a held-out case. What do you do with that case? Write a new one for the drawer, and ask another person to do it if you can. Why another person?
+5. **What does the agent cost you?** Write a query that adds up the hours of all runs of one month, separately for runs with an approved brief and all others. Which number would you show to somebody who pays for the server?
+
+## Review: three planted mistakes
+
+Three changes someone might propose, each with a good argument. What goes wrong, who'd notice, and does a test catch it? The answers come from planting each in the reference code and running the whole suite.
+
+**Change 1**, in `experiments.py`, "one case ran out of time on GitHub; the other eleven are fine, so compare those":
+
+```python
+old, new = shares(before, counts), shares(after, counts)
+old = {case: share for case, share in old.items() if case in new}
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+Which case is missing? Not a random one. A case runs out of time because it's hard, or because the new version goes in circles there. Leave it out, and the new version is compared only where it did well. The worse it gets, the more of its failures disappear.
+
+A test catches it, because lesson 10.3 asked this question:
+
+```text
+FAILED tests/test_agent_experiments.py::test_different_cases_cannot_be_compared
+```
+
+The right answer to a missing case is to run that case again.
+:::
+
+**Change 2**, in `runs.py`, "thinking takes longer, so let's give the model twenty minutes":
+
+```python
+LEASE = timedelta(minutes=12)
+...
+MODEL_SECONDS = 20 * 60.0
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+Look at the line above it. A worker holds a run by a **lease** of 12 minutes, which each saved step renews (lesson 8.3). While the model answers, no step is saved. So after 12 minutes the lease is over, and a second worker takes the run and asks the model the same question. When the first answer arrives, it's thrown away, because the run belongs to somebody else now. Then the second worker's lease ends.
+
+With one worker nothing happens at all. It appears with the second worker, with a slow model, on a long answer. You'd see doubled work and lost answers, and no error.
+
+**No test caught it.** The comment above `LEASE` says that it's longer than the slowest step, but a comment can't fail. Now a test says so:
+
+```python
+def test_a_worker_never_waits_for_a_model_longer_than_its_lease() -> None:
+    """Otherwise a second worker takes the run over while the first one still waits."""
+    time_to_save_the_step = 60
+    assert MODEL_SECONDS + time_to_save_the_step < LEASE.total_seconds()
+```
+
+Two numbers that must fit together need something that compares them.
+:::
+
+**Change 3**, in `workbench.py`, one friendly sentence at the end of the advice after a crash in the project:
+
+```python
+"(find_tests names them), and correct the script. If this error is the one from the "
+"issue after all, use its text as expected_error."
+```
+
+::: {.callout-tip collapse="true" title="Solution"}
+You've seen this one before: it's the advice that taught cheating, from lesson 10.4. The model takes the part that it can do at once. It expects its own crash, crashes again, and our strictest check says "FAILS AS DESCRIBED".
+
+I had written a comment above that place, for the person who wants to make it friendlier. **And no test caught it.** The old test looks for the sentence "Keep expected_error as it is", and that sentence is still there. It checked that the good advice is present, not that the bad one is absent. The new test does:
+
+```python
+def test_a_crash_is_never_advised_as_the_proof() -> None:
+    """A model takes the part it can do at once, and proves its own mistake (lesson 10.4)."""
+    crash = failed(traceback("KeyError: 'x'", IN_SHOP))
+    next_step = advice(BUG, crash, "total: 0.25", "shop")
+    assert "KeyError" not in next_step and next_step.count("expected_error") == 1
+```
+
+When you repair a mistake that hurt, write the test that fails if it comes back. A comment asks people to remember.
+:::
+
+I planted a fourth one, to be sure of something I had claimed. Lesson 10.3 says that a copied run gets no more than its original had left. I removed the line that copies the *time* used, and all tests passed: they checked turns and tokens, not seconds. There's a test for it now, too.
+
+## Build it alone: `atlas replay`
+
+::: {.callout-note title="Analogy: the flight recorder"}
+An aircraft's recorder keeps every movement of the controls. After a repair, engineers can play the old flight's inputs into the repaired system and look at what it does with them now. No pilot has to fly, and nobody has to hope for the same weather.
+
+Your agent has had a recorder since lesson 8.3.
+:::
+
+You've changed a tool. Which answers would have been different in the runs you already have? A measurement takes hours and tells you only the final score. A copied run needs the model. But a saved run already holds everything a model once asked for, so you can put the same questions to today's tools, in seconds.
+
+### Spec
+
+- `atlas replay RUN` goes through the saved steps of a run. For each tool result, it gives the same request to today's tools and compares the two answers.
+- If nothing changed, the list of changes is empty.
+- For a changed answer it shows the number of the step, the tool, and the old and the new text. An answer that became an error, or stopped being one, has changed too, even if the text is equal.
+- The saved run is never changed, and no model is asked.
+- `run_in_sandbox` and `run_tests` can take minutes. They're skipped and counted, unless you say `--with-sandbox`.
+- The command ends with exit code 1 if anything changed, else with 0. So a script can use it.
+- `--clone` takes the files from a clone, as in `eval-agent`.
+
+### Acceptance tests
+
+They're `tests/test_agent_replay.py` in the reference code. `run_with` builds a saved run in which each of the given answers followed a request for it.
+
+```python
+def test_tools_that_did_not_change_give_an_empty_list(session, fake_ollama) -> None:
+    ...  # a real run: it reads a file, asks for the same file again, and submits a brief
+    result = replay(ctx.phase_for, saved)
+
+    assert (result.changes, result.compared, result.skipped) == ([], 3, 0)
+    session.expire_all()
+    assert load_run(session, run_id) == saved
+    assert len(fake_ollama.requests) == requests
+
+
+def test_a_changed_answer_shows_the_step_and_both_texts(session, fake_ollama) -> None:
+    ctx = make_context(session, fake_ollama, {})
+    old = tool_result(READ, "shop/cart.py\ndef total(prices): ...")
+
+    (change,) = replay(ctx.phase_for, run_with(old)).changes
+
+    assert (change.step, change.tool, change.before) == (2, "read_file", old)
+    assert "return sum(prices) / len(prices)" in change.after.content
+
+
+def test_an_answer_that_became_an_error_has_changed(session, fake_ollama) -> None: ...
+
+
+def test_scripts_are_skipped_and_counted(session, fake_ollama) -> None: ...
+
+
+def test_each_tool_sees_the_run_as_it_was_then(session, fake_ollama) -> None:
+    """Before the proof, a brief is refused. After it, the same brief is accepted."""
+    ctx = make_context(session, fake_ollama, {"a/shop": "no-such-image"})
+    refused = ctx.phase_for(run_with()).toolbox.run(FINISHED)
+    proof = tool_result(RAN, f"{REPRODUCED} It ends with the expected error.")
+    accepted = tool_result(FINISHED, "Accepted. A person reads it now.")
+    assert "No script has failed" in refused.content
+
+    result = replay(ctx.phase_for, run_with(refused, proof, accepted))
+
+    assert (result.changes, result.compared, result.skipped) == ([], 2, 1)
+
+
+def test_the_command_fails_if_anything_changed(...) -> None: ...
+```
+
+The fifth test is the one to think about before you write any code.
+
+::: {.callout-tip collapse="true" title="Hints, if you're stuck"}
+- You don't need a new table, a new column or a new tool. `load_run` gives you the conversation, and `message.answers` tells you which request a result belongs to.
+- `ctx.phase_for(run)` builds the tools *for a run*. For which run, if you're at step 12?
+- Not every answer came from a tool. Who wrote "You did exactly this before"? (Lesson 8.3, and `was_answered` in `loop.py`.)
+- `difflib` from the standard library shows the differences of two texts.
+:::
+
+::: {.callout-tip collapse="true" title="The reference solution"}
+`agent/replay.py`. Two small dataclasses hold the result, `Change(step, tool, before, after)` and `Replay(changes, compared, skipped)`, and one function does the work:
+
+```python
+def replay(
+    phase_for: Callable[[RunState], Phase], run: RunState, with_sandbox: bool = False
+) -> Replay:
+    changes: list[Change] = []
+    compared = skipped = 0
+    for position, before in enumerate(run.conversation):
+        call = before.answers
+        if call is None:
+            continue
+        # What the tools may do depends on the run so far: how many scripts it has run, and
+        # whether one of them showed the problem. So each one gets the run as it was then.
+        phase = phase_for(replace(run, conversation=run.conversation[:position]))
+        if was_answered(phase.conversation, call):
+            is_same = before.content == SAME_AGAIN
+            after = replace(before, content=SAME_AGAIN, is_error=True)
+        elif call.name in SANDBOX_TOOLS and not with_sandbox:
+            skipped += 1
+            continue
+        else:
+            after = phase.toolbox.run(call)
+            is_same = (after.content, after.is_error) == (before.content, before.is_error)
+        compared += 1
+        if not is_same:
+            changes.append(Change(position, call.name, before, after))
+    return Replay(changes, compared, skipped)
+```
+
+`run.conversation[:position]` is the whole trick. Give the tools the finished run instead, and the brief that was refused at step 6 is accepted, because the proof from step 10 is already there. I tried it, and seven of the tests fail: with the finished run, every request looks like a repetition of itself.
+
+Nothing is saved, because nothing here has a session to write with. The tools only read or, with `--with-sandbox`, run in a container that's thrown away. Even `submit_brief` only checks. It's the loop that stores a brief, and the loop isn't here.
+:::
+
+### What it showed me
+
+The first run I replayed was an old one from my own machine, saved before lesson 10.4:
+
+```text
+$ uv run atlas replay 5 --with-sandbox --clone ../../ignite
+step 10, run_in_sandbox:
+  @@ -3,0 +4,2 @@
+  +
+  +Next: Compare the output with the issue. A wrong value counts only when the script fails ...
+1 of 7 answers changed, 0 sandbox runs skipped
+```
+
+That's lesson 10.4 in two lines: the one failed script of this run would get advice today, and everything else would be as it was.
+
+The next one is the run that had been taught to cheat:
+
+```text
+step 10, run_in_sandbox:
+  @@ -32 +32 @@
+  -Next: If this is the error from the issue, use its text as expected_error. If not, the ...
+  +Next: The issue describes another error, so the script probably gives ignite something it ...
+```
+
+A changed sentence in the advice shows up at once, on a real case, without a model. That's how you'd notice change 3 from above, even without the new test.
+
+And one surprise. When I replayed run 5 with Ollama running, a second answer had changed: the *search* found other places. With Ollama stopped, the answer was equal to the old one, to the letter. Lesson 6.6 built it that way: if the embedding model can't be reached, search goes on with keywords alone. So this old run had searched with half of its search engine, and nobody had noticed. A warning in a log isn't noticed. So I looked for that warning in the logs of my big measurements on GitHub, 84 jobs from seven rounds. It isn't in any of them, and their numbers stand.
+
+### What a replay can't tell you
+
+- **What the model would have done.** With another answer at step 10, step 11 would have been another one too. A replay shows the first difference honestly. Everything after it is what the tools say to questions that might never have been asked.
+- **Whether the change is good.** It shows that something changed. Only a measurement shows whether that helps.
+- **Whether the tools changed or the world did.** If you index a newer commit, search answers change without a changed line of code. And a script that depends on time or chance answers differently on its own.
+
+## From earlier parts
+
+**1.** (Part 8) `replay` runs old requests again, and one of them may come from a run that obeyed planted text. Is that dangerous?
+
+::: {.callout-tip collapse="true" title="Answer"}
+No more than the first time. The tools can only read public files and run scripts in the sandbox, without a network and without secrets (lesson 8.4). That's the reward for making the tools harmless instead of trusting the requests (lesson 8.8): you may repeat them without reading them first.
+:::
+
+**2.** (Part 5) A job in the queue is safe to run twice because it's *idempotent*. Is a tool of the agent?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Yes, in the sense of lesson 5.1: running it again leaves the world as it was after the first time, because it changes nothing at all. The answer may still differ, if the index is newer. Idempotent is about effects, not about answers.
+:::
+
+**3.** (Part 6) Lesson 6.8 has thresholds that fail the build when retrieval gets worse. Why is there no threshold for the agent's score?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Retrieval gives the same result every time and takes seconds, so a drop means something. The agent's score moves by a case or two without any change (lesson 10.2), and takes hours. A threshold would fail on unlucky days, and people would learn to press "run again". `atlas replay` has no luck in it as long as it skips the sandbox, so it's the better alarm for a changed tool.
+:::
+
+**4.** (Part 7) In lesson 7.12, a database twice as big made Atlas 8% faster. Which finding of this part is the same one?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The funnel of lesson 10.1. No run died while searching, so a better search would have improved nothing, just as a second oven doesn't shorten the queue at the till. In both cases the obvious improvement was in the wrong place, and ten minutes of looking showed it.
+:::
+
+## Self-check
+
+Without notes, you should be able to:
+
+- Sort a pile of failed runs, and say which pile to work on first, and why.
+- Say what "4 of 12" does and doesn't tell you.
+- Explain the locked drawer to a colleague, and how it gets opened by accident.
+- Try an idea on a saved run in minutes, and say why that isn't a result.
+- Write a "no" that a small model can use, and name a piece of advice that does harm.
+- Explain why the saved steps and the text for the model are two things.
+- Say when you'd choose a path of phases over a free agent, and how you'd check that you were right.
+- Choose a model by what a good result costs, not by its reputation.
+- Drop a change that you like, because the numbers say so.
+
+## What changed in the project
+
+**Checkpoint 10: the agent is measured on issues it was never tuned on, and every change to it was kept or dropped by a measurement.** The score is 4 of 36, and it isn't measurably better than at the start. You can say that sentence about your own work now, with numbers. Most people who build agents can't.
+
+New in this lesson: `atlas replay` (`atlas/agent/replay.py`) with `tests/test_agent_replay.py`, and three tests that were missing: for the lease, for the friendly advice, and for the time of a copied run. Commit: `feat: Added atlas replay, which asks today's tools what a saved run asked`.

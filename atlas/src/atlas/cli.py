@@ -27,17 +27,22 @@ atlas agent-worker
 atlas mcp --repo pytorch/ignite
 atlas sandbox script.py --repo pytorch/ignite
 atlas eval --cases ../evals/ignite.jsonl --thresholds ../evals/thresholds.json
+atlas eval-agent --clone ../../ignite --email ada@example.com --repeat 3 --report report.json
+atlas eval-report after.json --against before.json
+atlas replay 12 --clone ../../ignite
 """
 
 import argparse
 import asyncio
+import difflib
 import json
 import logging
 import re
 import sys
 import textwrap
 import time
-from dataclasses import asdict, replace
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -48,20 +53,24 @@ from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas import answer, digest, evals, fit, issue_cache, storage, worker
+from atlas import answer, digest, evals, fit, gitrepo, issue_cache, storage, worker
 from atlas.agent import evals as agent_evals
-from atlas.agent import loop
+from atlas.agent import experiments, loop
 from atlas.agent.briefs import as_markdown
 from atlas.agent.codebase import Codebase, ProjectFiles
 from atlas.agent.loop import AgentContext
 from atlas.agent.mcp_server import serve
+from atlas.agent.phases import guided, in_one_go
+from atlas.agent.replay import replay
 from atlas.agent.runs import (
+    MODEL_SECONDS,
     NotIndexed,
     RunExists,
     RunLimits,
     TooManyRuns,
     claim_run,
     create_run,
+    load_run,
 )
 from atlas.agent.toolbox import ToolBox
 from atlas.agent.tools import code_tools, make_tools
@@ -208,12 +217,43 @@ def build_parser() -> argparse.ArgumentParser:
         "eval-agent", help="let the agent work on issues whose answer is known (lesson 8.9)"
     )
     cases_parser.add_argument("--cases", type=Path, default=Path("../evals/agent_ignite.jsonl"))
+    cases_parser.add_argument(
+        "--split",
+        choices=["tune", "held_out"],
+        default="tune",
+        help="held_out only for a final score: whoever looks at it often tunes to it",
+    )
     cases_parser.add_argument("--only", nargs="+", default=[], help="ids of cases to run")
+    cases_parser.add_argument("--repeat", type=int, default=1, help="runs of each case")
     cases_parser.add_argument("--clone", type=Path, required=True, help="the project")
     cases_parser.add_argument("--email", required=True, help="whose runs they are")
     cases_parser.add_argument("--repo", default=DEFAULT_REPO)
     cases_parser.add_argument("--check-cases", action="store_true", help="are the cases right?")
-    cases_parser.add_argument("--report", type=Path, help="write every result here, as JSON")
+    cases_parser.add_argument(
+        "--report", type=Path, help="write every result here, and go on with it if it exists"
+    )
+    cases_parser.add_argument(
+        "--copy", type=int, metavar="RUN", help="start from the first steps of this run"
+    )
+    cases_parser.add_argument("--before", type=int, metavar="STEP", help="with --copy: up to here")
+
+    report_parser = commands.add_parser(
+        "eval-report", help="add up reports of eval-agent, and compare them (lesson 10.3)"
+    )
+    report_parser.add_argument("reports", type=Path, nargs="+")
+    report_parser.add_argument("--against", type=Path, nargs="+", help="reports from before")
+    report_parser.add_argument("--out", type=Path, help="write the sum of the reports here")
+
+    replay_parser = commands.add_parser(
+        "replay", help="ask today's tools what a saved run asked, and show what changed (10.8)"
+    )
+    replay_parser.add_argument("run_id", type=int)
+    replay_parser.add_argument(
+        "--with-sandbox", action="store_true", help="run its scripts, too: up to minutes each"
+    )
+    replay_parser.add_argument(
+        "--clone", type=Path, help="take the files from this clone, not from the object storage"
+    )
 
     retention_parser = commands.add_parser(
         "retention", help="delete personal data that has outlived its purpose"
@@ -470,6 +510,9 @@ def run_index(args: argparse.Namespace) -> int:
     # One transaction: searches see either the old index or the complete new one.
     with session, session.begin():
         summary = storage.index_folder(session, args.repo, args.path, extensions=tuple(args.ext))
+        # An evaluation has to know which version of the code searches show (lesson 10.2).
+        repo = storage.get_or_create_repo(session, args.repo)
+        repo.indexed_commit = gitrepo.clean_commit(args.path)
     print(
         f"indexed {summary.documents} files into {summary.chunks} chunks "
         f"({summary.skipped} skipped) as {args.repo}",
@@ -678,16 +721,30 @@ def agent_context(settings: Settings) -> AgentContext | None:
         return None
     factory = sessionmaker(worker_engine(settings.database_url))
     embedder = make_embeddings(settings)
+    plan = guided if settings.agent_phases else in_one_go
     return AgentContext(
         factory,
-        make_chat(settings),
-        make_tools(
-            factory,
-            embedder,
-            SnapshotStore(make_s3_client(settings), settings.snapshot_bucket).download,
-            settings.sandbox_images,
+        make_chat(settings, timeout=MODEL_SECONDS),
+        plan(
+            make_tools(
+                factory,
+                embedder,
+                SnapshotStore(make_s3_client(settings), settings.snapshot_bucket).download,
+                settings.sandbox_images,
+            )
         ),
     )
+
+
+def with_files_from(
+    download: Callable[[str, str], bytes], ctx: AgentContext, settings: Settings
+) -> AgentContext:
+    """The same agent, but the files of a project come from somewhere else."""
+    plan = guided if settings.agent_phases else in_one_go
+    tools = make_tools(
+        ctx.session_factory, make_embeddings(settings), download, settings.sandbox_images
+    )
+    return replace(ctx, phase_for=plan(tools))
 
 
 def run_agent_worker() -> int:
@@ -859,47 +916,139 @@ def run_agent_eval(args: argparse.Namespace) -> int:
     if ctx is None:
         return 1
     cases = agent_evals.load_cases(args.cases)
-    if args.only:
-        cases = [case for case in cases if case.id in args.only]
     download = agent_evals.archive_from(args.clone)
     truth = agent_evals.Truth(download, args.repo, settings.sandbox_images[args.repo])
     if args.check_cases:
+        cases = [case for case in cases if case.id in args.only or not args.only]
         problems = {case.id: truth.problem_with(case) for case in cases}
         for case_id, problem in problems.items():
             print(f"{case_id:<24} {problem or 'ok'}")
         return 1 if any(problems.values()) else 0
 
-    embedder = make_embeddings(settings)
-    ctx = replace(
-        ctx, tools_for=make_tools(ctx.session_factory, embedder, download, settings.sandbox_images)
-    )
+    cases = [case for case in cases if case.split == args.split]
+    if args.only:
+        cases = [case for case in cases if case.id in args.only]
+    if not cases:
+        print(f"atlas: no such case in the half {args.split}", file=sys.stderr)
+        return 1
+    ctx = with_files_from(download, ctx, settings)
     limits = RunLimits(
         settings.agent_max_turns, settings.agent_token_budget, settings.agent_max_minutes * 60
     )
     with ctx.session_factory() as session:
         user_id = session.scalar(select(User.id).where(User.email == args.email.lower()))
+        indexed = session.scalar(select(Repo.indexed_commit).where(Repo.full_name == args.repo))
     if user_id is None:
         print("atlas: no such user", file=sys.stderr)
         return 1
-
-    outcomes = []
-    for case in cases:
-        outcome = agent_evals.run_case(ctx, case, user_id, limits, truth)
-        outcomes.append(outcome)
-        right = "right" if outcome.ended_right else "WRONG"
+    is_copy_unclear = args.copy is not None and (args.before is None or len(cases) != 1)
+    if is_copy_unclear:
+        print("atlas: --copy needs --before and one case (--only)", file=sys.stderr)
+        return 1
+    # Searching shows the index, reading shows the case's commit. A newer index would show
+    # the agent the repaired code (lesson 10.2).
+    elsewhere = sorted({case.commit for case in cases if case.commit != indexed})
+    if elsewhere:
         print(
-            f"{case.id:<24} {right}  {outcome.status:<17} files {outcome.files}"
-            f"  reproduced {outcome.reproduced}  {outcome.turns} turns"
-            f"  {outcome.tokens:,} tokens  {outcome.seconds:.0f} s",
+            f"atlas: the index holds commit {indexed}, these cases need {elsewhere[0]}. "
+            f"Check it out in {args.clone}, then: atlas index, atlas embed",
+            file=sys.stderr,
+        )
+        return 1
+
+    setup = experiments.setup_of(ctx.chat, limits, settings.agent_phases)
+    if args.copy is not None:
+        setup["copied_from"] = [args.copy, args.before]
+    try:
+        report = experiments.open_report(args.report, setup)
+    except experiments.MixedReports as error:
+        print(f"atlas: {args.report}: {error} Use another file.", file=sys.stderr)
+        return 1
+    for case, attempt in experiments.to_do(cases, args.repeat, report.outcomes):
+        try:
+            outcome = agent_evals.run_case(
+                ctx, case, user_id, limits, truth, args.copy, args.before
+            )
+        except LLMError as error:
+            print(f"atlas: {case.id} was not measured: {error}", file=sys.stderr)
+            return 1
+        report.outcomes.append(replace(outcome, attempt=attempt))
+        print(
+            f"{case.id:<24} {'good' if outcome.is_good else 'BAD '}  {outcome.stage:<14}"
+            f" {outcome.status:<17} {outcome.turns} turns  {outcome.tokens:,} tokens"
+            f"  {outcome.seconds:.0f} s  run {outcome.run_id}  {outcome.reason or ''}".rstrip(),
             flush=True,
         )
-        # After every case: an hour of work shouldn't be lost with the last one.
-        summary = agent_evals.summarize(outcomes)
+        # After every run: a night of work shouldn't be lost with the last one.
         if args.report is not None:
-            report = {"summary": summary, "outcomes": [asdict(outcome) for outcome in outcomes]}
-            args.report.write_text(json.dumps(report, indent=2) + "\n")
-    for name, value in summary.items():
+            experiments.write_report(args.report, report)
+    print_agent_report(report)
+    return 0
+
+
+def print_agent_report(report: experiments.Report) -> None:
+    for name, value in agent_evals.summarize(report.outcomes).items():
         print(f"{name:<20} {value}")
+    print("\nreal bugs, by how far the run got")
+    for stage, count in agent_evals.count_stages(report.outcomes).items():
+        print(f"  {stage:<18} {count:>3} {'#' * count}")
+    shares = experiments.shares(report.outcomes).values()
+    share = sum(shares) / len(shares)
+    low, high = experiments.likely_range(share, len(shares))
+    print(f"\ngood runs: {share:.0%}, likely between {low:.0%} and {high:.0%}")
+
+
+def run_replay(args: argparse.Namespace) -> int:
+    settings = Settings()
+    ctx = agent_context(settings)
+    if ctx is None:
+        return 1
+    if args.clone is not None:
+        ctx = with_files_from(agent_evals.archive_from(args.clone), ctx, settings)
+    with ctx.session_factory() as session:
+        run = load_run(session, args.run_id)
+    if run is None:
+        print(f"atlas: there is no run {args.run_id}", file=sys.stderr)
+        return 1
+
+    result = replay(ctx.phase_for, run, args.with_sandbox)
+    for change in result.changes:
+        verdict = ""
+        if change.after.is_error != change.before.is_error:
+            verdict = ", now an error" if change.after.is_error else ", no longer an error"
+        print(f"step {change.step}, {change.tool}{verdict}:")
+        lines = difflib.unified_diff(
+            change.before.content.splitlines(), change.after.content.splitlines(), n=0, lineterm=""
+        )
+        # The first two lines name files, and there are none.
+        print("\n".join(f"  {line}" for line in list(lines)[2:]))
+    print(
+        f"{len(result.changes)} of {result.compared} answers changed, "
+        f"{result.skipped} sandbox runs skipped"
+    )
+    return 1 if result.changes else 0
+
+
+def run_eval_report(args: argparse.Namespace) -> int:
+    try:
+        report = experiments.merge([experiments.read_report(path) for path in args.reports])
+        print_agent_report(report)
+        if args.out is not None:
+            experiments.write_report(args.out, report)
+        if args.against is None:
+            return 0
+        before = experiments.merge([experiments.read_report(path) for path in args.against])
+        result = experiments.compare(before.outcomes, report.outcomes)
+        misled = experiments.compare(before.outcomes, report.outcomes, experiments.misleads_nobody)
+    except experiments.MixedReports as error:
+        print(f"atlas: {error}", file=sys.stderr)
+        return 1
+    print(f"\nbetter: {', '.join(result.better) or 'none'}")
+    print(f"worse:  {', '.join(result.worse) or 'none'}")
+    print(f"same:   {len(result.same)} cases")
+    print(f"Two equal agents would differ this much in {result.by_luck:.0%} of comparisons.")
+    print(f"more wrong briefs: {', '.join(misled.worse) or 'none'} (luck: {misled.by_luck:.0%})")
+    print(f"fewer wrong briefs: {', '.join(misled.better) or 'none'}")
     return 0
 
 
@@ -953,6 +1102,7 @@ def run_llm_usage() -> int:
                 LlmCall.model,
                 func.count(),
                 func.sum(LlmCall.input_tokens),
+                func.sum(LlmCall.cached_tokens),
                 func.sum(LlmCall.output_tokens),
                 func.avg(LlmCall.latency_ms),
                 func.sum(LlmCall.cost_usd),
@@ -960,12 +1110,12 @@ def run_llm_usage() -> int:
             .group_by(LlmCall.purpose, LlmCall.model)
             .order_by(LlmCall.purpose, LlmCall.model)
         ).all()
-    header = ("purpose", "model", "calls", "in", "out", "avg s", "cost")
-    print("{:<12} {:<18} {:>5} {:>8} {:>7} {:>6} {:>10}".format(*header))
-    for purpose, model, calls, tokens_in, tokens_out, avg_ms, cost in rows:
+    header = ("purpose", "model", "calls", "in", "cached", "out", "avg s", "cost")
+    print("{:<12} {:<18} {:>5} {:>8} {:>8} {:>7} {:>6} {:>10}".format(*header))
+    for purpose, model, calls, tokens_in, cached, tokens_out, avg_ms, cost in rows:
         cost_text = "?" if cost is None else f"${cost:.4f}"
         print(
-            f"{purpose:<12} {model:<18} {calls:>5} {tokens_in:>8} {tokens_out:>7} "
+            f"{purpose:<12} {model:<18} {calls:>5} {tokens_in:>8} {cached:>8} {tokens_out:>7} "
             f"{avg_ms / 1000:>6.1f} {cost_text:>10}"
         )
     return 0
@@ -1116,6 +1266,10 @@ def dispatch(args: argparse.Namespace) -> int:
         return run_mcp(args)
     if args.command == "sandbox":
         return run_sandbox(args)
+    if args.command == "replay":
+        return run_replay(args)
+    if args.command == "eval-report":
+        return run_eval_report(args)
     if args.command == "eval-agent":
         return run_agent_eval(args)
     if args.command == "eval":

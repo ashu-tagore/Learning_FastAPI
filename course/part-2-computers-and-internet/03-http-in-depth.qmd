@@ -131,7 +131,7 @@ Server: SimpleHTTP/0.6 Python/3.13.18
 Against GitHub's API, using this course's own repository (it's public, so you can run the same command):
 
 ```text
-$ curl -s -i https://api.github.com/repos/ashu-tagore/Learning_FastAPI
+$ curl -s -i https://api.github.com/repos/ashu-tagore/Zero-to-Production-in-FastAPI
 HTTP/1.1 200 OK
 Content-Type: application/json; charset=utf-8
 Etag: "8c72e0118c2d484a6c3a9332422098124be5270882249393e81535aa51c2e451"
@@ -139,7 +139,7 @@ X-Ratelimit-Limit: 15000
 X-Ratelimit-Remaining: 14984
 ...
 {
-  "full_name": "ashu-tagore/Learning_FastAPI",
+  "full_name": "ashu-tagore/Zero-to-Production-in-FastAPI",
   "default_branch": "main",
   "language": "Python",
   "visibility": "public",
@@ -229,7 +229,7 @@ Eavesdropping (encryption), tampering (integrity) and impersonation (the certifi
 
 ## Exercise
 
-Using `curl -s -i` against `https://api.github.com/repos/ashu-tagore/Learning_FastAPI` and `https://api.github.com/repos/ashu-tagore/does-not-exist`:
+Using `curl -s -i` against `https://api.github.com/repos/ashu-tagore/Zero-to-Production-in-FastAPI` and `https://api.github.com/repos/ashu-tagore/does-not-exist`:
 
 1. Write down both status codes.
 2. Find `x-ratelimit-remaining` in each response. Did the failing request also use up quota?

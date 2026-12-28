@@ -90,10 +90,10 @@ import time
 import httpx
 
 PATHS = [
-    "/repos/ashu-tagore/Learning_FastAPI",
-    "/repos/ashu-tagore/Learning_FastAPI/commits?per_page=1",
-    "/repos/ashu-tagore/Learning_FastAPI/pulls?state=closed&per_page=1",
-    "/repos/ashu-tagore/Learning_FastAPI/contents/README.md",
+    "/repos/ashu-tagore/Zero-to-Production-in-FastAPI",
+    "/repos/ashu-tagore/Zero-to-Production-in-FastAPI/commits?per_page=1",
+    "/repos/ashu-tagore/Zero-to-Production-in-FastAPI/pulls?state=closed&per_page=1",
+    "/repos/ashu-tagore/Zero-to-Production-in-FastAPI/contents/README.md",
 ]
 HEADERS = {"User-Agent": "atlas-course"}
 

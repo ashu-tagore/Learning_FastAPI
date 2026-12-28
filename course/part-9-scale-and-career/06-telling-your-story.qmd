@@ -263,9 +263,11 @@ Change the README, not your explanation. You won't be sitting next to the next r
 
 Nothing in Atlas. In *your* repositories: a README, a demo, and a first page about one problem.
 
-This was the last lesson. In lesson 0.2, you opened a terminal, perhaps for the first time. Since then you've built a system that answers questions, survives crashes, forgets people when they ask, and is honest about what it doesn't know. You know why each part is there, because you've seen what happens without it.
+This was the last lesson of the main course. In lesson 0.2, you opened a terminal, perhaps for the first time. Since then you've built a system that answers questions, survives crashes, forgets people when they ask, and is honest about what it doesn't know. You know why each part is there, because you've seen what happens without it.
 
 **Checkpoint 9.** Now build something that isn't in any course.
+
+(If you want to go on with Atlas: [Part 10](../part-10-better-agents/index.qmd) is an advanced part about making its agent better. Contributions to Ignite come first.)
 
 **Sources** (read on 27 December 2026):
 

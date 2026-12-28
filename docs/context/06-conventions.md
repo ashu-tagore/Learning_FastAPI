@@ -19,7 +19,7 @@
 ├── web/                    ready-made web UI (no build step)
 ├── sandbox-images/         one Dockerfile per target repo
 ├── evals/                  evaluation cases, thresholds, hand grades (runner: `atlas eval`)
-└── .github/workflows/      ci.yml, site.yml, evals.yml
+└── .github/workflows/      ci.yml, site.yml, evals.yml, agent-evals.yml, sandbox-images.yml
 ```
 
 Learners write their own code in their own repository, `my-atlas` (created in lesson 1.1), and compare with `atlas/` at the matching checkpoint tag.
@@ -84,7 +84,7 @@ description: "One sentence on what the learner can do after this lesson."
 ## What changed     (files, link to diff between checkpoints)
 ```
 
-Review and practice lessons (the last lesson of Parts 1 to 8) use this template instead:
+Review and practice lessons (the last lesson of Parts 1 to 8 and Part 10) use this template instead:
 
 ```markdown
 ## Recap            (the part's key ideas on one page, with links back)
@@ -109,6 +109,7 @@ Writing rules for lessons:
 - Test the unhappy paths (401, 403, 404, 409, 422) and security properties (no secret ever in a response).
 - LLM-dependent code is tested with a fake provider implementing the same interface; real-model checks live in `evals/`, not in unit tests.
 - Fakes replace only what crosses the process boundary, and are as strict as the real service. Atlas's own code is never mocked.
+- Changes to the agent are tried on the `tune` half of `evals/agent_ignite.jsonl`. The `held_out` half is run for a starting and a final score only, and nobody reads its single runs to get ideas (lesson 10.2). A new case has a person's script that fails before the fix and passes after it.
 - Every new test is seen failing once (red first, or break the code on purpose) before it's trusted.
 - Every alert has a severity (`page` or `ticket`), a promtool test and a section with its name in `atlas/monitoring/runbooks.md`; its summary says what happens next, not only what failed.
 - Every service Atlas needs has a restart policy (`<<: *after-a-crash`), and every wait for another service has a limit kept by the side that waits (7.15).

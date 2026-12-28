@@ -30,7 +30,8 @@ class FakeOllama:
     """Answers /api/chat like Ollama, with the replies a test queues."""
 
     def __init__(self) -> None:
-        self.replies: list[str | dict[str, Any]] = []
+        # A number is a status code: a failure in the middle of a conversation.
+        self.replies: list[str | int | dict[str, Any]] = []
         self.requests: list[dict[str, Any]] = []
         # Status codes to answer with before the next reply, to exercise retries.
         self.failures: list[int] = []
@@ -42,6 +43,8 @@ class FakeOllama:
         if self.failures:
             return httpx.Response(self.failures.pop(0), json={"error": "model is loading"})
         reply = self.replies.pop(0)
+        if isinstance(reply, int):
+            return httpx.Response(reply, json={"error": "this model gave up"})
         if isinstance(reply, dict):
             counts = {"prompt_eval_count": 42, "eval_count": 7}
             answer = {"message": reply, "done": True, "done_reason": self.done_reason, **counts}

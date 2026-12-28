@@ -13,7 +13,7 @@ Before a new office starts filing paperwork, someone decides: which cabinets exi
 
 ## From product to tables
 
-Data modelling starts from the product, not the database. Atlas's features (Parts 1 and 2, and [02-product.md](https://github.com/ashu-tagore/Learning_FastAPI/blob/main/docs/context/02-product.md) in the course repository) involve these **entities**, the "things" the product talks about:
+Data modelling starts from the product, not the database. Atlas's features (Parts 1 and 2, and [02-product.md](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/blob/main/docs/context/02-product.md) in the course repository) involve these **entities**, the "things" the product talks about:
 
 | Entity | One of them is | Needed for |
 |---|---|---|

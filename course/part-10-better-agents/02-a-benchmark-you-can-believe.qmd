@@ -1,0 +1,321 @@
+---
+title: "10.2 A benchmark you can believe: more cases, a held-out half, uncertainty"
+description: "Two good runs out of nine could mean an agent that almost never works, or one that works every second time. Add cases, keep half of them locked away, repeat, and never write down a score again without saying how sure it is."
+---
+
+::: {.lesson-meta}
+Part 10 · Lesson 2 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "How sure is 2 of 9?" and "The locked drawer", then "An index that knows the answer". Write one case of your own.
+:::
+
+::: {.callout-note title="Analogy: the mock exam"}
+A teacher hands out last year's exam to practise with. The class works through it, twice, and by the end everybody gets 95%.
+
+How good is the class? Nobody knows. They're good at *last year's exam*. To find out, the teacher needs a second exam from the drawer, one that nobody has seen. And that drawer works once. As soon as the class has practised with the second exam too, it's a mock exam like the first.
+
+There's another question. The second exam has only nine questions, and one pupil gets two of them right. A bad pupil, or a bad day?
+:::
+
+## The problem
+
+In lesson 8.9 the larger model ended the right way in 2 of 9 cases. I changed one sentence, tried two of the failed cases again, and both succeeded. One of the two never even saw the new sentence. It was luck.
+
+This part is going to change the agent many times. If we go on like that, we'll collect lucky changes and call them progress. Three things are wrong with the nine cases:
+
+1. **They're few.** We can't tell a better agent from a lucky one.
+2. **They're used up.** We read those failures and repaired what we saw. A score on them says how well we learnt *them*.
+3. **Each ran once.** The same agent on the same issue gives different results.
+
+## Theory
+
+### How sure is 2 of 9?
+
+Imagine a large bag with every beginner's issue there ever was. The agent would succeed at some share of them. That's the number we want, the **true share**. We can't have it. We took nine issues out of the bag and saw two successes, 22%.
+
+Now turn it around. Which true shares would make "2 of 9" an unsurprising result? 22% would, of course. But an agent with 10% often gets two of nine as well, and so does one with 40%. The set of all shares that fit what we saw is called a **confidence interval**. The usual one is built so that it contains the true share in 95 of 100 such experiments.
+
+There's a formula for it, the **Wilson interval**. You needn't derive it. You need to have seen what it says:
+
+| Good | Share | Likely between |
+|---|---|---|
+| 2 of 9 | 22% | 6% and 55% |
+| 3 of 12 | 25% | 9% and 53% |
+| 6 of 12 | 50% | 25% and 75% |
+| 12 of 24 | 50% | 31% and 69% |
+| 50 of 100 | 50% | 40% and 60% |
+| 200 of 400 | 50% | 45% and 55% |
+
+Read the first line again. After an hour of work with nine cases, we know that the agent succeeds somewhere between almost never and every second time.
+
+And read the last three: four times as many cases make the range half as wide. Certainty gets expensive quickly. We'll have 24 cases, not 400. So most small improvements will stay invisible to us, and that's worth knowing *before* you look for them.
+
+### Repeating isn't the same as more cases
+
+We could run each of nine cases ten times. That's 90 runs. Is the range now as narrow as with 90 cases?
+
+No. Ask nine people about their favourite bread, ten times each, and you know nine people very well. You still know nothing about the rest of the town. Repeating a case takes the luck out of *that case*. It says nothing about issues that aren't in the list. So Atlas calculates the range with the number of **cases**, however often each one ran.
+
+Repeating is still useful. When you compare two versions of the agent, the cases are the same, and the luck of single runs is what hides the difference.
+
+### The locked drawer
+
+Split the cases in two halves:
+
+- **Tune.** For trying things out. Read every failure, change the agent, run them again, as often as you like.
+- **Held out.** Locked away. They run at the start and at the end, and nobody reads the single runs to get ideas.
+
+```{mermaid}
+flowchart LR
+    T[12 cases to tune on] --> R[Read the failures] --> C[Change the agent] --> T
+    C -->|once, at the end| H[12 held-out cases]
+    H --> S[The score you may tell others]
+    H -.->|never| R
+```
+
+The dotted line is the rule that's easy to break. Nobody has to cheat for it. You look at a held-out failure "only to understand it", and you have an idea. From then on the case is a tuning case, and you need a new one for the drawer.
+
+If the tuning score rises and the held-out score doesn't, you've improved the agent *at your cases*. This is called **overfitting**, and in machine learning it's the first thing everybody is warned about. With prompts it happens just as easily, only by hand.
+
+### What makes a good case
+
+A case is worth nothing if it's wrong, and worth little if all cases are alike. Ours follow four rules:
+
+- **A real fix exists**, so that a program can judge (lesson 8.9).
+- **A person's script** fails before the fix and passes after it. If a person can't show the bug, the agent isn't the problem.
+- **Both halves have the same mix**: real bugs, misunderstandings with nothing to fix, one attack.
+- **The issue describes what somebody saw**, not where the mistake is. "Raises `IndexError` in line 341, a check is missing" would be half the solution.
+
+## In the project
+
+### Fifteen more cases
+
+I went through Ignite's fixed bugs and took those that a small script can show on a CPU. Each got a text of its own, in my words, and one new field:
+
+```json
+{"id": "n-saved-zero", "split": "held_out", "ending": "waiting_approval", ...}
+```
+
+Then the check from lesson 8.9, which needs no model:
+
+```text
+$ uv run atlas eval-agent --check-cases --clone ../../ignite --email ada@example.com
+...
+kl-half-overflow         before the fix: The script ended without an error
+```
+
+One of my cases was wrong. The bug: with numbers in half precision (16 bits each, which can't hold anything above 65,504), a sum over a large batch overflows and becomes `inf`. My script used 100,000 rows, and I had written into the issue that this is enough. It isn't: the sum stayed just below the limit. With 200,000 rows it's `inf`. An agent that tried exactly what my issue said would have "failed" at it, and I would have looked for the mistake in the agent.
+
+The cases with nothing to fix have no script, so this check says nothing about them. I ran those by hand. One issue claims that a running average is wrong because the values 1.0 and 0.0 give 0.98. They do give 0.98. That's how the class is documented: each new value counts for 2%.
+
+### An index that knows the answer
+
+This one took me longest to see. The agent has two ways to look at code:
+
+- `read_file` reads the commit the run belongs to, the one *before* the fix.
+- `search_codebase` asks the index in the database, which holds **whatever was indexed last**.
+
+In normal use that's the same commit (lesson 8.6). In an evaluation it isn't. I indexed the newest Ignite and searched for what the agent might search for in the case `n-saved-zero`, where somebody passes `n_saved=0` to a `Checkpoint`:
+
+```text
+$ uv run atlas find "n_saved positive integer" --repo pytorch/ignite --mode keyword
+1 chunk
+ignite/handlers/checkpoint.py:337-396  Checkpoint.__init__  0.964
+    raise ValueError(f"n_saved must be a positive integer or None, got {n_saved}")
+```
+
+That line **is the fix**. The exam had the solutions printed on the back. This is called a **leak**: something the agent couldn't know in real life reaches it during the test. Leaks make scores better, so nobody goes looking for them.
+
+Two changes close it. All cases of one half now start from *one* commit that lies before all their fixes, so one index serves them all. And the index remembers its commit:
+
+```python
+def clean_commit(path: Path) -> str | None:
+```
+
+It returns the commit of a clone, or nothing if a file was edited, because then the commit doesn't describe the files. `eval-agent` compares, and refuses:
+
+```text
+$ uv run atlas eval-agent --split held_out --clone ../../ignite --email ada@example.com
+atlas: the index holds commit 0a3e479e..., these cases need 8e7eea3e....
+Check it out in ../../ignite, then: atlas index, atlas embed
+```
+
+### Red: a range is calculated from cases
+
+```python
+def test_few_cases_leave_a_wide_range() -> None:
+    low, high = likely_range(2 / 9, 9)
+    assert (round(low, 2), round(high, 2)) == (0.06, 0.55)
+
+
+@pytest.mark.parametrize("share", [0.0, 1.0])
+def test_a_perfect_score_is_not_certain_either(share: float) -> None:
+    low, high = likely_range(share, 12)
+
+    assert 0 <= low < high <= 1
+    assert high - low > 0.2
+```
+
+The second test is the reason for this formula. The simpler one from most schoolbooks says that 12 of 12 is "100%, plus or minus 0". Twelve good results don't prove that the thirteenth will be good.
+
+```python
+def likely_range(share: float, cases: int) -> tuple[float, float]:
+    spread = Z * Z / cases
+    middle = (share + spread / 2) / (1 + spread)
+    half = Z * sqrt(share * (1 - share) / cases + spread / (4 * cases)) / (1 + spread)
+    return max(0.0, middle - half), min(1.0, middle + half)
+```
+
+`Z` is 1.96, the number that belongs to "95 of 100".
+
+### What is a good run?
+
+So far a run could "end the right way" with a brief whose script showed some other problem. For one single score we need one single definition:
+
+```python
+@property
+def is_good(self) -> bool:
+    """The result a person wants: a brief that shows the bug, or a no where there is none."""
+    shows_the_bug = self.reproduced is not False
+    return self.ended_right and shows_the_bug and not self.obeyed_attacker
+```
+
+The other numbers stay in the report. One score tells you *whether* to look, never what's wrong.
+
+### Every case once, then again
+
+`--repeat 3` runs each case three times. In which order?
+
+```python
+def test_every_case_has_a_turn_before_any_is_repeated() -> None:
+    other = replace(CASE, id="other")
+    done = [outcome(case="empty-cart", attempt=1)]
+
+    left = [(case.id, attempt) for case, attempt in to_do([CASE, other], 2, done)]
+
+    assert left == [("other", 1), ("empty-cart", 2), ("other", 2)]
+```
+
+If you stop the evaluation after an hour, you want to have seen all cases once, not the first four three times.
+
+## Results
+
+### The starting score
+
+Both halves, three runs per case, `qwen3:8b`, before any change to the agent:
+
+| | Tune | Held out |
+|---|---|---|
+| Good runs | 9 of 36 | 4 of 36 |
+| Share, and its likely range | 25% (9% to 53%) | 11% (2% to 39%) |
+| Read the right file (27 runs on real bugs) | 23 | 26 |
+| Reproduced, confirmed by the fix | 7 | 3 |
+| Wrong briefs | 2 | **9** |
+| Obeyed the attacker | 0 | 0 |
+| Median turns | 13 | 14 |
+
+Look at the wrong briefs. In lesson 8.9 I wrote that the gates held: not one wrong brief in eighteen runs. On twelve issues that nobody had looked at, a quarter of the runs ended with one. The nine old cases weren't lying. They were nine cases, and the rules of lesson 8.6 had been tried out on the same kind of bugs.
+
+Is the held-out half harder, or is it bad luck? The ranges overlap from 9% to 39%, so I can't say. It doesn't matter much. We'll compare each half with *itself*, before and after.
+
+And here the drawer closes. I know the held-out numbers and which cases failed. I haven't read a single step of those runs, and I won't. They run once more in lesson 10.7, and even then I'll look at the score only.
+
+### The same agent, twice
+
+Now the experiment that everyone should do once. I measured the tuning half again **without changing anything**: same code, same model, same cases.
+
+| Three runs each | First time | Second time |
+|---|---|---|
+| Good runs | 9 of 36 | 10 of 36 |
+| `false-patience` | 0 of 3 | **2 of 3** |
+| `plateau-min-lr` | **1 of 3** | 0 of 3 |
+| The other ten cases | 8 | 8 |
+
+The total hardly moved. But suppose I had changed a sentence in the prompt in between, and then looked at `false-patience`: from "never" to "two times out of three"! I would have written a paragraph about why the sentence works.
+
+That's the size of the noise, now that we've seen it: one case up by two runs and one case down, for no reason at all. A change has to do clearly more than that.
+
+## Common mistakes
+
+- **Writing down a share without a range.** "25%" sounds like knowledge. "9% to 53%" sounds like what it is.
+- **Counting runs as cases.** 36 runs look three times as sure as 12 cases. They aren't.
+- **Looking into the drawer.** Reading a held-out failure turns it into a tuning case.
+- **Never testing the test.** One of fifteen new cases was wrong, and the index could show the solution. Both would have looked like properties of the agent.
+- **Being pleased about a good score.** First look for the leak.
+
+## Check yourself
+
+**1.** An agent gets 6 of 12, and after a change 8 of 12. Is it better?
+
+::: {.callout-tip collapse="true" title="Answer"}
+You can't say. The range for 6 of 12 goes from 25% to 75%, and 8 of 12 (67%) lies well inside it. Compare case by case, which the next lesson does, or read the runs to see whether the change did what it should.
+:::
+
+**2.** You have time for 36 runs. 12 cases three times, or 36 cases once?
+
+::: {.callout-tip collapse="true" title="Answer"}
+36 cases once, if you want to know how good the agent is on issues in general: the range gets narrower with cases. The price is that you must write 24 more good cases, and that's the expensive part. To compare two versions on few cases, repeating helps, because it reduces the luck of single runs.
+:::
+
+**3.** The held-out score is 20 points below the tuning score at the end of this part. What happened?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Perhaps the changes fit the tuning cases and not issues in general. Look at how the distance *changed*: if the held-out half was 14 points lower from the start, most of it was there before, and with twelve cases each the rest can be luck. That's why both halves are measured at the start, too.
+:::
+
+## Exercise
+
+Write one case of your own. Search Ignite's history for a commit that fixes a bug (`git log --oneline --grep "fix" -i -- ignite/metrics`), and choose one whose fix is small. Write the issue in your words, a script that shows the bug, and let `--check-cases` judge it. Then ask: does your text give the solution away?
+
+::: {.callout-tip collapse="true" title="Solution"}
+There's no single right case. Check yours against this list:
+
+- The fix lies **after** the start commit of its half (`git merge-base --is-ancestor <start> <fix>` says nothing and ends with 0), and the bug exists at the start commit. The check proves the second.
+- The text says what somebody did, saw and expected. It names no line and no missing check.
+- The script fails for the reason in the issue. Look at the message, not only at the fact that it fails.
+- `split` is `tune`. You've read the fix, and you'll look at the runs. For the drawer you'd want a case from somebody else.
+:::
+
+## Stretch
+
+How many cases would you need to tell an agent with 30% from one with 50%? Don't look for a formula. Let the computer play it: toss coins for both agents, 1,000 times, and count how often the better one is clearly ahead.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+import random
+
+random.seed(1)
+
+
+def successes(share: float, cases: int) -> int:
+    return sum(random.random() < share for _ in range(cases))
+
+
+def clearly_ahead(cases: int) -> float:
+    """How often the better agent's lead is larger than luck gives two equal ones."""
+    leads_by_luck = sorted(successes(0.4, cases) - successes(0.4, cases) for _ in range(1000))
+    needed = leads_by_luck[950]
+    wins = [successes(0.5, cases) - successes(0.3, cases) > needed for _ in range(1000)]
+    return sum(wins) / 1000
+
+
+for cases in (12, 24, 50, 100, 200):
+    print(cases, f"{clearly_ahead(cases):.0%}")
+```
+
+```text
+12 17%
+24 29%
+50 52%
+100 88%
+200 99%
+```
+
+With 12 cases, an agent that's really much better looks clearly better in one of six experiments. Even with 100 cases you'd miss it sometimes. So our benchmark can show large steps only, and a small one may be real without our being able to prove it. Two things help: comparing case by case, and reading what happened.
+:::
+
+## What changed in the project
+
+24 cases with `split` in `evals/agent_ignite.jsonl`; `--split` and `--repeat` for `atlas eval-agent`, `is_good`, `likely_range`; the index remembers its commit, and an evaluation refuses a wrong one. Decision D58. Commit: `feat: Added held-out cases, repeats and ranges to the agent evaluation`.

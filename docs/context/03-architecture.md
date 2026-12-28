@@ -95,7 +95,7 @@ flowchart LR
 
 ## Agent runs
 
-A run is a state machine stored in Postgres. The agent worker advances it one step at a time, so a crash or deploy resumes from the last completed step. What comes next is never stored: it follows from the steps. Postgres is also the queue for runs (`FOR UPDATE SKIP LOCKED`, a lease of ten minutes); jobs stay in Redis. Limits per run: 15 turns, 200,000 tokens, 30 minutes of working time, 3 attempts per step; 3 unfinished runs per user.
+A run is a state machine stored in Postgres. The agent worker advances it one step at a time, so a crash or deploy resumes from the last completed step. What comes next is never stored: it follows from the steps. Postgres is also the queue for runs (`FOR UPDATE SKIP LOCKED`, a lease of twelve minutes); jobs stay in Redis. Limits per run: 15 turns, 200,000 tokens, 30 minutes of working time, 3 attempts per step; 3 unfinished runs per user.
 
 ```mermaid
 stateDiagram-v2
@@ -125,10 +125,14 @@ The agent loop is our own code on the Messages API, not a hosted agent service, 
 | `search_codebase` | Hybrid search over the indexed target | None |
 | `read_file` | Read a file range from the snapshot of the run's commit | None |
 | `find_tests` | The test files that cover a source file, the closest first (8.10) | None |
-| `run_in_sandbox` | Run a script in the target's sandbox image and judge by fixed rules whether it ends with the expected error (`agent/workbench.py`); a success is checked twice | Sandboxed only |
+| `run_in_sandbox` | Run a script in the target's sandbox image and judge by fixed rules whether it ends with the expected error (`agent/workbench.py`); a success is checked twice. Every no ends with one next step, by fixed rules (10.4) | Sandboxed only |
 | `run_tests` | Run one test file of the project, or one test | Sandboxed only |
 | `submit_brief` | Finish with the brief's sections as structured data. Refused if a file, a line or a quote doesn't exist, if it contains code, or if no script failed as described | Moves run to `waiting_approval` |
 | `report_not_actionable` | Finish without a brief, with the reason. Refused before the agent has read code and run a script, and if it contains a web address | Moves run to `not_actionable` |
+
+What the model reads is a view of the saved steps (`agent/context.py`, 10.5): repeated requests are left out and replaced by one note at the end, except with Claude, whose history only grows and is cached. `AGENT_PHASES=true` splits a run into locating (with the extra tool `found_code`), reproducing and writing (`agent/phases.py`, 10.6). It is off, because it solved fewer cases with the local model (D61).
+
+The model is `qwen3:8b` without thinking, chosen by a rule and a measurement (10.7, D62). `CHAT_MODEL` and `CHAT_THINK` change it. For local models, nested forms are written out where they are used, because not every model's template passes `$defs` on. `atlas replay` (`agent/replay.py`, 10.8) gives the requests of a saved run to today's tools and shows which answers changed; it never changes the run.
 
 A model that answers in plain text is reminded to finish with one of these two, twice at most; then the run has failed. The reproduction in a brief comes from the sandbox step, never from the form. Setup commands and rules per project are written by a person (`agent/projects.py`).
 
@@ -136,7 +140,7 @@ Approval: at least 100 characters, no eight words in a row from the brief. `GET 
 
 Text by strangers goes through `untrusted.py`: between tags in prompts, and without links, images or HTML in a brief. `run_steps` and `approvals` are append-only: a trigger refuses changes, except when the whole run is deleted with its user.
 
-There is no tool that writes to GitHub, the network, or the host. A run keeps the commit it started with (`agent_runs.commit`) for reading and running. It has at most 8 sandbox runs; a project without a sandbox image gets no sandbox tools. Old snapshots are pruned (5.4), so a run that stays paused for many syncs fails when it goes on.
+There is no tool that writes to GitHub, the network, or the host. A run keeps the commit it started with (`agent_runs.commit`) for reading and running. It has at most 8 sandbox runs, refused repetitions not counted; a project without a sandbox image gets no sandbox tools. Old snapshots are pruned (5.4), so a run that stays paused for many syncs fails when it goes on.
 
 ## Sandbox
 

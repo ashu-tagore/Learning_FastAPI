@@ -137,3 +137,14 @@ website:
           - part-9-scale-and-career/04-case-studies-and-interviews.qmd
           - part-9-scale-and-career/05-capstone-courier.qmd
           - part-9-scale-and-career/06-telling-your-story.qmd
+      - section: "Part 10: AI engineering: A better agent"
+        href: part-10-better-agents/index.qmd
+        contents:
+          - part-10-better-agents/01-reading-failures.qmd
+          - part-10-better-agents/02-a-benchmark-you-can-believe.qmd
+          - part-10-better-agents/03-faster-experiments.qmd
+          - part-10-better-agents/04-feedback-a-model-can-use.qmd
+          - part-10-better-agents/05-what-the-model-reads.qmd
+          - part-10-better-agents/06-guided-phases.qmd
+          - part-10-better-agents/07-choosing-models.qmd
+          - part-10-better-agents/08-review-and-practice.qmd

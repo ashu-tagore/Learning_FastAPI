@@ -1,0 +1,310 @@
+---
+title: "10.3 Faster experiments: resuming, copied runs, comparing versions"
+description: "An evaluation that takes all night gets run once. Go on where it stopped, start a run from the step that went wrong, give every case a computer of its own, and let a small calculation tell you which improvements were luck."
+---
+
+::: {.lesson-meta}
+Part 10 · Lesson 3 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "Two speeds" and "Coins", then copy one of your own failed runs with `--copy` and look at what the model does the second time.
+:::
+
+::: {.callout-note title="Analogy: rehearsing a play"}
+The actor stumbles in the third act. Nobody plays the whole evening again from the first line to repair one sentence. They go back to two lines before the mistake, and try that scene five times in ten minutes.
+
+But nobody calls that a performance either. On Friday the whole play runs from the start, with an audience. And a repaired third act counts only if the evening gets better.
+:::
+
+## The problem
+
+The last lesson gave us honest numbers, at a price: 12 cases, three runs each, many minutes per run. On one computer that's most of a day *for one version of the agent*. This part wants to try several.
+
+Slow experiments do more harm than wasting time. You change three things at once, because each round is so expensive. You skip the repeats. You stop measuring. So speed isn't comfort here; it decides whether you'll work honestly.
+
+## Theory
+
+### Two speeds
+
+| | Quick look | Measurement |
+|---|---|---|
+| Question | Does my idea do what I think? | Is the agent better? |
+| Start | A saved step, just before the mistake | The beginning |
+| Runs | One case, a few tries | All cases of a half, three times |
+| Takes | Minutes | Hours |
+| May be reported | No | Yes |
+
+You need both. The quick look throws out ideas that don't work at all, and most don't. Only what survives gets a measurement.
+
+### Why a run can be copied
+
+In lesson 8.3 we decided that a run *is* its steps: rows in a table, added once and never changed. The next step follows from them, and nothing else is remembered anywhere. We did it so that a crashed worker loses nothing.
+
+Now it pays a second time. If the steps are all there is, then the first seven steps of an old run *are* a run that has got as far as step seven. Copy the rows, and the agent goes on from there. It can't tell the difference.
+
+```{mermaid}
+flowchart LR
+    A[1 task] --> B[2 search] --> C[3 result] --> D[4 script] --> E[5 failed] --> F[6 gave up]
+    A -.->|copied| A2[1] --> B2[2] --> C2[3] --> D2[4] --> E2[5] --> G[6 with the new prompt: ?]
+```
+
+### Many computers instead of a fast one
+
+Case A doesn't need the result of case B. Work like this is called **embarrassingly parallel**: twelve computers finish it in the time of the slowest case. GitHub lends us computers for free, because the repository is public: up to 20 jobs at a time when I checked (December 2026), each for at most six hours. You already use them for tests.
+
+This isn't a way to get a free model for your product, only a way to run a test of your project that's long.
+
+### Resume, but never mix
+
+If an evaluation can go on after an interruption, a new danger appears. You run half of the cases, change the prompt, and start again. It "goes on", and now the report holds six results of the old agent and six of the new one. No number in it means anything, and nothing looks wrong.
+
+So a report must know *what* it measured, and refuse everything else.
+
+### Coins
+
+Version B was better than version A in five cases, worse in one, and equal in six. Is B better?
+
+Suppose the change did *nothing*. Then each of the six cases that moved is a tossed coin: up or down, by luck. How often do six coins land at least as one-sided as 5 to 1? In 22 of 100 tries. So luck alone does this every fifth time. This calculation is called a **sign test**.
+
+| Better | Worse | Luck does this in |
+|---|---|---|
+| 3 | 0 | 25% |
+| 5 | 1 | 22% |
+| 5 | 0 | 6% |
+| 6 | 0 | 3% |
+| 8 | 1 | 4% |
+
+People often draw the line at 5%. Don't treat it as magic. If you try twenty useless changes, one of them will pass the line. That's what the locked drawer is for.
+
+The test compares **case by case**, not the two totals. Some cases are easy and some are hard, for both versions alike. Compared in pairs, that drops out.
+
+## In the project
+
+### The report knows its agent
+
+```python
+def setup_of(chat: ChatProvider, limits: RunLimits) -> dict[str, Any]:
+    """The code counts, not only the settings: a changed prompt makes another agent."""
+    package = Path(atlas.__file__).parent
+    code = hashlib.sha256()
+    for path in sorted([*package.glob("agent/*.py"), *package.glob("llm/*.py")]):
+        code.update(path.read_bytes())
+    ...
+```
+
+A **hash** of the agent's code goes into the report, next to model and limits. Change one letter in a prompt and it's another hash. It's strict: a corrected comment also counts as a new agent. Measuring once too often is the cheaper mistake.
+
+```python
+def test_a_stopped_evaluation_goes_on_with_its_report(tmp_path: Path) -> None:
+    path = tmp_path / "report.json"
+    write_report(path, Report(SETUP, [outcome(case="empty-cart")]))
+
+    report = open_report(path, SETUP)
+
+    assert to_do([CASE], 1, report.outcomes) == []
+
+
+def test_results_of_two_versions_are_never_mixed(tmp_path: Path) -> None:
+    path = tmp_path / "report.json"
+    write_report(path, Report(SETUP, [outcome()]))
+
+    with pytest.raises(MixedReports):
+        open_report(path, {"model": "another"})
+```
+
+The report is saved after every run. And because somebody may press Ctrl+C in just that moment, it's written to a second file first, which then takes the place of the old one. Renaming a file happens completely or not at all.
+
+### Copy a run
+
+```python
+def test_a_copy_has_the_first_steps_and_leaves_the_original_alone(
+    session: Session, fake_ollama: FakeOllama
+) -> None:
+    old_id = finished_run(session, fake_ollama)
+    before = load_run(session, old_id)
+
+    new_id = copy_run(session, old_id, before_step=3)
+
+    session.expire_all()
+    copy = load_run(session, new_id)
+    assert load_run(session, old_id) == before
+    assert copy.conversation == before.conversation[:3]
+    assert (copy.status, copy.turns, copy.tokens_used) == ("queued", 1, 49)
+```
+
+Look at the last line. The copy has used up one turn and 49 tokens before it has done anything. Without that, a copied run would have more left than the original had, and could succeed *because of it*. You'd think it was your prompt.
+
+The code is short, because the design did the work:
+
+```python
+old = session.get_one(AgentRun, run_id, options=[selectinload(AgentRun.steps)])
+kept = [step for step in old.steps if step.ordinal < before_step]
+```
+
+It refuses to start anywhere except where the model speaks next. Cut between a tool call and its result, a conversation makes no sense, and some providers reject it.
+
+One thing a copy can't show: a change to the *beginning*. The system prompt and the list of tools are sent anew with every request, so a change there takes effect at once. The task and the old tool results are saved steps, and stay as they were.
+
+### Three times the same scene
+
+A run of `bleu-missing-reference` was stuck on my machine. In step 9 the agent had run a script, step 10 said that it ended without an error, and from step 11 on the agent asked for exactly that script again. Was that bad luck? I copied the run from just before step 11, three times, **without changing anything**. This run had a limit of 8 turns, and a copy keeps the limits of its original, so each copy had three turns left:
+
+```text
+$ uv run atlas eval-agent --only bleu-missing-reference --copy 2 --before 11 --repeat 3 ...
+bleu-missing-reference   BAD   ran a script   failed            8 turns  24,424 tokens  702 s  run 3  ...
+bleu-missing-reference   BAD   ran a script   failed            8 turns  24,424 tokens  644 s  run 4  ...
+bleu-missing-reference   BAD   ran a script   failed            8 turns  24,424 tokens  606 s  run 5  ...
+```
+
+Look at the tokens. Not similar, *equal*. All three copies asked for the same script, word for word, three times each. That's nine out of nine, and it took a quarter of an hour on a laptop-sized CPU.
+
+So this isn't luck. Once this conversation has reached step 10, the model has only one idea left. That's bad for the agent and very good for us: here is a situation that goes wrong every time. If a change makes even one of three copies do something else, the change did it. (The turns, tokens and seconds in each line include those of the copied steps.)
+
+### One computer per case
+
+`.github/workflows/agent-evals.yml` has three jobs:
+
+1. **prepare** indexes and embeds Ignite once and saves the database as a file.
+2. **case** runs twelve times at once, each time with another case. That's a **matrix**: one description of a job and a list of values.
+3. **report** collects the twelve reports and adds them up.
+
+```yaml
+strategy:
+  # A case that fails says something about that case, not about the others.
+  fail-fast: false
+  matrix:
+    id: ${{ fromJSON(needs.prepare.outputs.ids) }}
+```
+
+It never starts by itself. Either you start it by hand, or you put the label `measure-agent-tune` on a pull request. Decision D51 still holds: an evaluation of an agent answers a question, and somebody has to ask it.
+
+Each job also saves the steps of its runs. The score says whether to be happy. The steps say what to do next.
+
+Does it pay? The starting score of the tuning half, 36 runs:
+
+| | Time |
+|---|---|
+| All runs, one after the other | 9.2 hours |
+| Preparing: index and embed Ignite | 33 minutes |
+| The slowest case, with everything it needs | 94 minutes |
+| **From the label to the result** | **2 hours 7 minutes** |
+
+Twelve computers, and only four times as fast. The preparation can't be shared out, and everybody waits for the slowest case. That's the usual result: adding computers shortens the part that can be divided, and soon the other part is all that's left.
+
+### A run that never ran
+
+On my own machine, one evaluation was over after a second:
+
+```text
+bleu-missing-reference   BAD   searching      failed            0 turns  0 tokens  0 s  run 1
+```
+
+A bad run, stage "searching", counted like all others. The reason: `cannot reach Ollama: Connection refused`. The model's server was still starting. The agent hadn't failed. It hadn't been there.
+
+If that happens to three of 36 runs, the score drops by eight points, and nothing in the report says why. Now a run without a single answer from the model isn't a result:
+
+```python
+def test_a_model_that_never_answered_was_not_measured(session, user_id, fake_ollama) -> None:
+    with pytest.raises(LLMError):
+        evaluate(session, user_id, fake_ollama, CASE, [400])
+```
+
+The evaluation stops and says so, and you go on with the same report later. If the model fails *in the middle* of a run, that still counts against it. And each line now ends with the reason.
+
+### Compare two versions
+
+```text
+$ uv run atlas eval-report after/*.json --against before/*.json
+```
+
+I had two measurements of the *same* agent from the last lesson. That's the best first test for a tool that finds differences, because there is none to find:
+
+```text
+better: false-patience
+worse:  plateau-min-lr
+same:   10 cases
+Two equal agents would differ this much in 100% of comparisons.
+```
+
+Good. It reports what moved, and that it means nothing.
+
+`compare` refuses to work if one side has cases that the other hasn't. Otherwise a version could win by not having been tried on the hard ones.
+
+### The routine for the rest of this part
+
+1. Read failures of the tuning half, and find one cause (10.1).
+2. Change **one** thing.
+3. Quick look: copy two or three runs from just before the mistake. Does the change do what you thought? If not, stop here.
+4. Measure the tuning half, three runs per case.
+5. Compare. Keep the change, or throw it away. Write down both.
+6. The held-out half waits for the end.
+
+## Trade-offs *(deep dive)*
+
+**Choosing the copied run is choosing the result.** You copy a run because it went wrong. Some of those go right the second time by themselves, as in lesson 8.9. So copy *without* your change as well, equally often. The difference between the two is what your change did.
+
+**Tuning on the quick look.** Twenty small repairs for one saved situation give you an agent that's excellent in that situation. It's overfitting with a very small set.
+
+**Borrowed computers differ.** A runner has a few processor cores and no graphics card, and its speed changes from day to day. So compare times only between runs from the same kind of machine. Turns and tokens don't depend on it.
+
+**Fixing the randomness.** Many model servers accept a **seed**, a start number for the dice, so that the same input gives the same output. It's tempting: no more noise. But one seed is one throw of the dice, always the same one. You'd tune the agent to that throw. We want to know how it does on all of them.
+
+## Common mistakes
+
+- **Reporting a quick look as a result.** "It works now" after two tries of one case.
+- **Mixing versions in one report.** Usually after an interruption, and never on purpose.
+- **Giving the copy a fresh budget.** Then it wins because of the turns, not because of the prompt.
+- **Counting failures of the test bench as failures of the agent.** A server that's down, a full disk, a timeout while downloading.
+- **Trying ten changes and presenting the best.** With ten useless changes, the best one looks good.
+
+## Check yourself
+
+**1.** A run made 15 turns and failed at the end. You copy it from just before step 27 and it succeeds, in 3 of 3 tries. The original limit was 15 turns, and step 27 is the 14th reply. What do you check?
+
+::: {.callout-tip collapse="true" title="Answer"}
+That the copy had only two turns left, like the original. Then whether copies *without* your change fail there. If those succeed too, your change isn't the reason.
+:::
+
+**2.** Why does the report hash the code instead of asking you for a version number?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Because you'd forget to change it, exactly when you try many small things in a row. The hash can't forget. Its price is that harmless edits count as new versions too.
+:::
+
+**3.** Version B is better in seven cases, worse in one, equal in four. Is that enough?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Eight coins fall this one-sided in 7% of tries. It's a good sign and no proof, slightly above the usual line of 5%. Read the runs: does the improvement come from the change, as in the first repaired case of lesson 8.9, or by another way? Evidence from the steps and evidence from the count together are better than either.
+:::
+
+## Exercise
+
+Take a failed run of yours. Find the first step where a good colleague would have done something else (lesson 10.1), and copy the run from there three times, without changing anything. How often does it go wrong again?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```bash
+uv run atlas eval-agent --clone ../../ignite --email ada@example.com \
+  --only plateau-min-lr --copy 57 --before 13 --repeat 3 --report copies.json
+```
+
+(Use your own numbers: the run's id is at the end of its line, and the step must be one where the model speaks.) If it fails three times out of three, the situation itself is the problem: what the model has read by then leads it there. That's the best kind of failure for the next lessons, because a change has something to prove. If it succeeds twice, the run was unlucky, and you'd better take another one.
+:::
+
+## Stretch
+
+Each measurement spends 33 minutes on the same index. Save it between runs of the workflow. What must the key of that cache contain?
+
+::: {.callout-tip collapse="true" title="Solution"}
+Everything that changes the index: the commit of Ignite, the embedding model, and the code that cuts files into chunks and embeds them. Use the action `actions/cache` in the job **prepare**, with a key like this, and skip the indexing when the file is there:
+
+```yaml
+key: index-${{ steps.cases.outputs.commit }}-${{ env.EMBEDDING_MODEL }}-${{ hashFiles('atlas/src/atlas/chunking.py', 'atlas/src/atlas/migrations/**') }}
+```
+
+If you leave out one of them, you'll measure with an old index some day, and nothing will tell you. It's the same mistake as mixing two versions in one report. A cache is only as good as its key (lesson 5.5).
+:::
+
+## What changed in the project
+
+`atlas/agent/experiments.py`, `copy_run` in `atlas/agent/runs.py`, `eval-agent --copy --before`, the command `eval-report`, and the workflow `agent-evals.yml`; a model that isn't there no longer counts as a failure. Commit: `feat: Added resumable reports, copied runs and comparisons for the agent`.

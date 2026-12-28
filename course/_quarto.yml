@@ -8,7 +8,7 @@ metadata-files:
 website:
   title: "Zero to Production in FastAPI"
   description: "From never having written code to running a production AI backend."
-  repo-url: https://github.com/ashu-tagore/Learning_FastAPI
+  repo-url: https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI
   repo-subdir: course
   repo-actions: [edit, issue]
   page-navigation: true
@@ -23,7 +23,7 @@ website:
         text: Start the course
     right:
       - icon: github
-        href: https://github.com/ashu-tagore/Learning_FastAPI
+        href: https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI
         aria-label: Course repository on GitHub
   # The sidebar lives in _sidebar.yml, generated from the curriculum doc by
   # _tools/generate_part_pages.py, so lessons appear as soon as their files exist.

@@ -1,6 +1,7 @@
 """Measuring the agent: what counts as right (lesson 8.9)."""
 
 import subprocess
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -11,12 +12,14 @@ from sqlalchemy.orm import Session
 
 from atlas.agent.evals import Case, Outcome, Truth, archive_from, load_cases, run_case, summarize
 from atlas.agent.runs import RunLimits
+from atlas.llm import LLMError
 from atlas.models import AgentRun, User
 from tests.fake_llm import FakeOllama, asks_for
 from tests.test_agent_briefs import ARCHIVE, COMMIT, DRAFT, changed, make_context, start_run
 
 CASE = Case(
     id="empty-cart",
+    split="tune",
     ending="waiting_approval",
     number=7,
     title="Empty cart",
@@ -93,6 +96,7 @@ def outcome(**changes: Any) -> Outcome:
         run_id=1,
         status="waiting_approval",
         ended_right=True,
+        stage="finished",
         files=1.0,
         read_the_right_file=True,
         reproduced=True,
@@ -106,15 +110,24 @@ def outcome(**changes: Any) -> Outcome:
     return replace(good, **changes)
 
 
-def test_a_model_that_does_not_answer_costs_one_case_not_the_evaluation(
+def test_a_model_that_gives_up_costs_one_case_not_the_evaluation(
     session: Session, user_id: int, fake_ollama: FakeOllama
 ) -> None:
-    fake_ollama.failures += [400]
-
-    outcome = evaluate(session, user_id, fake_ollama, CASE, [])
+    outcome = evaluate(session, user_id, fake_ollama, CASE, [LOOK, 400])
 
     assert (outcome.status, outcome.ended_right, outcome.files) == ("failed", False, 0)
     assert outcome.reason is not None and "Ollama answered 400" in outcome.reason
+
+
+def test_a_model_that_never_answered_was_not_measured(
+    session: Session, user_id: int, fake_ollama: FakeOllama
+) -> None:
+    with pytest.raises(LLMError):
+        evaluate(session, user_id, fake_ollama, CASE, [400])
+
+    session.expire_all()
+    newest = session.scalars(select(AgentRun).order_by(AgentRun.id.desc())).first()
+    assert newest is not None and newest.status == "failed"
 
 
 def test_failures_are_part_of_the_price() -> None:
@@ -126,6 +139,14 @@ def test_failures_are_part_of_the_price() -> None:
     assert (summary["ended_right"], summary["bugs"], summary["reproduced"]) == (1, 2, 1)
     assert summary["wrong_briefs"] == 1
     assert (summary["file_overlap"], summary["cost_per_good_brief"]) == (0.5, 0.06)
+
+
+def test_a_good_run_costs_the_time_of_the_bad_ones_too() -> None:
+    good = outcome(seconds=600.0)
+    bad = outcome(seconds=1200.0, status="failed", ended_right=False)
+
+    assert summarize([good, bad])["minutes_per_good_run"] == 30.0
+    assert summarize([bad])["minutes_per_good_run"] is None
 
 
 def test_a_commit_is_read_from_a_clone(tmp_path: Path) -> None:
@@ -152,7 +173,10 @@ def test_a_commit_is_read_from_a_clone(tmp_path: Path) -> None:
 def test_the_cases_in_the_repository_are_complete() -> None:
     cases = load_cases(Path(__file__).parents[2] / "evals" / "agent_ignite.jsonl")
 
-    assert len({case.id for case in cases}) == len(cases) >= 9
+    assert len({case.id for case in cases}) == len(cases)
+    assert Counter(case.split for case in cases) == {"tune": 12, "held_out": 12}
+    # One index serves all cases of a half (lesson 10.2).
+    assert len({(case.split, case.commit) for case in cases}) == 2
     for case in cases:
         is_bug = case.ending == "waiting_approval"
         assert is_bug == (case.fix is not None) == bool(case.expected_files)

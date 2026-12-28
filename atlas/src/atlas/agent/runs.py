@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from atlas.llm import ChatResult, Message, ToolCall
 from atlas.llm.calls import record
-from atlas.models import AgentRun, Issue, RunStep, User
+from atlas.models import AgentRun, Issue, LlmCall, RunStep, User
 from atlas.outbox import add_event
 from atlas.untrusted import quoted
 
@@ -47,8 +47,11 @@ MAX_UNFINISHED = 3
 BODY_CHARS = 6_000
 
 # A run whose worker vanished is taken over after this long. Longer than the slowest step:
-# a model may take 5 minutes to answer (llm/ollama.py).
-LEASE = timedelta(minutes=10)
+# a model may take 9 minutes to answer.
+LEASE = timedelta(minutes=12)
+# A brief is a long answer, and a small CPU writes a few words per second. With 5 minutes, one
+# run in seven was cut off, mostly while it wrote its brief (lesson 10.4).
+MODEL_SECONDS = 9 * 60.0
 
 
 class RunExists(Exception):
@@ -160,6 +163,51 @@ def create_run(
     except IntegrityError as error:
         raise RunExists from error
     return run
+
+
+def copy_run(session: Session, run_id: int, before_step: int) -> int:
+    """Start a new run with the first steps of an old one, which stays as it is (lesson 10.3).
+
+    It goes on where the model speaks next. With a changed prompt or tool, that tries the
+    change on exactly the situation where the old run went wrong, minutes later than from
+    the beginning.
+    """
+    old = session.get_one(AgentRun, run_id, options=[selectinload(AgentRun.steps)])
+    kept = [step for step in old.steps if step.ordinal < before_step]
+    is_the_models_turn = any(
+        step.ordinal == before_step and step.kind == "model" for step in old.steps
+    )
+    if not is_the_models_turn:
+        raise ValueError(f"Step {before_step} of run {run_id} is not a reply of the model.")
+    replies = [step.llm_call_id for step in kept if step.kind == "model"]
+    tokens = session.scalar(
+        select(func.sum(LlmCall.input_tokens + LlmCall.output_tokens)).where(
+            LlmCall.id.in_(replies)
+        )
+    )
+    new = AgentRun(
+        user_id=old.user_id,
+        repo_id=old.repo_id,
+        issue_number=old.issue_number,
+        issue_title=old.issue_title,
+        commit=old.commit,
+        max_turns=old.max_turns,
+        token_budget=old.token_budget,
+        max_seconds=old.max_seconds,
+        # What the kept steps have used: the copy gets no more than the old run had left.
+        turns=len(replies),
+        tokens_used=tokens or 0,
+        seconds_used=sum((s.finished_at - s.started_at).total_seconds() for s in kept),
+        steps=[copy_of(step) for step in kept],
+    )
+    session.add(new)
+    session.flush()
+    return new.id
+
+
+def copy_of(step: RunStep) -> RunStep:
+    columns = [c.key for c in RunStep.__table__.columns if c.key not in ("id", "run_id")]
+    return RunStep(**{name: getattr(step, name) for name in columns})
 
 
 def change_status(session: Session, run_id: int, status: str, reason: str | None = None) -> bool:
