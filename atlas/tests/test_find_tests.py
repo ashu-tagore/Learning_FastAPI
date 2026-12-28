@@ -6,7 +6,7 @@ from typing import cast
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas.agent.codebase import Codebase, ProjectFiles
+from atlas.agent.codebase import Codebase, FoundCode, ProjectFiles
 from atlas.agent.toolbox import ToolBox
 from atlas.agent.tools import code_tools
 from atlas.llm import Message, ToolCall
@@ -25,14 +25,17 @@ FILES = {
 }
 
 
-def find_tests(files: dict[str, str], path: str) -> Message:
-    codebase = Codebase(
+def codebase_of(files: dict[str, str]) -> Codebase:
+    return Codebase(
         cast("sessionmaker[Session]", None),
         FakeEmbeddings(),
         "a/shop",
         ProjectFiles(gzip.compress(as_tar(files))),
     )
-    return ToolBox(code_tools(codebase)).run(ToolCall("1", "find_tests", {"path": path}))
+
+
+def find_tests(files: dict[str, str], path: str) -> Message:
+    return ToolBox(code_tools(codebase_of(files))).run(ToolCall("1", "find_tests", {"path": path}))
 
 
 def test_the_test_in_the_matching_folder_comes_first_then_the_most_mentions() -> None:
@@ -83,3 +86,21 @@ def test_at_most_five_are_shown() -> None:
     answer = find_tests({"shop/cart.py": "", **many}, "shop/cart.py")
 
     assert len(answer.content.splitlines()) == 5
+
+
+def test_a_found_place_brings_its_surroundings_and_an_example_of_its_use() -> None:
+    """All that the next phase knows of the search (lesson 10.6)."""
+    cart = "\n".join(f"line {number}" for number in range(1, 101))
+    codebase = codebase_of({**FILES, "shop/cart.py": cart})
+
+    shown = codebase.found(FoundCode(path="shop/cart.py", start_line=50, end_line=52))
+
+    assert "lines 30-72 of 100" in shown
+    assert "How its tests use it:\n\ntests/shop/test_cart.py" in shown
+    assert "from shop.cart import Cart" in shown
+
+
+def test_a_found_place_without_tests_is_still_found() -> None:
+    shown = codebase_of(FILES).found(FoundCode(path="shop/lonely.py", start_line=1, end_line=1))
+
+    assert "x = 1" in shown and "tests" not in shown

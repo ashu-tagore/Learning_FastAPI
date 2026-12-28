@@ -57,6 +57,7 @@ from atlas.agent.briefs import as_markdown
 from atlas.agent.codebase import Codebase, ProjectFiles
 from atlas.agent.loop import AgentContext
 from atlas.agent.mcp_server import serve
+from atlas.agent.phases import guided
 from atlas.agent.runs import (
     MODEL_SECONDS,
     NotIndexed,
@@ -707,11 +708,13 @@ def agent_context(settings: Settings) -> AgentContext | None:
     return AgentContext(
         factory,
         make_chat(settings, timeout=MODEL_SECONDS),
-        make_tools(
-            factory,
-            embedder,
-            SnapshotStore(make_s3_client(settings), settings.snapshot_bucket).download,
-            settings.sandbox_images,
+        guided(
+            make_tools(
+                factory,
+                embedder,
+                SnapshotStore(make_s3_client(settings), settings.snapshot_bucket).download,
+                settings.sandbox_images,
+            )
         ),
     )
 
@@ -902,7 +905,10 @@ def run_agent_eval(args: argparse.Namespace) -> int:
         return 1
     embedder = make_embeddings(settings)
     ctx = replace(
-        ctx, tools_for=make_tools(ctx.session_factory, embedder, download, settings.sandbox_images)
+        ctx,
+        phase_for=guided(
+            make_tools(ctx.session_factory, embedder, download, settings.sandbox_images)
+        ),
     )
     limits = RunLimits(
         settings.agent_max_turns, settings.agent_token_budget, settings.agent_max_minutes * 60
