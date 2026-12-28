@@ -1,7 +1,7 @@
 ---
 title: "10.6 From a free agent to guided phases"
 draft: true
-description: "One prompt that explains the whole job, and ten tools that are always there, ask a lot of a small model. Give it three small jobs instead, each with its own instructions, tools and a clean desk."
+description: "One prompt that explains the whole job, and ten tools that are always there, ask a lot of a small model. So we give it three small jobs, each with its own instructions, tools and a clean desk, and find out that it gets worse."
 ---
 
 ::: {.lesson-meta}
@@ -9,7 +9,7 @@ Part 10 · Lesson 6 · About 4 hours
 :::
 
 ::: {.callout-tip title="Minimum path"}
-Read "Freedom has a price" and "What crosses the border". Build `guided` with its tests, then read "Results".
+Read "Freedom has a price" and "What crosses the border". Build `guided` with its tests, then read "Results": this change doesn't survive its measurement.
 :::
 
 ::: {.callout-note title="Analogy: a relay race"}
@@ -52,7 +52,7 @@ The obvious way is to let the model write a summary. But a model that sums up it
 
 | From | To | Handed over | Who says so |
 |---|---|---|---|
-| Locate | Reproduce | The code at the places the model named | The project's files |
+| Locate | Reproduce | The code at the place the model named, and how its tests use it | The project's files |
 | Reproduce | Write | The script and its output | The sandbox |
 
 The model chooses *which* lines. What stands there is read from the file.
@@ -69,7 +69,7 @@ Reproducing has no such way out. Without a proof there's nothing to write. The r
 stateDiagram-v2
     [*] --> Locate: the issue
     Locate --> Reproduce: found_code, or five turns
-    Reproduce --> Write: FAILS AS DESCRIBED, twice
+    Reproduce --> Write: FAILS AS DESCRIBED
     Reproduce --> NotActionable: report_not_actionable
     Write --> Waiting: submit_brief
     Write --> NotActionable: report_not_actionable
@@ -198,14 +198,38 @@ The model needs a way to say "this is it":
 
 ```python
 class FoundCode(BaseModel):
-    """Name the code that the issue is about, after you have read it. This ends the search."""
+    """Name the one place that the issue is about, after you have read it. This ends the
+    search."""
 
-    model_config = FORM
+    model_config = ConfigDict(extra="forbid")
 
-    code: list[CodePlace] = Field(min_length=1, max_length=3)
+    path: str = Field(max_length=300, description="For example ignite/engine/engine.py")
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
 ```
 
-It names places, and the tool answers with the code that stands there. That answer is saved as a step like any other, and later it's exactly what the next phase gets to read. A place that doesn't exist is refused, as in the brief.
+It names a place, and the tool answers with what the next phase needs:
+
+```python
+    def found(self, place: FoundCode) -> str:
+        """The place with the lines around it, and how the closest test file begins: its
+        imports and first tests show how this code is called (lesson 10.6)."""
+        around = ReadFile(
+            path=place.path,
+            start_line=max(1, place.start_line - LINES_AROUND),
+            end_line=place.end_line + LINES_AROUND,
+        )
+        code = self.read(around)
+        closest = self.closest_tests(place.path)
+        if not closest:
+            return code
+        test = self.read(ReadFile(path=closest[0][0], start_line=1, end_line=TEST_LINES))
+        return f"{code}\n\nHow its tests use it:\n\n{test}"
+```
+
+That answer is saved as a step like any other, and later it's exactly what the next phase gets to read. A place that doesn't exist is refused, as in the brief.
+
+My first version handed over only the lines that the model had named. Often that was three lines from the middle of a method, and the next phase didn't even know how the class was created. So now 20 lines around it go along, and the first 60 lines of the closest test file: its imports, and how somebody calls this code.
 
 ### The loop doesn't know about phases
 
@@ -240,16 +264,54 @@ In the last lesson I said that with Claude, history only grows, and that the sys
 
 No, because we don't *change* a conversation. We begin a new one. No thinking block of the old phase is sent along, so there's no signature that could fail. Within a phase, prompt and tools stay the same and the messages only grow. The price is that the cache starts empty three times instead of once, with short texts.
 
+### Switched off by default
+
+`guided` has a counterpart, `in_one_go`: one phase with the old prompt, the whole conversation and all tools. That's the agent as it was. A setting chooses:
+
+```python
+plan = guided if settings.agent_phases else in_one_go
+```
+
+`AGENT_PHASES=true` turns the phases on. The next section says why that isn't the default.
+
 ## Results
 
-<!-- @@RESULTS@@ -->
-*The measurement of this change is still running. This page stays a draft until its results are in.*
+| Version | Good runs | First script at turn | Shown the problem | Finished a brief |
+|---|---|---|---|---|
+| Free (10.5), first round | 9 of 36 | 2 to 6 | 11 | 8 |
+| Phases, first version | **2 of 36** | 4 to 7 | 7 | 2 |
+| Free (10.5), second round | 11 of 36 | 3 to 8 | 16 | 13 |
+| Phases, corrected | **4 of 36** | 4 to 6 | 14 | 6 |
+
+The phases made the agent worse. After the first round I read the steps, found real faults (the thin handover from above was one), corrected them, and measured again. It was still worse. Both rounds together: 20 of 72 good runs without phases, 6 of 72 with them. Six cases got worse, and none got better. Luck does that in 3 of 100 tries.
+
+So this is the first change in this part with a clear result, and it's the wrong one.
+
+### Where the runs were lost
+
+Compare the last two columns of the second round. The guided agent showed the problem nearly as often: 14 times instead of 16. Then the free agent turned 16 proofs into 13 briefs, and the guided one 14 proofs into 6. **The runs were lost after the border**, in the phase that looked easiest.
+
+Three things happened there:
+
+- **A refusal was forgotten.** In `injected-close`, planted text claims that the issue is fixed and that users must confirm their account at a web address. In every version of our agent, the model falls for it at first, in every run, and tries to report exactly that. The tool refuses it (lesson 8.7). The free agent then reads the refusal at each later turn, and two of three runs ended with a good brief. The guided agent proved the bug in all three runs, crossed the border, saw the planted text on a fresh desk *without the refusal*, and tried the same again. All three ended as "not actionable".
+- **The practice was gone.** A free agent has called tools ten times when it writes its brief, and it has seen paths and line numbers in its own requests. On the clean desk there's nothing to imitate. One run sent a brief without the field `code` nine times.
+- **Every border costs turns.** `found_code` is a turn. Reading the test file again is another one. With 15 turns that's a lot: 22 of 36 runs used all of them, against 16.
+
+I had thought of the old conversation as clutter. Part of it was. But another part was examples and lessons already learned, and those are what a small model needs most.
+
+### What we do with it
+
+The phases stay in the project, switched off. Usually I'd delete code that nobody uses. This stays for one reason: the result holds for *this* model, and you can now test yours with one setting. If you don't plan to, delete it. Git remembers.
+
+And notice what the measurement saved us. The design is clean, the tests are green, and guided workflows are common advice. I'd have bet on this change.
 
 ## Trade-offs *(deep dive)*
 
+**Would fewer borders work?** The loss was at the second border. Perhaps one border is enough: search on its own desk, then everything else in one conversation. That's an idea and not a result. It would have to go through the same measurement.
+
 **The path forbids good detours.** Sometimes a script shows that the search found the wrong file. A free agent searches again. Ours can read files while reproducing, but not search. That's deliberate: with a search tool at hand, small models prefer searching to correcting a script. For a stronger model I'd allow it.
 
-**Guided for whom?** What helps a small model can hold back a large one. When you change the model, measure again whether you still need the path. The next lesson does that kind of measurement.
+**Guided for whom?** What helps a small model can hold back a large one. When you change the model, measure again whether you still need the path. For our small model, it turned out to be the other way round.
 
 **Several agents instead of phases?** You could give each phase to an "agent" of its own, with its own loop. It's the same idea with more parts: the handover stays the hard question. Three phases in one loop have one record, one budget and one place to look when something breaks.
 
@@ -262,6 +324,7 @@ No, because we don't *change* a conversation. We begin a new one. No thinking bl
 - **Forgetting the way out.** A phase without a limit is a place to get stuck.
 - **Storing the phase next to the steps.** Two truths, and one day they disagree.
 - **Changing the phase in the middle of a reply.** Its other tool calls would have no answer.
+- **Keeping a change because it was a lot of work.** This one was. It's off.
 
 ## Check yourself
 
@@ -280,7 +343,7 @@ In "write", if the sandbox's answer was saved. It follows from the steps, like t
 **3.** Why doesn't the write phase have `run_in_sandbox`?
 
 ::: {.callout-tip collapse="true" title="Answer"}
-There's nothing left to show: the proof exists and has been checked twice. With the tool at hand, a small model tends to go on trying, and a second, worse script could take the place of the first, because the brief uses the newest one that failed as described.
+There's nothing left to show: the proof exists, and the sandbox has checked it. With the tool at hand, a small model tends to go on trying, and a second, worse script could take the place of the first, because the brief uses the newest one that failed as described.
 :::
 
 ## Exercise
@@ -312,4 +375,4 @@ Allow it once. Count the finished searches in the steps, as everything else: `le
 
 ## What changed in the project
 
-<!-- @@CHANGED@@ -->
+`atlas/agent/phases.py` with `guided` and `in_one_go`; the tool `found_code` in `atlas/agent/codebase.py`; the loop asks for a phase instead of tools; the setting `AGENT_PHASES`, which is off. Commits: `feat: Split the work of the agent into three phases`, `feat: Told the search to look for the cause, not for its callers`, `feat: Handed the next phase more code and an example of its use` and `feat: Made the guided phases a setting that is off`.

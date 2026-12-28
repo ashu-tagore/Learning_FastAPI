@@ -190,7 +190,7 @@ An advanced part, for after the main course. Part 8 built the agent and a test f
 | 10.3 | Faster experiments: resuming, copied runs, comparing versions | `eval-agent --copy`, `eval-report`, a workflow with one job per case |
 | 10.4 | Feedback a model can use | Sandbox answers that say what to try next |
 | 10.5 | What the model reads: managing context | Shorter prompts from the same history, prompt caching |
-| 10.6 | From a free agent to guided phases | Locate, reproduce, write: each with its own tools |
+| 10.6 | From a free agent to guided phases | Locate, reproduce, write: each with its own tools; measured, and switched off |
 | 10.7 | Choosing models: thinking, size and price per good brief | A model per phase; the score on the held-out half |
 | 10.8 | Review and practice | Unguided: `atlas replay` |
 

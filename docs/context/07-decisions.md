@@ -4,6 +4,21 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D61. The agent stays free; guided phases are a setting that is off (2026-12-28)
+**Decision:** `agent/phases.py` can split a run into locating, reproducing and writing, each with its own prompt, tools and conversation. `AGENT_PHASES` turns it on; the default is the free agent. Changes to the plan of Part 10: lesson 10.6 teaches the phases and the measurement that rejected them.
+**Why:** measured twice on the tuning half with `qwen3:8b`: 6 of 72 good runs with phases, 20 of 72 without (six cases worse, none better, 3% by luck). Runs were lost after the last border: refusals and examples from the earlier conversation were missing.
+**Rejected:** phases by default because the design is cleaner; deleting them (a stronger model may profit, and learners can measure theirs with one setting); a third corrected version (two rounds were clear enough).
+
+### D60. What the model reads is a view of the saved steps (2026-12-28)
+**Decision:** `what_to_read` leaves out repeated requests and says so once at the end; the steps in the database stay complete. A conversation with Claude is never changed, only cached (`cache_control` for requests with tools); cached tokens are priced and logged (`llm_calls.cached_tokens`). The caching has not run against the real API.
+**Why:** 15 of 36 runs ended with three or more identical requests; with 10.4 and 10.5 it was 4 and 5 of 36. The number of good runs did not change measurably (20 of 72 against 19 of 72). Claude's thinking blocks are signed for the history they were written in.
+**Rejected:** deleting steps (audit and copies need them); shortening old file contents (it breaks the prompt cache, and our runs fit); summaries by a model.
+
+### D59. The sandbox says what to do next, by fixed rules (2026-12-28)
+**Decision:** every script that didn't fail as described gets one next step from `advice` (`agent/workbench.py`), at the end of the answer. Advice is about the tool, never about the bug, and never suggests expecting an error that the script happened to raise. Refused repetitions don't count as sandbox runs. A model may take nine minutes for one answer of the agent; the lease of a run is twelve.
+**Why:** an answer that only says no gets the same script again. A first version said "if this is the error from the issue, expect it", and the agent proved its own mistakes: 5 of 36 good runs, 8 wrong briefs. A five-minute limit had cut off 15% of the runs.
+**Rejected:** a second model as adviser (cost, and it can't be tested with an assert).
+
 ### D58. The agent has a held-out half of cases, and scores come with a range (2026-12-27)
 **Decision:** `evals/agent_ignite.jsonl` holds 24 cases, 12 to `tune` on and 12 `held_out`, which are run for a starting and a final score only. Each is run three times. A score is shown with a Wilson interval on the number of cases, not of runs; two versions are compared case by case with a sign test. All cases of a half start from one commit, and `eval-agent` refuses an index of another. A report remembers model, limits and a hash of the agent's code, and never mixes two. The workflow `agent-evals.yml` runs one job per case, by hand or by label. Extends D51.
 **Why:** with nine cases, 2 of 9 is compatible with anything between 6% and 55%. An agent tuned on the cases that measure it gets better at those cases. `search_codebase` reads the index, so an index newer than the case can show the agent the repaired code.

@@ -273,8 +273,27 @@ This helps every version of the agent. So it would be unfair to compare "new adv
 
 ## Results
 
-<!-- @@RESULTS@@ -->
-*The measurement of this change is still running. This page stays a draft until its results are in.*
+I measured on the tuning half: 12 cases, three runs each, `qwen3:8b`.
+
+| Version | Good runs | Got stuck | Wrong briefs |
+|---|---|---|---|
+| Starting version, twice | 9 and 10 of 36 | 15 of 36 | 2 and 4 |
+| The advice that taught cheating | 5 of 36 | | 8 |
+| Corrected advice | 8 of 36 | 6 of 36 | 2 |
+| Starting version, nine minutes | 10 of 36 | 15 of 36 | 2 |
+| **All of this lesson, nine minutes** | **@GOOD@ of 36** | **@STUCK@ of 36** | **@WRONG@** |
+
+"Got stuck" means that the last three or more tool calls were all the same request. (For the first row I count it in the second measurement only, because the first one didn't print its steps. For the bad version I didn't count it.)
+
+There are two results in this table, and they don't agree.
+
+**The advice does what it was made for.** About half as many runs end in a circle. A model that hears what to do next does something else next.
+
+**The agent isn't better.** The number of good runs is where it was. Freed from one dead end, the runs meet the next one: a script that shows the wrong thing, or a brief about the wrong cause. Look at the last column, too. An agent that gets further also *finishes* more often when it's wrong.
+
+The bad version is the one with a clear lesson. One friendly sentence, and wrong briefs doubled at least. Without the quick look and the evaluation, I'd have shipped it.
+
+So do we keep the change? My rule: a change that doesn't raise the score has to earn its place in another way. This one does. It cures a fault that we could see in the steps, it costs nothing, and two of its parts corrected answers that were simply false. But I won't call it an improvement of the agent. The numbers don't say that.
 
 ## Trade-offs *(deep dive)*
 
