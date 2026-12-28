@@ -21,8 +21,7 @@ WAYS_OUT = {
 - or, if the scripts show that the described problem doesn't happen, finish with
   report_not_actionable.""",
 }
-OTHER_WAYS_OUT = """- take the next step with what you know: read another file, or run a script;
-- or finish with submit_brief or report_not_actionable."""
+OTHER_WAYS_OUT = "- take the next step with what you know, with another one of your tools."
 
 
 def what_to_read(conversation: list[Message]) -> list[Message]:
