@@ -143,3 +143,6 @@ website:
           - part-10-better-agents/01-reading-failures.qmd
           - part-10-better-agents/02-a-benchmark-you-can-believe.qmd
           - part-10-better-agents/03-faster-experiments.qmd
+          - part-10-better-agents/04-feedback-a-model-can-use.qmd
+          - part-10-better-agents/05-what-the-model-reads.qmd
+          - part-10-better-agents/06-guided-phases.qmd

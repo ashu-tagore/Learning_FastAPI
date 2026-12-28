@@ -1,0 +1,324 @@
+---
+title: "10.5 What the model reads: managing context"
+draft: true
+description: "The saved steps are the truth. What the model reads is a view of them, and you decide what is in it. Take out what leads it round in circles, keep the beginning unchanged, and let the provider's cache do the rest."
+---
+
+::: {.lesson-meta}
+Part 10 · Lesson 5 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "Two jobs, two texts" and "Going round in circles". Build `what_to_read` with its tests, then read "The beginning is precious" and "Results".
+:::
+
+::: {.callout-note title="Analogy: the file and the desk"}
+A lawyer's archive holds every letter of a case, including the three identical reminders. Nothing is ever thrown away there.
+
+On the desk lies something else: the contract, the last two letters, a note saying "asked three times, no answer, try the phone". Nobody works better by having the whole archive on the desk. And nobody burns the archive because the desk is full.
+:::
+
+## The problem
+
+In the starting version, 134 of 409 tool calls were exact repetitions of an earlier one. And they don't come one at a time. In 15 of 36 runs the last three or more tool calls were all the same request, up to ten in a row, until the turns ran out.
+
+We already answer these without running anything (lesson 8.3): "You did exactly this before, and the answer above would be the same. Read it again, then change something." The model reads that, and asks again.
+
+## Theory
+
+### Two jobs, two texts
+
+Until now, one list of messages does two jobs. It's the **record**: what happened in this run, for the audit trail, the copies of lesson 10.3, and you. And it's the **context**: the text that the model reads next.
+
+The two want opposite things. A record has to be complete. A context has to be *useful*, and more isn't more useful: each irrelevant message costs tokens and pulls attention from the relevant ones.
+
+So we separate them. The steps in the database stay complete, forever. For each request we compute a **view** of them.
+
+### Going round in circles
+
+Why does the model repeat itself, although it's told not to?
+
+A language model continues a text. Now look at the text from its side: request A, answer, request A, "you did that", request A, "you did that". What comes next? The strongest pattern on the page is request A. Our own answers have become part of the pattern. Each repetition makes the next one *more* likely.
+
+So the repetitions have to leave the page. But that alone fails too, in a funny way. Take them out, and the page is exactly what it was before the first repetition. The same text gets the same reply (you saw that in lesson 10.3: three copies, equal to the token). The model would ask for A again, forever, and never even be told.
+
+The text has to *change*. We take the repetitions out and put one message at the end, which says how often this was asked, and what else could be done. With each further repetition the number changes, so it's never the same text twice.
+
+### The beginning is precious
+
+At turn 12 a model reads the system prompt, the tools, the task and eleven turns, of which it has read all but the last one before. Reading means computing, so providers keep the result of that computation for a while. This is a **prompt cache**. If the next request *begins with exactly the same text*, only the rest has to be computed.
+
+"Exactly" is meant literally. The cache works on the **prefix**, the unbroken beginning. Change one letter at the top, and everything after it is computed again. Change something at the end, and nearly nothing is.
+
+| Change | What stays cached |
+|---|---|
+| Add a message at the end | Everything before it |
+| Replace the last message | Everything before it |
+| Shorten a result in the middle | Only what's above it |
+| Put the current time into the system prompt | Nothing |
+
+This sets a price on tidying up. Cutting old messages makes the text shorter *and* throws the cache away. Whether that pays has to be computed, not felt.
+
+### Two providers, two rules
+
+**Ollama** keeps the last prompt in memory by itself. You pay in minutes instead of money: on a computer without a graphics card, reading 1,000 new tokens takes 30 to 50 seconds on mine.
+
+**Claude** charges for it, so it asks you first. Prices per million input tokens (Anthropic's price list, December 2026):
+
+| Claude Opus 5.5 | Price |
+|---|---|
+| Input, normal | $4.00 |
+| Input, and stored for 5 minutes | $5.00 |
+| Input, read from the cache | $0.20 |
+
+Storing costs a quarter more, reading costs a twentieth. So caching pays if the same beginning comes back within five minutes, and an agent does that at each turn. For a question that's asked once, it only makes things more expensive.
+
+And Claude has a second rule. Its replies contain *thinking blocks*, which we must send back unchanged (lesson 8.1). They're signed for the history in which they were written: the system prompt, the tools and all the messages before them. If you take out an older message, a later signature doesn't fit any more, and the API can refuse the request. So **with Claude the history only ever grows**. Our tidying is for models without such a signature.
+
+That's less of a loss than it sounds. The large models rarely go in circles, and the cache makes their long history cheap.
+
+## Diagram
+
+```{mermaid}
+flowchart LR
+    subgraph record [The record, in Postgres]
+      direction TB
+      T[task] --> A[script] --> B[NOT reproduced] --> A2[same script] --> S2[same again] --> A3[same script] --> S3[same again]
+    end
+    record --> V{what_to_read}
+    V -->|local model| L
+    V -->|Claude| C[everything, unchanged, from the cache]
+    subgraph L [The view]
+      direction TB
+      T2[task] --> A4[script] --> B2[NOT reproduced] --> N["You asked for the same run_in_sandbox 2 times. Do something different: ..."]
+    end
+```
+
+## In the project
+
+### Red: what should be left out
+
+```python
+def test_repetitions_at_the_end_become_one_message_that_shows_a_way_out() -> None:
+    *kept, last = what_to_read([TASK, *FAILED, *AGAIN, *AGAIN])
+
+    assert kept == [TASK, *FAILED]
+    assert last.role == "user"
+    assert "the same run_in_sandbox 2 times" in last.content
+    assert "really different script" in last.content and "report_not_actionable" in last.content
+
+
+def test_the_end_is_never_the_same_twice() -> None:
+    """The same prompt would get the same reply again."""
+    prompts = [what_to_read([TASK, *FAILED, *AGAIN * times]) for times in range(4)]
+    ends = {prompt[-1].content for prompt in prompts}
+    assert len(ends) == 4
+```
+
+The second test is the one that you'd forget. Without it, a well-meant tidy-up produces an agent that's stuck *silently*.
+
+### Green: a view, not a change
+
+```python
+def what_to_read(conversation: list[Message]) -> list[Message]:
+    """The conversation without repeated requests, and with a way out if the last ones were.
+
+    A model that reads its own repetition continues it. Taking it out isn't enough, though:
+    that would leave the very prompt which led to the repetition. So the end says something
+    new each time.
+    """
+    # Claude's thinking blocks are signed for the exact history they were written in, so a
+    # changed one is refused. Its history only ever grows; the prompt cache makes that cheap.
+    is_bound_to_its_history = any(message.provider_content for message in conversation)
+    if is_bound_to_its_history:
+        return conversation
+
+    kept: list[Message] = []
+    # The requests at the very end that got nothing new.
+    repeated: list[Message] = []
+    for exchange in exchanges(conversation):
+        if is_repetition(exchange):
+            repeated += exchange[1:]
+        else:
+            kept += exchange
+            repeated = []
+    if repeated:
+        kept.append(user(way_out(repeated)))
+    return kept
+
+
+def exchanges(conversation: list[Message]) -> list[list[Message]]:
+    """The conversation in pieces that belong together: a message and the results it got."""
+    pieces: list[list[Message]] = []
+    for message in conversation:
+        if message.answers is None:
+            pieces.append([message])
+        else:
+            pieces[-1].append(message)
+    return pieces
+
+
+def is_repetition(exchange: list[Message]) -> bool:
+    results = exchange[1:]
+    return bool(results) and all(result.content == SAME_AGAIN for result in results)
+
+
+def way_out(repeated: list[Message]) -> str:
+    last = repeated[-1].answers
+    assert last is not None  # a repetition is made of tool results
+    ways_out = WAYS_OUT.get(last.name, OTHER_WAYS_OUT)
+    return STUCK.format(tool=last.name, times=len(repeated), ways_out=ways_out)
+```
+
+It's a pure function: messages in, messages out, no database. That's why its tests take milliseconds.
+
+An **exchange** is a request with all its results. We only ever leave out whole ones. A tool result without its request makes no sense, and most APIs reject it.
+
+If one reply asks for something old *and* something new, it stays. Half a reply never existed.
+
+In the loop it's one word that changes:
+
+```python
+messages=what_to_read(state.conversation),
+```
+
+The loop still *saves* each repetition. The record is complete, and `load_run` returns it as before.
+
+### Only the end changes
+
+Our note sits at the very end, and disappears when the model does something new. So the beginning stays the same from turn to turn, and both caches keep working. That's worth a test, because a later improvement could easily break it, and nothing would *look* broken. It would only be slower and more expensive.
+
+```python
+def test_only_the_end_of_the_prompt_ever_changes() -> None:
+    """Both providers keep the beginning they have already read, as long as it is the same."""
+    fresh = asked("run_in_sandbox", "FAILS AS DESCRIBED", script="assert False")
+    conversation = [TASK, *FAILED, *AGAIN, *AGAIN, *fresh, *AGAIN]
+    before: list[Message] = []
+    for turn in range(1, len(conversation) + 1, 2):
+        prompt = what_to_read(conversation[:turn])
+        assert prompt[: len(before)] == before
+        has_a_note = prompt[-1].role == "user" and len(prompt) > 1
+        before = prompt[:-1] if has_a_note else prompt
+```
+
+### Caching on Claude
+
+One line switches it on. The API then stores everything up to the last message, and moves that mark along as the conversation grows:
+
+```python
+if request.tools:
+    ...
+    # Only an agent comes back with the same beginning, minutes later. Everybody else
+    # would pay extra for storing a prompt that nobody reads again (lesson 10.5).
+    params["cache_control"] = {"type": "ephemeral"}
+```
+
+The larger part of the work is counting honestly. With a cache, the API's `input_tokens` means only *what the cache had nothing to do with*. If we had left our code as it was, a run that reads 200,000 tokens would have reported a few thousand. The token budget would never have stopped anything, and the cost log would have been wrong.
+
+```python
+def test_claude_stores_an_agents_prompt_and_reports_what_the_cache_did() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def respond(body: dict[str, Any], http: httpx2.Request) -> httpx2.Response:
+        seen.append(body)
+        message = claude_message("Empty.")
+        message["usage"] = {
+            "input_tokens": 100,
+            "cache_read_input_tokens": 9000,
+            "cache_creation_input_tokens": 900,
+            "output_tokens": 300,
+        }
+        return httpx2.Response(200, json=message)
+
+    chat = claude(respond)
+    chat.complete(request())
+    reply = chat.complete(request(tools=(READ_LINES,)))
+
+    assert "cache_control" not in seen[0]  # asked once: storing it would only cost more
+    assert seen[1]["cache_control"] == {"type": "ephemeral"}
+    # Everything the model read, whoever delivered it: the token budget counts on that.
+    assert reply.input_tokens == 10_000
+    assert (reply.cache_read_tokens, reply.cache_write_tokens) == (9000, 900)
+```
+
+So `ChatResult` holds the total, and next to it what was read from the cache and what was stored. `cost_usd` uses the right price for each part, and the cost log has a new column, `cached_tokens` (migration `0024`). Look at it in `atlas llm-usage`: if an agent's cached share is zero, something changes at the beginning of your prompts. A date, a list in random order, a tool that comes and goes.
+
+**What I haven't tested:** I have no key for Claude here, so nothing in this section has run against the real API. The tests check what we send, and how we count an answer in the documented format. The prices and field names are from Anthropic's documentation of December 2026.
+
+What would it save? I can compute that from the 36 saved runs of the starting version. If each turn stores its new part and reads the rest from the cache, the input costs **81% less** at the prices above. It's an estimate: it counts characters instead of tokens, and assumes that no turn takes longer than five minutes.
+
+## Results
+
+<!-- @@RESULTS@@ -->
+*The measurement of this change is still running. This page stays a draft until its results are in.*
+
+## Trade-offs *(deep dive)*
+
+**What else could go.** I counted what the model reads, over all turns of 36 runs. File contents are 36% of it, the scripts it wrote are 24%, search results 14%, sandbox answers 9%. Repetition notices were only 2%. So for *saving tokens*, old file contents would be the first candidate. I left them, for two reasons: our runs fit easily into the model's memory, and a file that disappears has to be read again. Then the loop would say "you did exactly this before", about something the model can't see any more. If your runs are longer, you'll need it. Leave out old results with a note where they were, and allow reading them again.
+
+**Summaries.** Many agents replace old turns by a summary that a model writes, called **compaction**. It's the tool for conversations that don't fit any more. A summary costs a call, breaks the cache once, and can lose the one line that mattered. In our runs there's nothing it's needed for. The next lesson uses a cheaper relative: known facts instead of old attempts.
+
+**A view can lie.** The model no longer sees that it repeated itself, except for the number in the note. When you read a run, you see the record, not what the model saw. Remember that when a step puzzles you. Call `what_to_read` on it and look.
+
+**The five minutes.** Our sandbox may take two minutes, a model several. If a turn takes longer than five minutes, the cache is empty again and you've paid the extra quarter for nothing. There's a storage time of one hour at twice the input price, for conversations with long pauses.
+
+## Common mistakes
+
+- **Deleting from the record.** Then you can neither audit nor copy the run.
+- **Trimming in the middle at every turn.** Shorter prompts, and no cache. Often slower and more expensive than doing nothing.
+- **Putting something volatile at the top.** The time, a random id, the number of turns left. Put it at the end.
+- **Trusting `input_tokens` after switching the cache on.** Read what the field means.
+- **Editing a signed history.** With Claude, append only.
+
+## Check yourself
+
+**1.** Why isn't it enough to leave the repetitions out?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Then the model reads exactly the text that led to the repetition, and most likely gives the same reply. Something has to be different, and it should be something useful.
+:::
+
+**2.** You want to tell the model at each turn how many turns are left. Where do you put it, and why not into the system prompt?
+
+::: {.callout-tip collapse="true" title="Answer"}
+At the end, after the last result. The system prompt is at the beginning: a number that changes there makes the cache useless at every single turn. With Claude it would also break the signatures of the thinking blocks. There, the earlier notes have to stay where they were.
+:::
+
+**3.** A run reads 10,000 tokens at a turn: 9,000 from the cache, 900 stored, 100 neither. What does the input cost on Claude Opus 5.5, and what without a cache?
+
+::: {.callout-tip collapse="true" title="Answer"}
+9,000 at $0.20 per million is $0.0018, 900 at $5 is $0.0045, 100 at $4 is $0.0004: together $0.0067. Without a cache, 10,000 at $4 is $0.04. That's one sixth.
+:::
+
+## Exercise
+
+Write a command for yourself that shows what the model read at a certain step of a run: `show_view(session, run_id, before_step)`. Print each message's role and its first 80 characters.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+def show_view(session: Session, run_id: int, before_step: int) -> None:
+    state = load_run(session, run_id)
+    if state is None:
+        raise ValueError(f"There is no run {run_id}.")
+    for message in what_to_read(state.conversation[:before_step]):
+        asked_for = ", ".join(call.name for call in message.tool_calls)
+        first_line = (message.content or f"asks for {asked_for}").splitlines()[0]
+        print(f"{message.role:<10} {first_line[:80]}")
+```
+
+Try it at the end of a run that was stuck. Because the view is computed from the record, it works for each run you've ever saved. (After the next lesson, a request holds only one phase of a run. Then you'd ask `phase_for` for the conversation first.)
+:::
+
+## Stretch
+
+Shorten old file contents: a `read_file` result that's more than six exchanges old is replaced by a line that says what was read. What does it do to Ollama's cache, and how do you keep the damage small?
+
+::: {.callout-tip collapse="true" title="Solution"}
+At each turn, another result becomes "old", in the middle of the text. So at each turn everything after it has to be computed again. You save tokens and lose time.
+
+Do it in batches. Do nothing until the conversation is longer than, say, 10,000 tokens. Then shorten *all* old results at once, and remember where you cut. The cache breaks once, and the next turns begin with the same text again. Two more things belong to it: `was_answered` has to ignore results that were shortened, so that the model may read them again, and Claude's history has to be left alone.
+:::
+
+## What changed in the project
+
+`atlas/agent/context.py` with `what_to_read`; prompt caching in `atlas/llm/claude.py`, with prices for cached tokens in `atlas/llm/calls.py` and a column `cached_tokens` (migration `0024`). Commits: `feat: Left repeated requests out of what the model reads` and `feat: Cached the prompts of an agent on Claude and priced cached tokens`.

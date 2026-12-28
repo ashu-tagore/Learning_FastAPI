@@ -1,0 +1,315 @@
+---
+title: "10.6 From a free agent to guided phases"
+draft: true
+description: "One prompt that explains the whole job, and ten tools that are always there, ask a lot of a small model. Give it three small jobs instead, each with its own instructions, tools and a clean desk."
+---
+
+::: {.lesson-meta}
+Part 10 · Lesson 6 · About 4 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "Freedom has a price" and "What crosses the border". Build `guided` with its tests, then read "Results".
+:::
+
+::: {.callout-note title="Analogy: a relay race"}
+One runner could run the whole distance. In a relay, three do it, and each one only has to be good at their part.
+
+What makes a relay fast or slow is the handover. The next runner needs the baton and nothing else: not the story of the first runner's cramp in the second bend. And a dropped baton costs more than a slow runner.
+:::
+
+## The problem
+
+Our agent is free. One system prompt explains four steps in order, all tools are there from the first turn to the last, and the model decides what comes next. For a strong model that's ideal.
+
+A small model shows what freedom costs. In the starting version, the agent tried to submit a brief 30 times, and 11 times nothing had been reproduced yet. Runs asked for the same script ten times. And at turn 12, the script it has to correct stands behind three searches, two files and four failed attempts.
+
+## Theory
+
+### Freedom has a price
+
+An **agent** decides itself what to do next. A **workflow** follows a path that the programmer has laid. These aren't two camps; it's a scale, and you choose the place for each part of a job.
+
+| | Free | Guided |
+|---|---|---|
+| Who chooses the next step | The model | The code |
+| Good for | Jobs whose steps you can't know | Jobs whose order is always the same |
+| Fails by | Wandering, forgetting the goal | Meeting a case the path doesn't allow |
+
+Look at our job. *Which* file, *which* script: nobody can know that in advance. But "find the code, then show the problem, then write it down" is the same for each issue. So lay the path for the order, and leave the model free inside each part.
+
+### Three things that make a phase
+
+1. **One job.** A prompt with a single task and a clear end.
+2. **Only the tools for it.** What isn't there can't be misused. A model can't submit a brief too early if there's no `submit_brief` yet.
+3. **A clean desk.** Each phase is a new conversation. It starts with the issue and what's *known*, not with everything that was *tried*.
+
+### What crosses the border
+
+The third point holds the danger. What isn't handed over is lost. So we need to decide what goes along, and who writes it.
+
+The obvious way is to let the model write a summary. But a model that sums up its own work also passes on its mistakes, with more confidence than before. In lesson 8.7 we decided that a brief takes its reproduction from the sandbox, not from the model's claims. The same rule holds here: **facts cross the border, opinions don't.**
+
+| From | To | Handed over | Who says so |
+|---|---|---|---|
+| Locate | Reproduce | The code at the places the model named | The project's files |
+| Reproduce | Write | The script and its output | The sandbox |
+
+The model chooses *which* lines. What stands there is read from the file.
+
+### When a phase doesn't end
+
+Every phase needs a way out, or a stuck search uses up the whole run. After five turns without a named place, reproducing starts anyway, with the two excerpts that were read last. In the starting version, 35 of 36 runs had tried a first script by turn five, so a longer search is an exception.
+
+Reproducing has no such way out. Without a proof there's nothing to write. The run ends with "not actionable", or with its limits.
+
+## Diagram
+
+```{mermaid}
+stateDiagram-v2
+    [*] --> Locate: the issue
+    Locate --> Reproduce: found_code, or five turns
+    Reproduce --> Write: FAILS AS DESCRIBED, twice
+    Reproduce --> NotActionable: report_not_actionable
+    Write --> Waiting: submit_brief
+    Write --> NotActionable: report_not_actionable
+    Waiting --> [*]: a person decides
+    NotActionable --> [*]
+```
+
+| Phase | Tools |
+|---|---|
+| Locate | `search_codebase`, `read_file`, `found_code` |
+| Reproduce | `run_in_sandbox`, `run_tests`, `read_file`, `find_tests`, `report_not_actionable` |
+| Write | `read_file`, `find_tests`, `submit_brief`, `report_not_actionable` |
+
+## In the project
+
+### No new column
+
+Where do we store which phase a run is in? Nowhere. Since lesson 8.3, a run *is* its steps, and everything else follows from them. The phase does too: if there's an accepted `found_code`, locating is over. So a worker that takes over a run knows the phase at once, a copied run (lesson 10.3) is in the right one, and there can't be a column that contradicts the steps.
+
+### Red: the borders
+
+```python
+def test_a_run_begins_by_looking_for_the_code() -> None:
+    phase = phase_after(SEARCHED)
+
+    assert phase.name == "locate"
+    assert phase.conversation == [TASK, *SEARCHED]
+    assert set(phase.toolbox.tools) == {"search_codebase", "read_file", "found_code"}
+
+
+def test_reproducing_starts_with_the_code_and_without_the_search() -> None:
+    failed = did("run_in_sandbox", "NOT reproduced.")
+    phase = phase_after(SEARCHED, FOUND, failed)
+
+    assert phase.name == "reproduce"
+    opening, *said = phase.conversation
+    assert opening.role == "user"
+    assert opening.content.startswith(TASK.content) and "def average" in opening.content
+    assert said == failed
+    assert "submit_brief" not in phase.toolbox.tools and "run_in_sandbox" in phase.toolbox.tools
+
+
+def test_writing_starts_with_the_code_and_the_proof() -> None:
+    phase = phase_after(SEARCHED, FOUND, did("run_in_sandbox", "NOT reproduced."), SHOWN)
+
+    assert phase.name == "write"
+    (opening,) = phase.conversation
+    for known in (TASK.content, "def average", SCRIPT, "ZeroDivisionError"):
+        assert known in opening.content
+    assert "NOT reproduced" not in opening.content
+    assert "run_in_sandbox" not in phase.toolbox.tools and "submit_brief" in phase.toolbox.tools
+```
+
+The last line of the third test says what this lesson is about: the failed attempt isn't there any more.
+
+A reply may ask for two tools at once. Then the phase must not change between them, or the second tool would be missing in the middle of an answer:
+
+```python
+def test_a_phase_lasts_until_every_tool_of_a_reply_has_run() -> None:
+    found, read = ToolCall("1", "found_code", {}), ToolCall("2", "read_file", {})
+    halfway = [Message("assistant", "", tool_calls=(found, read)), tool_result(found, "shop.py")]
+
+    assert phase_after(halfway).name == "locate"
+    assert phase_after([*halfway, tool_result(read, "text")]).name == "reproduce"
+```
+
+### Green: walk through the steps
+
+```python
+def guided(tools_for: Callable[[RunState], ToolBox]) -> Callable[[RunState], Phase]:
+    """Split the work of an agent with these tools into phases."""
+
+    def phase_for(run: RunState) -> Phase:
+        toolbox = tools_for(run)
+        has_sandbox = "run_in_sandbox" in toolbox.tools
+        names = ["locate", "reproduce", "write"] if has_sandbox else ["locate", "write"]
+
+        task, *steps = exchanges(run.conversation)
+        known = [task[0].content]
+        name = names.pop(0)
+        said: list[Message] = []
+        for exchange in steps:
+            said += exchange
+            result = result_of(name, said) if is_answered(exchange) else None
+            if result is not None:
+                known.append(result)
+                name = names.pop(0)
+                said = []
+        return Phase(
+            name,
+            system=RULES + JOBS[name],
+            conversation=[user("\n\n".join(known)), *said],
+            toolbox=toolbox.only(*TOOLS[name]),
+        )
+
+    return phase_for
+
+
+def result_of(name: str, said: list[Message]) -> str | None:
+    """What a phase has established, in the words of the tools; None if it isn't over."""
+    if name == "locate":
+        return the_code(said)
+    if name == "reproduce":
+        return the_proof(said)
+    return None  # writing ends with the run
+
+
+def the_code(said: list[Message]) -> str | None:
+    named = answers_of("found_code", said)
+    if named:
+        return f"The code it is about:\n\n{named[-1]}"
+    turns = sum(message.role == "assistant" for message in said)
+    if turns < LOCATE_TURNS:
+        return None
+    read = answers_of("read_file", said)[-EXCERPTS:]
+    return "\n\n".join(["Code that may have to do with it:", *read])
+```
+
+The loop goes through the run from the beginning. Each time a phase has established something, that's added to what's known, and the next phase starts with an empty desk.
+
+`result_of` answers two questions at once: is this phase over, and what did it bring? It's one function because it's one fact. A phase is over *because* it has a result.
+
+### A tool that only names
+
+The model needs a way to say "this is it":
+
+```python
+class FoundCode(BaseModel):
+    """Name the code that the issue is about, after you have read it. This ends the search."""
+
+    model_config = FORM
+
+    code: list[CodePlace] = Field(min_length=1, max_length=3)
+```
+
+It names places, and the tool answers with the code that stands there. That answer is saved as a step like any other, and later it's exactly what the next phase gets to read. A place that doesn't exist is refused, as in the brief.
+
+### The loop doesn't know about phases
+
+The loop used to ask "which tools?". Now it asks "where are we?":
+
+```python
+@dataclass(frozen=True)
+class AgentContext:
+    session_factory: sessionmaker[Session]
+    chat: ChatProvider
+    # What the model is told, reads and may use, at this point of a run.
+    phase_for: Callable[[RunState], Phase]
+```
+
+```python
+phase = ctx.phase_for(state)
+reply = ctx.chat.complete(
+    ChatRequest(
+        messages=what_to_read(phase.conversation),
+        system=phase.system,
+        tools=phase.toolbox.specs,
+        ...
+    )
+)
+```
+
+One detail is easy to miss. "You did exactly this before, read the answer above" is only true if the answer *is* above. After a border it isn't. So `was_answered` now looks only at the conversation of the current phase. A file from the search may be read again while reproducing.
+
+### And Claude?
+
+In the last lesson I said that with Claude, history only grows, and that the system prompt and the tools belong to it. Phases change all three. Does that break?
+
+No, because we don't *change* a conversation. We begin a new one. No thinking block of the old phase is sent along, so there's no signature that could fail. Within a phase, prompt and tools stay the same and the messages only grow. The price is that the cache starts empty three times instead of once, with short texts.
+
+## Results
+
+<!-- @@RESULTS@@ -->
+*The measurement of this change is still running. This page stays a draft until its results are in.*
+
+## Trade-offs *(deep dive)*
+
+**The path forbids good detours.** Sometimes a script shows that the search found the wrong file. A free agent searches again. Ours can read files while reproducing, but not search. That's deliberate: with a search tool at hand, small models prefer searching to correcting a script. For a stronger model I'd allow it.
+
+**Guided for whom?** What helps a small model can hold back a large one. When you change the model, measure again whether you still need the path. The next lesson does that kind of measurement.
+
+**Several agents instead of phases?** You could give each phase to an "agent" of its own, with its own loop. It's the same idea with more parts: the handover stays the hard question. Three phases in one loop have one record, one budget and one place to look when something breaks.
+
+**A phase per rule.** If three phases help, do six help more? Each border loses something and costs a fresh start. Draw one where the *kind* of work changes, not where the prompt gets long.
+
+## Common mistakes
+
+- **Handing over the whole conversation.** Then you have three prompts and none of the benefit.
+- **Handing over the model's summary as a fact.** Mistakes travel first class.
+- **Forgetting the way out.** A phase without a limit is a place to get stuck.
+- **Storing the phase next to the steps.** Two truths, and one day they disagree.
+- **Changing the phase in the middle of a reply.** Its other tool calls would have no answer.
+
+## Check yourself
+
+**1.** Why does `found_code` return the code, although the model has just read it?
+
+::: {.callout-tip collapse="true" title="Answer"}
+Because the answer is the handover. The next phase doesn't see the earlier `read_file` results. It gets this one text, taken from the file and limited to the places that matter.
+:::
+
+**2.** A worker crashes right after the script failed as described. Another one takes over. In which phase does it continue, and how does it know?
+
+::: {.callout-tip collapse="true" title="Answer"}
+In "write", if the sandbox's answer was saved. It follows from the steps, like the phase of every run. If the answer wasn't saved, the script runs again and the phase is still "reproduce".
+:::
+
+**3.** Why doesn't the write phase have `run_in_sandbox`?
+
+::: {.callout-tip collapse="true" title="Answer"}
+There's nothing left to show: the proof exists and has been checked twice. With the tool at hand, a small model tends to go on trying, and a second, worse script could take the place of the first, because the brief uses the newest one that failed as described.
+:::
+
+## Exercise
+
+Repositories without a sandbox skip the second phase. Which tools does the model have in the write phase then, and what stands in the brief's section "Reproduction"? Find it in the code, then write a test that a run without a sandbox gets from the first search to an accepted brief.
+
+::: {.callout-tip collapse="true" title="Solution"}
+The write phase has the same four tools. `submit_brief` checks for a reproduction only if there's a sandbox, and `reproduction_section` writes "**Could not reproduce**: Atlas has no sandbox for this project."
+
+A test for the border itself is short:
+
+```python
+def test_without_a_sandbox_nothing_is_reproduced() -> None:
+    assert phase_after(FOUND, has_sandbox=False).name == "write"
+```
+
+For the whole run, use `make_context(session, fake_ollama, {})` from `tests/test_agent_briefs.py`, with `guided` instead of `in_one_go`. Let the fake model ask for `found_code` first and then for `submit_brief`, and check the status `waiting_approval`.
+:::
+
+## Stretch
+
+Give "reproduce" a way back: after three different scripts that broke in the project's code with another error than expected, the search may start again. What has to be handed back, and how do you prevent an endless circle?
+
+::: {.callout-tip collapse="true" title="Solution"}
+Hand back the place that was wrong and the last error, as facts: "Looked at shop/cart.py:1-40. Scripts against it ended with KeyError: 'x'." Without them, the second search finds the same place as the first.
+
+Allow it once. Count the finished searches in the steps, as everything else: `len(answers_of("found_code", ...))`. After the second one, the way back is closed. Then measure it. More freedom is also more ways to spend 15 turns.
+:::
+
+## What changed in the project
+
+<!-- @@CHANGED@@ -->
