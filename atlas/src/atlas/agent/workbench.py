@@ -86,6 +86,9 @@ class Workbench:
         answer += f" {verdict.reason}"
         if verdict.result is not None:
             answer += f"\nExit code {verdict.result.exit_code}, output:\n{verdict.result.output}"
+            if not verdict.fails_as_described:
+                # At the end, because the end is what a small model listens to most.
+                answer += f"\nNext: {advice(verdict.result, wanted.expected_error, self.package)}"
         return answer
 
     def run_tests(self, wanted: RunTests) -> str:
@@ -136,7 +139,10 @@ def problem_with(script: str, package: str) -> str | None:
         return f"The script doesn't import {package}, so it can't show a problem in it."
 
     if any(isinstance(node, ast.Raise) for node in nodes):
-        return "The script raises an error itself. The error has to come from the project's code."
+        return (
+            "The script raises an error itself. Leave out every raise: let the project's code "
+            "fail, or compare what it returned with an assert."
+        )
     for node in nodes:
         # `assert False` and `assert 1 == 2` name nothing, so they prove nothing.
         if isinstance(node, ast.Assert) and not names_in(node.test):
@@ -171,3 +177,42 @@ def problem_with_result(result: SandboxResult, expected_error: str, package: str
     if " ".join(expected_error.split()) not in " ".join(ending.split()):
         return f"It failed differently: {died_of}"
     return None
+
+
+# ---------- What to do next (lesson 10.4) ----------
+
+FAIL_LOUDLY = (
+    "A wrong value counts only when the script fails because of it. End the script with an "
+    'assert that says what is right, like assert score == 0.5, f"wrong score {score}", without '
+    "try and except, and use the beginning of that message as expected_error."
+)
+OR_NO_BUG = "If the output is what the documentation promises, finish with report_not_actionable."
+
+
+def advice(result: SandboxResult, expected_error: str, package: str) -> str:
+    """The one next step that fits. Saying only what went wrong leaves a small model where it
+    was: it sends the same script again."""
+    if result.stopped_by is not None:
+        return (
+            "Make the script smaller. It runs as one process without a network, so it must "
+            "not wait for another one."
+        )
+    if result.exit_code == 0:
+        if expected_error in result.output:
+            return f"The text you expected was printed, not raised. {FAIL_LOUDLY} {OR_NO_BUG}"
+        return f"Compare the output with the issue. {FAIL_LOUDLY} {OR_NO_BUG}"
+    if "PermissionError" in result.output or "Read-only file system" in result.output:
+        return "Scripts may write only to /tmp: use tempfile.mkdtemp() for every folder and file."
+
+    if "Traceback (most recent call last)" not in result.output:
+        return FAIL_LOUDLY
+    frames = re.findall(r'File "([^"]+)", line (\d+)', result.output)
+    if frames and frames[-1][0].endswith(SCRIPT):
+        return (
+            f"Correct line {frames[-1][1]} of your script. If you don't know how {package} is "
+            "used there, read one of its tests: find_tests names them."
+        )
+    return (
+        "If this is the error from the issue, use its text as expected_error. If not, the "
+        f"script gives {package} something it doesn't accept: read how its tests call it."
+    )
