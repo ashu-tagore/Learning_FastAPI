@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D63. The held-out score of the agent is 4 of 36, and is published as it is (2026-12-28)
+**Decision:** the course and the README state the final score on the held-out half with its range (11%, likely 2% to 39%) and say that the agent is not measurably better than at the start of Part 10. The changes of 10.4 and 10.5 stay by the rule in D62.
+**Why:** measured side by side with the same limits, the starting agent had 1 good run of 36 and the final one 4 (three cases better, none worse, 25% by luck); on the first day the starting agent had 4, too. Wrong briefs: 3 and 2. Nobody has read the steps of these runs.
+**Rejected:** reporting "four times as many"; repeating the held-out half until the difference is clear (that would use it for tuning); more changes before the end of the part.
+
 ### D62. The agent keeps `qwen3:8b`, without thinking (2026-12-28)
 **Decision:** of five other settings (`qwen3:8b` thinking, `qwen3.5:9b` and `gemma4:e4b` with and without thinking), none replaces today's model. The rule was written down before the measurement: a setting that adds more wrong briefs than luck explains is out; of the others the one with the most good runs wins if luck doesn't explain its lead; else today's model stays unless another needs clearly fewer minutes per good run. The same first sentence decides about every change to the agent. `CHAT_THINK` and `CHAT_MODEL` stay settings. Nested forms of tools are written out for local models, because Gemma's template drops `$defs`.
 **Why:** on the tuning half, 36 runs each: `qwen3:8b` 6 good (73 minutes per good run), `gemma4:e4b` 3 (122), with thinking 3 (297), `qwen3.5:9b` 0. (Two cases of Gemma with thinking were still running when this was decided; they could not have changed it, and added no good run.) With thinking, single answers of `qwen3:8b` take longer than the 9 minutes one answer may take. The agent has been fitted to `qwen3:8b` in many small places, so this says which model fits *this* agent on 4 cores, not which model is better.

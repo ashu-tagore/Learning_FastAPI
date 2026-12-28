@@ -1,7 +1,6 @@
 ---
 title: "10.8 Review and practice"
 description: "Pull Part 10 together, practise across it, find three planted mistakes (two of them slipped past every test), and build a flight recorder for the agent on your own."
-draft: true
 ---
 
 ::: {.lesson-meta}
@@ -10,7 +9,7 @@ Part 10 · Lesson 8 · About 4 hours
 
 ## Recap
 
-You started with an agent that failed two times out of three. You leave with an agent you know a lot about, and with a way to find out the rest.
+You started with an agent that failed two times out of three. You leave with an agent that still fails most of the time, and that you know a lot about: where it stops, what doesn't help, and how sure you can be of both. And you have the tools to find out the rest.
 
 | Idea | One line | Lesson |
 |---|---|---|
@@ -22,7 +21,7 @@ You started with an agent that failed two times out of three. You leave with an 
 | Useful feedback | What happened, what it means, and the one next step that fits | [10.4](04-feedback-a-model-can-use.qmd) |
 | Record and context | Keep every step; let the model read a view of them | [10.5](05-what-the-model-reads.qmd) |
 | Phases | Facts cross the border, opinions don't; and here the borders cost more than they gave | [10.6](06-guided-phases.qmd) |
-| Model choice | ROW_10_7 | [10.7](07-choosing-models.qmd) |
+| Model choice | Count all runs in the price of a good one, write the rule down first, and look at what each model gets to read | [10.7](07-choosing-models.qmd) |
 
 One sentence for the whole part: **an idea about an agent is worth nothing until it has been measured, and most good ideas don't survive that.**
 
@@ -297,6 +296,6 @@ Without notes, you should be able to:
 
 ## What changed in the project
 
-CHECKPOINT_10
+**Checkpoint 10: the agent is measured on issues it was never tuned on, and every change to it was kept or dropped by a measurement.** The score is 4 of 36, and it isn't measurably better than at the start. You can say that sentence about your own work now, with numbers. Most people who build agents can't.
 
 New in this lesson: `atlas replay` (`atlas/agent/replay.py`) with `tests/test_agent_replay.py`, and three tests that were missing: for the lease, for the friendly advice, and for the time of a copied run. Commit: `feat: Added atlas replay, which asks today's tools what a saved run asked`.

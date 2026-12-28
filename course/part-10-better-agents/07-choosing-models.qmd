@@ -1,7 +1,6 @@
 ---
 title: "10.7 Choosing models: thinking, size and price per good brief"
 description: "Three changes to the agent brought nothing you could measure. So change the thing that reads it all: the model. Try five settings, count what one good result costs, choose by a rule you wrote down first, and open the locked drawer."
-draft: true
 ---
 
 ::: {.lesson-meta}
@@ -240,12 +239,14 @@ An agent is fitted to its model in more places than you know. Our forms had only
 
 Four settings went into the measurement: today's model, both kinds of Gemma, and `qwen3.5:9b` without thinking. 12 cases, three runs each, side by side, all with the repaired form.
 
-| Setting | Good runs | Wrong briefs | Showed the bug | Minutes per run | Minutes per good run |
+| Setting | Good runs | Wrong briefs | Showed the bug, of 27 | Minutes per run | Minutes per good run |
 |---|---|---|---|---|---|
-| **`qwen3:8b`** (today) | **6 of 36** | 6 | 12 | 12 | **73** |
-| `gemma4:e4b` | 3 of 36 | 2 | 6 | 10 | 122 |
-| `gemma4:e4b`, thinking | 3 of 36 | 3 | 7 | 25 | 297 |
-| `qwen3.5:9b` | 0 of 36 | 0 | 9 | 24 | |
+| **`qwen3:8b`** (today) | **6 of 36** | 6 | 8 | 12 | **73** |
+| `gemma4:e4b` | 3 of 36 | 2 | 3 | 10 | 122 |
+| `gemma4:e4b`, thinking | 3 of 36 | 3 | 4 | 25 | 297 |
+| `qwen3.5:9b` | 0 of 36 | 0 | 7 | 24 | |
+
+(Nine of the 12 cases are real bugs, so 27 runs could show one.)
 
 Now the rule, in its order:
 
@@ -257,7 +258,7 @@ So `qwen3:8b` stays, without thinking. Five other settings, and the old one wins
 
 Look at the first line once more, though. In the last lessons, this same agent had 9 and 11 good runs, now it has 6. Did my repair of the form hurt it? Case by case, luck explains the difference in 69 of 100 comparisons, so I can't say that it did, or that it didn't. If I had measured only the new models today and compared them with the old 11, I'd have compared a bad day with a good one. That's why today's model ran again, next to the others.
 
-And there's the lucky coin. In the trial, Gemma with thinking had shown the bug in three of three cases, and I was sure that I'd found the winner. In the measurement it did so in 7 of 36 runs, and in none of the three for `kappa-state-lost`. The trial was good for finding the broken form. As a forecast it was worth nothing.
+And there's the lucky coin. In the trial, Gemma with thinking had shown the bug in three of three cases, and I was sure that I'd found the winner. In the measurement it did so in 4 of 27 runs, and in none of the three for `kappa-state-lost`. The trial was good for finding the broken form. As a forecast it was worth nothing.
 
 ### Why Qwen 3.5 finished nothing
 
@@ -274,7 +275,7 @@ Zero of 36, and every single run ended at its limit of turns or time. That's so 
 
 It's right about line 78. This model finds the exact place, proves it, and then wants to *understand* it better. It writes scripts to look around, which aren't meant to fail, so it leaves `expected_error` empty. Our tool doesn't know such scripts, and refuses them with a sentence from Pydantic. 31 times. That sentence says what's wrong and not what to do. I had repaired exactly this kind of answer in lesson 10.4, for the mistakes that `qwen3:8b` makes. This model makes others.
 
-So the table doesn't say "`qwen3.5:9b` is a bad model". It says that **this agent, with this model, on these computers** finishes nothing. In nine lessons, prompts, tools and answers were fitted to one model, mostly without our noticing. A new one starts with that disadvantage.
+So the table doesn't say "`qwen3.5:9b` is a bad model". It says that **this agent, with this model, on these computers** finishes nothing. Since lesson 8.1, prompts, tools and answers were fitted to one model, mostly without our noticing. A new one starts with that disadvantage.
 
 You could now fit the agent to Qwen 3.5: allow scripts that only look around, and say after a proof that it's time to write. It may well end up ahead. But that's a new change with a measurement of its own. I note it, and stop here. An evaluation in which you repair one candidate until it wins isn't an evaluation.
 
@@ -286,11 +287,38 @@ In the refusals of Gemma without thinking, I found this 20 times:
 The arguments are not valid. code.0.title: Extra inputs are not permitted
 ```
 
-Pydantic writes a label into every form: `title: CodePlace`. My repair passed it on, and Gemma took it for a field to fill in. With thinking it happened eight times, and Qwen never fell for it. Those 20 refusals cost turns. But this setting had shown the bug in only six of 36 runs, so a perfect form couldn't have made it the winner. I've left the label in, because the final agent has to be the one I measured.
+Pydantic writes a label into every form: `title: CodePlace`. My repair passed it on, and Gemma took it for a field to fill in. With thinking it happened eight times, and Qwen never fell for it. Those 20 refusals cost turns. But this setting had shown the bug in only three of 27 runs, so a perfect form couldn't have made it the winner. I've left the label in, because the final agent has to be the one I measured.
 
 ### The drawer opens
 
-HELDOUT
+The choice is made and written down. Now the twelve cases that nobody has worked with: the agent from the start of this part and the final one, on the same day, on the same kind of computers, with the same limits. (The starting agent got the nine minutes per answer, too. Otherwise we'd have measured the clock.)
+
+| Held-out half, 36 runs each | Good runs | Share, and its likely range | Wrong briefs | Showed the bug, of 27 |
+|---|---|---|---|---|
+| Starting agent, first day, 5 minutes per answer | 4 | 11% (2% to 39%) | 9 | |
+| Starting agent, same day as the final one | 1 | 3% (0% to 28%) | 3 | 6 |
+| **Final agent** | **4** | **11% (2% to 39%)** | 2 | 8 |
+
+I could now write: "Four times as many good runs as before!" It's even true, if you pick the middle line. Compared case by case, three cases got better and none got worse, and luck does that in one of four comparisons. And the first line says that the starting agent can have four good runs, too.
+
+So this is the result of the whole part: **on issues it has never seen, the agent isn't measurably better than at the start.** It solves about one in ten. On the tuning half it's about one in four, because those cases are easier, and it was so from the beginning.
+
+("Showed the bug" counts runs whose script failed as described. Fewer of them are right, because a script may show something else: confirmed by the fix were 1 run of the final agent and none of the other.)
+
+### What was it good for, then?
+
+I had hoped to end this part with another sentence. But look at what we know now, and what we'd have believed without measuring:
+
+| Change | What I'd have said without a measurement | What the measurement said |
+|---|---|---|
+| Better feedback (10.4) | "It finally understands its mistakes" | Fewer runs in a circle, no more good runs |
+| A view of the history (10.5) | "11 of 36, the best score yet" | Luck does that |
+| Phases (10.6) | "Clean design, done" | Clearly worse, switched off |
+| A newer model (10.7) | "Showed the bug in three of three" | 3 of 36 |
+
+Without the numbers, I'd have shipped four improvements, and one of them would have made the agent three times worse.
+
+There's also a direction in the numbers. In all of them, the runs find the right file: 27 of 27, for both agents. They write a script. And there most of them stop, as in lesson 10.1. We changed the texts around that step several times, and it's still the narrow place. A model of this size, at this speed, may simply not be able to do more. The next thing to try would be a stronger model, or a job that's cut smaller. Not a fifth sentence in the prompt.
 
 ## Trade-offs *(deep dive)*
 

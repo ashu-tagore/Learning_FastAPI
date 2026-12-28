@@ -181,7 +181,7 @@ Everything runs locally in Docker (D35): no cloud account and no cost.
 
 ## Part 10: AI engineering: A better agent (8)
 
-An advanced part, for after the main course. Part 8 built the agent and a test for it, and the agent failed most of it. This part makes it better, and every change has to prove itself.
+An advanced part, for after the main course. Part 8 built the agent and a test for it, and the agent failed most of it. This part tries to make it better, and every change has to prove itself. Most don't.
 
 | Id | Lesson | Builds |
 |---|---|---|

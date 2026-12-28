@@ -2,7 +2,7 @@
 
 A course that takes you from never having written code to running a production AI backend. You build one real project, and it grows with every lesson.
 
-**[Read the course](https://ashu-tagore.github.io/Zero-to-Production-in-FastAPI/)** · 109 lessons in 11 parts (0 to 10); the last part is being written · [Start with lesson 0.1](https://ashu-tagore.github.io/Zero-to-Production-in-FastAPI/part-0-start-here/01-what-is-a-backend.html)
+**[Read the course](https://ashu-tagore.github.io/Zero-to-Production-in-FastAPI/)** · 109 lessons in 11 parts (0 to 10) · [Start with lesson 0.1](https://ashu-tagore.github.io/Zero-to-Production-in-FastAPI/part-0-start-here/01-what-is-a-backend.html)
 
 ## What you build
 
@@ -83,7 +83,7 @@ All of them, with what was rejected and why: [the decision log](docs/context/07-
 
 ## Limits
 
-- On a laptop, one agent run takes minutes, and small local models make mistakes. [`evals/`](evals/README.md) measures how many.
+- On a laptop, one agent run takes minutes, and small local models make mistakes: with `qwen3:8b`, 4 of 36 runs on issues it was never tuned on ended well (likely between 2% and 39%). [`evals/`](evals/README.md) shows how that's measured.
 - Only PyTorch-Ignite is supported as a target project.
 - Atlas doesn't check that an email address belongs to the person who signs up.
 - The passwords in `compose.yml` are for your own computer only.
@@ -102,7 +102,7 @@ All of them, with what was rejected and why: [the decision log](docs/context/07-
 | 7 | Production essentials | Atlas measured, backed up, observable and secure |
 | 8 | AI engineering: Atlas Agents | Verified Issue Briefs |
 | 9 | Scale and career | A service of your own, and a portfolio |
-| 10 | AI engineering: A better agent (advanced, in progress) | An agent improved by measurement |
+| 10 | AI engineering: A better agent (advanced) | An agent whose every change was measured, and a score you can defend |
 
 [All 109 lessons](docs/context/04-curriculum.md)
 

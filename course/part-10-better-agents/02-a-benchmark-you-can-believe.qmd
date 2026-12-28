@@ -220,7 +220,7 @@ Look at the wrong briefs. In lesson 8.9 I wrote that the gates held: not one wro
 
 Is the held-out half harder, or is it bad luck? The ranges overlap from 9% to 39%, so I can't say. It doesn't matter much. We'll compare each half with *itself*, before and after.
 
-And here the drawer closes. I know the held-out numbers and which cases failed. I haven't read a single step of those runs, and I won't until lesson 10.7.
+And here the drawer closes. I know the held-out numbers and which cases failed. I haven't read a single step of those runs, and I won't. They run once more in lesson 10.7, and even then I'll look at the score only.
 
 ### The same agent, twice
 

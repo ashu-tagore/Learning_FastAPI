@@ -146,3 +146,5 @@ website:
           - part-10-better-agents/04-feedback-a-model-can-use.qmd
           - part-10-better-agents/05-what-the-model-reads.qmd
           - part-10-better-agents/06-guided-phases.qmd
+          - part-10-better-agents/07-choosing-models.qmd
+          - part-10-better-agents/08-review-and-practice.qmd
