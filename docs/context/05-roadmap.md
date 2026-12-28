@@ -36,7 +36,7 @@ How the work is sequenced. Each milestone produces lessons **and** reference cod
 5. GitHub Actions: `site.yml` renders Quarto and publishes to GitHub Pages; `ci.yml` runs ruff, mypy and pytest for `atlas/`.
 6. `atlas/` uv project: Python 3.13, ruff, mypy, pytest, pre-commit config, empty package with a passing smoke test.
 
-**Owner action needed for M0:** in the repo's Settings, Pages, set Source to "GitHub Actions". Rename the repository to "Zero to Production in FastAPI" (suggested slug `zero-to-production-fastapi`).
+**Owner action needed for M0:** in the repo's Settings, Pages, set Source to "GitHub Actions". (Done. The repository is now called `Zero-to-Production-in-FastAPI`.)
 
 ## Work order rationale
 

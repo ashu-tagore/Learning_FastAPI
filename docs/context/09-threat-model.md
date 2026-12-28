@@ -23,7 +23,6 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 | Repository name | An administrator | A path outside the clones folder | The `RepoFullName` type | `test_security.py` |
 | Issue and repository text, in prompts | Its authors | Prompt injection | Assume it works: no tool writes anywhere outside, and none sees a secret; a run can't end before it has looked; no web addresses in what it writes (8.8). Tags in prompts help a little | `test_agent_security.py`, `test_untrusted.py` |
 | `atlas mcp`, tool calls | An MCP client on the same computer | Reading files outside the index | Arguments checked; reads the index, never a disk; read-only tools | 8.2 |
-| Scripts a model wrote, in the sandbox | Indirectly, authors of issues and code | Stealing secrets, attacking the network, using up the machine | A new container per script: no network, no secrets, read-only, not root, limits on memory, processes and time | `test_sandbox.py` |
 | Scripts by the model, and the project's own code | Indirectly, the above | Taking over the worker | A container per script: no network, no root, no secrets, read-only, limits on memory, processes and time (8.4) | `test_sandbox.py` |
 | Issue Briefs | Indirectly, the above | Links, images or commands that harm the reader | Neutralised Markdown; links and commands come from Atlas (8.8) | `test_agent_security.py` |
 | History of a run | Anyone with SQL access as Atlas | Hiding what the agent did | Append-only by trigger (8.8) | `test_agent_security.py` |
@@ -46,7 +45,6 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 - **A stolen access token can delete an account that signs in with GitHub**, since there is no password to ask for (7.11). It lives for 15 minutes.
 - **Compose services are pinned by tag**, not by hash. They run on a laptop with invented data.
 
-- **The agent worker may use Docker's socket**, which makes it root on its machine (8.4). It has no open port, and the sandboxes don't get the socket. In production it belongs on a machine of its own.
 - **An issue can raise its own fit score** with a small model (8.8). The person sees a wrong order in a list.
 - **Whoever owns the tables can remove the trigger** that keeps the history.
 

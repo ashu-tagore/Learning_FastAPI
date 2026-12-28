@@ -14,7 +14,7 @@ Read "The problem", "Theory", "In the project" and "Attack it". The trade-offs s
 ::: {.callout-note title="Analogy: a festival wristband"}
 At a festival you show your ticket and ID once, at the gate. You get a wristband, and from then on every stage just glances at it. Stage staff don't phone the ticket office; the wristband itself is hard to forge, and it's only valid today.
 
-A **JSON Web Token** is a wristband for your API. You prove who you are once (email and password) and get a token. Each later request shows the token, and the API checks it's genuine and unexpired without looking anything up. And like a wristband, it's only as good as the checks at each stage: a guard who doesn't look closely lets in anyone wearing anything vaguely similar.
+A **JSON Web Token** is a wristband for your API. You prove who you are once (email and password) and get a token. Each later request shows the token, and the API can check by itself that it's genuine and unexpired. And like a wristband, it's only as good as the checks at each stage: a guard who doesn't look closely lets in anyone wearing anything vaguely similar.
 :::
 
 ## The problem
@@ -23,7 +23,7 @@ Lesson 4.7 can check a password. But HTTP is **stateless** (lesson 2.3): each re
 
 So after one successful password check, Atlas hands the client a **token**: a string it sends with each later request instead of the password. The question this lesson answers is what goes in that string so that:
 
-- the server can trust it without a database lookup per request,
+- the server can check it without looking up the token anywhere,
 - nobody can make one up, or change one to become someone else,
 - a stolen one stops working soon.
 
@@ -388,12 +388,12 @@ The ready-made web interface (`web/app.js`) keeps tokens in `sessionStorage`, wh
 | | Signed tokens (JWT) | Server-side sessions |
 |---|---|---|
 | What the client holds | the claims themselves, signed | a random id |
-| What the server checks per request | signature and claims, no lookup | looks the id up in a table or cache |
+| How the server checks it | signature and claims, by calculation | looks the id up in a table or cache |
 | Revoking one immediately | hard: valid until `exp` | easy: delete the row |
 | Works across many services | yes: any service with the key can check | each service needs the session store |
 | Size | hundreds of bytes | a few dozen bytes |
 
-Atlas takes the common middle path: short-lived JWT access tokens (no lookup on each request) plus long-lived refresh tokens stored in the database (revocable), in lesson 4.10. HS256 means one shared key signs and checks. With many separate services, an asymmetric algorithm such as RS256 or EdDSA lets only the login service hold the signing key while the others hold a public key that can check signatures but not make them.
+Atlas takes the common middle path: short-lived JWT access tokens plus long-lived refresh tokens stored in the database (revocable), in lesson 4.10. The *token* needs no lookup. Atlas still loads the *user* on every request, in `get_current_user`, so a deleted account or a removed admin role counts at once. A service that trusts the claims alone saves that query and gives this up. HS256 means one shared key signs and checks. With many separate services, an asymmetric algorithm such as RS256 or EdDSA lets only the login service hold the signing key while the others hold a public key that can check signatures but not make them.
 
 ## Common mistakes
 

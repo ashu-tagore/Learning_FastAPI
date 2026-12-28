@@ -37,9 +37,9 @@ flowchart LR
 | [7](part-7-production/index.qmd) | Production essentials | Atlas measured, backed up, monitored and secure |
 | [8](part-8-atlas-agents/index.qmd) | AI engineering: Atlas Agents | Verified Issue Briefs |
 | [9](part-9-scale-and-career/index.qmd) | Scale and career | An unguided capstone and a portfolio |
-| [10](part-10-better-agents/index.qmd) | AI engineering: A better agent (advanced) | An agent improved by measurement |
+| [10](part-10-better-agents/index.qmd) | AI engineering: A better agent (advanced) | An agent measured on issues it was never tuned on |
 
-109 lessons in total. Lessons are published as they are written; each part's page shows which are ready.
+109 lessons in total, all of them published.
 
 ## How every lesson works
 

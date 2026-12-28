@@ -410,7 +410,7 @@ A guess worth checking was the stuck-jobs query, the third row: it filters 1.4 m
    Buffers: shared hit=9
 ```
 
-`ix_jobs_one_pending` is lesson 5.1's partial index, the one that allows at most one pending job per kind and repository. It holds only jobs that are queued or running, and Postgres can tell that `status = 'queued'` falls inside that condition. So the 1.4 million finished jobs are never read. The guess was wrong, and measuring showed it before anyone spent time "fixing" it.
+`ix_jobs_one_pending` is lesson 5.2's partial index, the one that allows at most one pending job per kind and repository. It holds only jobs that are queued or running, and Postgres can tell that `status = 'queued'` falls inside that condition. So the 1.4 million finished jobs are never read. The guess was wrong, and measuring showed it before anyone spent time "fixing" it.
 
 Now the daily digest (lesson 5.7), `atlas digest`:
 

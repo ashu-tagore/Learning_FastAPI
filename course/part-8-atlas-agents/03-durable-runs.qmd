@@ -254,7 +254,7 @@ The answer itself was poor. The small model named the right file, `ignite/metric
 - **`if run.status == "running": run.status = "cancelled"`.** Between the two, somebody finished it.
 - **A lease shorter than the slowest step.** Two workers do the same work, all day.
 - **Limits only in the prompt.** "Use at most five searches" is a wish.
-- **Holding a transaction open for the whole run.** Nothing is visible until the end, and Postgres can't clean up (lesson 7.4).
+- **Holding a transaction open for the whole run.** Nothing is visible until the end, and Postgres can't clean up (lesson 7.3).
 
 ## Check yourself
 

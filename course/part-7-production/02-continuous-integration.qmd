@@ -368,7 +368,7 @@ These steps describe GitHub's settings pages as this lesson was written; they we
 
 ## Trade-offs *(deep dive)*
 
-**What to require.** Atlas requires the `atlas` and `image` jobs: a few minutes, deterministic, and each guards against a failure that has happened. The evaluation workflow (lesson 6.8) takes an hour and depends on a model's sampling; it runs on pull requests that change Atlas, but isn't required. Requiring it would make every pull request wait an hour, and its occasional variation would teach people to re-run red builds until they're green.
+**What to require.** For a project like Atlas, require the `atlas` and `image` jobs: a few minutes, deterministic, and each guards against a failure that has happened. The evaluation workflow (lesson 6.8) takes an hour and depends on a model's sampling; it runs on pull requests that change Atlas, but shouldn't be required. Requiring it would make every pull request wait an hour, and its occasional variation would teach people to re-run red builds until they're green.
 
 **Fail on what, exactly.** Failing the image scan on every high finding would fail every build (121 have no fix). Failing on nothing makes the scan decoration. "Fixable, high or critical" is a line a pull request can act on. The rest is reported, and reviewed periodically.
 
@@ -424,9 +424,9 @@ Add a check that the generated course pages are up to date to the CI workflow, a
 `git diff --exit-code` exits with 1 when the working tree differs from what's committed, so the job fails if regenerating changed anything. It caught a real slip while this lesson was being written: lesson 7.1's file had been committed without regenerating the pages.
 
 ```text
-$ git diff --stat --exit-code -- course/_sidebar.yml course/part-7-production-aws/index.qmd
+$ git diff --stat --exit-code -- course/_sidebar.yml course/part-7-production/index.qmd
  course/_sidebar.yml                    | 3 ++-
- course/part-7-production-aws/index.qmd | 4 ++--
+ course/part-7-production/index.qmd | 4 ++--
  2 files changed, 4 insertions(+), 3 deletions(-)
 exit code: 1
 -| 7.2 | Continuous integration: required checks, dependency audit, image builds *(coming soon)* | `ci.yml` |

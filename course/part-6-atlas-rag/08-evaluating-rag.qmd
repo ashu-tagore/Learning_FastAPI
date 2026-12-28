@@ -241,7 +241,7 @@ Lesson 6.7 set the similarity threshold at 0.6 from two questions. Here is the n
 0.811  answerable   supervised-trainer
 ```
 
-No threshold separates the two kinds. Everyday questions sit below 0.6; but "How do I write a Kubernetes deployment manifest?" (0.653) and "How do I export a model to Core ML?" (0.654) sound like the codebase and score above three questions it can answer. Raising the threshold to 0.66 would block them, and three answerable questions with them. 0.6 stays; the technical ones have to be caught by the prompt's "couldn't find" rule. Whether they are is what `correctly_refused` measures, and the runs below show it isn't always.
+No threshold separates the two kinds. Everyday questions sit below 0.6; but "How do I write a Kubernetes deployment manifest?" (0.653) and "How do I export a model to Core ML?" (0.654) sound like the codebase. The first scores higher than one question that Atlas can answer, the second as high as another, and a third is only just above them. Raising the threshold to 0.66 would block them, and three answerable questions with them. 0.6 stays; the technical ones have to be caught by the prompt's "couldn't find" rule. Whether they are is what `correctly_refused` measures, and the runs below show it isn't always.
 
 ### Answers: the first run
 

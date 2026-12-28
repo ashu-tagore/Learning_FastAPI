@@ -105,7 +105,7 @@ def _ask_the_model(ctx: AgentContext, state: RunState) -> bool:
 ```
 
 ::: {.callout-tip collapse="true" title="Solution"}
-While the model thinks, for minutes, a transaction is open. It holds a connection from a small pool, and it keeps Postgres from cleaning up old rows in *any* table (lesson 7.4). A few workers with slow models are enough to keep everybody else waiting. And nothing fails loudly: the server ends idle transactions only after 15 minutes, and no single answer takes that long.
+While the model thinks, for minutes, a transaction is open. It holds a connection from a small pool, and it keeps Postgres from cleaning up old rows in *any* table (lesson 7.3). A few workers with slow models are enough to keep everybody else waiting. And nothing fails loudly: the server ends idle transactions only after 15 minutes, and no single answer takes that long.
 
 **No test caught this one either**: all of them passed, with a fake model that answers at once. It's the kind of mistake you'd first see in production, on a slow day. The missing test watches the sessions from inside the fake model:
 

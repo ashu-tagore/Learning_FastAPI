@@ -313,34 +313,23 @@ Theft detection from lesson 4.10. When a token that was already used comes back,
 
 ## Exercise
 
-Ada wants to delete one conversation, not her account. Add `DELETE /conversations/{conversation_id}`. Someone else's conversation must answer 404. Check that messages and citations are gone too.
-
-Try `await session.delete(conversation)` first, on a conversation whose messages are loaded. What happens, and why?
+The inventory says that conversations stay until the person deletes them or their account. Suppose Atlas decides otherwise: a conversation that nobody has touched for a year goes. Add the rule. Which column says when the year starts, and which test tells you if you chose the wrong one?
 
 ::: {.callout-tip collapse="true" title="Solution"}
-```text
-NotNullViolation: null value in column "conversation_id" of relation "messages" violates not-null constraint
-```
-
-SQLAlchemy doesn't know that the database cascades. Unless a relationship says otherwise, it "releases" the loaded messages first, by setting their `conversation_id` to `NULL`, which the column forbids. One SQL statement leaves the work to Postgres (add `delete` and `Response` to the imports):
+One line in `RULES`:
 
 ```python
-@router.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_conversation(
-    conversation_id: int, user: CurrentUser, session: SessionDep
-) -> Response:
-    deleted = await session.scalar(
-        delete(Conversation)
-        .where(Conversation.id == conversation_id, Conversation.user_id == user.id)
-        .returning(Conversation.id)
-    )
-    if deleted is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, "conversation_not_found", "No such conversation")
-    await session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    # updated_at, not created_at: a question asked yesterday keeps an old conversation.
+    Rule("conversations", Conversation, Conversation.updated_at, timedelta(days=365)),
 ```
 
-The owner is part of the `WHERE`, so there's no moment between checking and deleting. The contract test from lesson 4.19 fails now, as it should: the API has a new route, on purpose.
+The messages, citations and feedback go with it, through `ON DELETE CASCADE`. `test_rows_go_when_their_time_is_up_and_not_before` takes its cases from `RULES`, so it already tries the new one, a minute before and a minute after its end:
+
+```text
+test_rows_go_when_their_time_is_up_and_not_before[conversations] PASSED
+```
+
+But no test tells you about the wrong column. That one ages whatever column the rule names, so it passes with `created_at` as well, and people would lose conversations they use every day. A rule needs a test of its *reason*, too: an old conversation with a new question must survive. Write that one, and add the period to the inventory. Not in the reference code.
 :::
 
 ## Stretch

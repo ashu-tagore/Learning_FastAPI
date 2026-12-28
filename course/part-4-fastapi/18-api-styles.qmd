@@ -177,7 +177,7 @@ def test_search_as_you_type(indexed_sample: None, api_settings: ApiSettings) -> 
     assert blank == {"query": "", "items": []}
 ```
 
-`TestClient` runs the app on its own event loop, in another thread, so it can't share the test's rolled-back session; the `indexed_sample` fixture commits its data for real under a repository name no other test uses, and deletes it afterwards. Lesson 4.19 discusses this exception.
+`TestClient` runs the app on its own event loop, in another thread, so it can't share the test's rolled-back session; the `indexed_sample` fixture commits its data for real under a repository name no other test uses, and deletes it afterwards. It's the exception to lesson 3.11's rule that tests roll back.
 
 ## Common mistakes
 
@@ -204,7 +204,7 @@ The server agreed to the client's `Upgrade: websocket` request. From then on the
 **3.** Part 6 streams an LLM's answer to the browser token by token. WebSocket or SSE, and why?
 
 ::: {.callout-tip collapse="true" title="Answer"}
-SSE: data flows only from server to client, SSE is a normal HTTP response (works with existing auth headers, proxies and load balancers), and the browser reconnects automatically.
+SSE: data flows only from server to client, and SSE is a normal HTTP response, which proxies and load balancers already understand. The browser gives you one of two comforts, though. Its built-in client, `EventSource`, reconnects by itself but can't send an `Authorization` header. Reading the stream with `fetch` can send the header, but then reconnecting is your job. Lesson 6.7 meets this choice.
 :::
 
 ## Exercise

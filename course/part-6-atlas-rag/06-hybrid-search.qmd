@@ -78,7 +78,7 @@ flowchart LR
     E --> S[Semantic search<br/>cosine distance, top 50]
     F[Filters: repo, kind, model] --> K
     F --> S
-    K --> R[Reciprocal rank fusion<br/>1 / 60 + position]
+    K --> R[Reciprocal rank fusion<br/>1 / (60 + position)]
     S --> R
     R --> P[One ranked page<br/>with snippets and symbols]
 ```
@@ -221,7 +221,7 @@ median semantic time: 7 ms
 median hybrid time: 7 ms
 ```
 
-Hybrid found every answer either search found, and two that only one of them found ("save the model", "GPUs"). The price is visible in rows like "progress bar": first place for semantic alone becomes second, because a chunk the other search also liked overtook it. RRF rewards agreement, which usually helps and sometimes costs a place.
+Hybrid found every answer that either search found. Seven of the eight were found by only one of them: two by keywords ("save the model", "GPUs"), five by meaning. Only `EarlyStopping` was found by both. The price is visible in rows like "progress bar": first place for semantic alone becomes second, because a chunk the other search also liked overtook it. RRF rewards agreement, which usually helps and sometimes costs a place.
 
 Time is dominated by embedding the question (48 ms on a CPU); the searches themselves take single-digit milliseconds, and hybrid, which runs both, costs about as much as the slower one.
 

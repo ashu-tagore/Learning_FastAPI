@@ -68,11 +68,11 @@ Why 404 for someone else's private data rather than 403? A 403 confirms the obje
 flowchart TB
   Q[request] --> T{valid token?}
   T -->|no| U[401]
-  T -->|yes| S{body has only<br/>allowed fields?}
-  S -->|no| V[422]
-  S -->|yes| R{route needs admin?}
+  T -->|yes| R{route needs admin?}
   R -->|yes, not admin| F[403]
-  R -->|no, or admin| O{row belongs to user?}
+  R -->|no, or admin| S{body has only<br/>allowed fields?}
+  S -->|no| V[422]
+  S -->|yes| O{row belongs to user?}
   O -->|no| N[404]
   O -->|yes| OK[200 / 204]
 ```
@@ -178,7 +178,7 @@ saved_issues = Table(
 )
 ```
 
-`ondelete="CASCADE"`: when a user or an issue is deleted, their saved rows go too (lesson 3.5).
+`ondelete="CASCADE"`: when a user or an issue is deleted, their saved rows go too (lesson 3.4).
 
 ### Saving and unsaving: ownership from the token
 

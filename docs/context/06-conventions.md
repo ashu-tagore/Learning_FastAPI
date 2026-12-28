@@ -12,8 +12,7 @@
 ├── docs/images/            pictures for the README
 ├── course/                 Quarto site source (lessons as .qmd)
 ├── atlas/                  reference implementation (uv project)
-│   ├── src/atlas/          one package, grows by part
-│   ├── migrations/         Alembic
+│   ├── src/atlas/          one package, grows by part; Alembic migrations in migrations/
 │   └── tests/
 ├── courier/                the capstone (lesson 9.5): spec, contract, acceptance tests, a solution
 ├── web/                    ready-made web UI (no build step)

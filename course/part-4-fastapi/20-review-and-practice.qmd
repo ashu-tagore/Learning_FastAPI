@@ -59,14 +59,14 @@ Reviewing code for security is a skill on its own: the bugs look like ordinary c
 
 ```python
 async def get_own_note(session: SessionDep, note_id: int, user: User) -> IssueNote:
-    note = await session.get(IssueNote, note_id)
+    note = await session.scalar(select(IssueNote).where(IssueNote.id == note_id))
     if note is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "note_not_found", f"Note {note_id} not found")
     return note
 ```
 
 ::: {.callout-tip collapse="true" title="Solution 1"}
-The ownership check (`or note.user_id != user.id`) is gone. Any signed-in user can now read, edit or delete anyone's note by trying ids: an IDOR (lesson 4.11). With the change applied, the suite says:
+The ownership condition (`IssueNote.user_id == user.id` in the `where`) is gone. Any signed-in user can now read, edit or delete anyone's note by trying ids: an IDOR (lesson 4.11). With the change applied, the suite says:
 
 ```text
 FAILED tests/test_api_resources.py::test_other_peoples_notes_are_invisible
@@ -135,7 +135,7 @@ A learner wants to keep notes while exploring an issue: "start in `engine.py`", 
 
 ### Acceptance tests
 
-Your implementation is done when these pass (they're in `tests/test_api_resources.py` of the reference code; the helpers `store_numbers` and `sign_up` are shown in lesson 4.19):
+Your implementation is done when these pass (they're in `tests/test_api_resources.py` of the reference code; the helper `store_numbers` is at the top of that file, and `sign_up`, which registers and logs in a user and returns the headers, is in `tests/conftest.py`):
 
 ```python
 async def test_notes_are_created_listed_edited_and_deleted(
