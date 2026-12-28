@@ -1,5 +1,6 @@
 """The provider interface: Ollama and Claude behind the same neutral types (lesson 6.2)."""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
 from typing import Any
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from atlas.agent.briefs import BriefDraft
 from atlas.config import Settings
 from atlas.llm import (
     ChatRequest,
@@ -263,6 +265,25 @@ class ReadLines(BaseModel):
 
 
 READ_LINES = ToolSpec("read_lines", "Read lines of a file.", ReadLines)
+
+
+def test_ollama_gets_the_nested_parts_of_a_form_written_out(
+    local_chat: OllamaChat, ollama: FakeOllama
+) -> None:
+    """Gemma's template drops "$defs", so a reference to it leads nowhere (lesson 10.7)."""
+    form = ToolSpec("submit_brief", "Finish.", BriefDraft)
+    ollama.replies.append("Done.")
+
+    local_chat.complete(request(tools=(form,)))
+
+    parameters = ollama.requests[-1]["tools"][0]["function"]["parameters"]
+    assert "$" not in json.dumps(parameters)
+    assert parameters["properties"]["code"]["items"]["required"] == [
+        "path",
+        "start_line",
+        "end_line",
+        "why",
+    ]
 
 
 def test_ollama_is_given_the_tools_and_room_for_their_results(

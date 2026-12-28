@@ -115,7 +115,7 @@ class OllamaChat:
                     "function": {
                         "name": tool.name,
                         "description": tool.description,
-                        "parameters": tool.arguments.model_json_schema(),
+                        "parameters": written_out(tool.arguments.model_json_schema()),
                     },
                 }
                 for tool in request.tools
@@ -165,6 +165,27 @@ class OllamaChat:
             purpose=request.purpose,
             tool_calls=calls,
         )
+
+
+def written_out(schema: dict[str, Any]) -> dict[str, Any]:
+    """The schema of a tool, with its nested forms in the place where they are used.
+
+    Pydantic puts them into "$defs" and refers to them. Not every model's template passes that
+    part on: Gemma was asked for a list of "$defs/CodePlace" and never told what one is.
+    """
+    forms = schema.get("$defs", {})
+
+    def fill_in(part: Any) -> Any:
+        if isinstance(part, list):
+            return [fill_in(item) for item in part]
+        if not isinstance(part, dict):
+            return part
+        if "$ref" in part:
+            return fill_in(forms[part["$ref"].removeprefix("#/$defs/")])
+        return {key: fill_in(value) for key, value in part.items() if key != "$defs"}
+
+    filled: dict[str, Any] = fill_in(schema)
+    return filled
 
 
 def as_ollama_message(message: Message) -> dict[str, Any]:
