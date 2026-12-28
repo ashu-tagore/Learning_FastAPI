@@ -76,10 +76,11 @@ What CORS is and isn't:
 
 A request is **idempotent** if doing it twice has the same effect as doing it once (lesson 4.3). `PUT` and `DELETE` are; `POST` isn't. An **idempotency key** makes a `POST` safe to retry: the client generates a unique `Idempotency-Key` header and sends the same key with each retry of the same operation. The server stores the response under the key the first time, and replays it for repeats instead of doing the work again. Stripe's API popularised the pattern; an IETF draft standardises the header.
 
-Two rules make it work:
+Three rules make it work:
 
 - The stored response is saved **in the same transaction** as the change it describes, so there's no moment where one exists without the other.
 - Keys are **scoped to the user**. Clients choose them, so they can collide (two clients using `"1"`) or be guessed. A key from one user must never reach another user's stored response.
+- A key names **one request, body included**. The same key with a different body is a mistake in the client, and gets an error, not the old answer.
 
 ```{mermaid}
 sequenceDiagram
@@ -97,7 +98,7 @@ sequenceDiagram
 
 ### Conventions Atlas follows
 
-Plural resource nouns; JSON everywhere with `snake_case` fields; times in UTC, ISO 8601 (`2026-11-18T03:10:48Z`); 201 and the created resource for POST; 204 for empty successes; `limit` with a maximum on every list; errors in one shape with stable codes (lesson 4.14); an `Idempotency-Key` accepted on every POST that creates something; versioning by adding fields, never changing their meaning (a `/v2/` prefix only if a breaking change is ever unavoidable).
+Plural resource nouns; JSON everywhere with `snake_case` fields; times in UTC, ISO 8601 (`2026-11-18T03:10:48Z`); 201 and the created resource for POST; 204 for empty successes; `limit` with a maximum on every list; errors in one shape with stable codes (lesson 4.14); an `Idempotency-Key` accepted where a repeated POST would do harm (`POST /repos`, and the notes of lesson 4.20); versioning by adding fields, never changing their meaning (a `/v2/` prefix only if a breaking change is ever unavoidable).
 
 ## In the project
 
@@ -197,17 +198,28 @@ Two admins happen to choose the same key, `add-1`, for different operations.
 The keys live in a table, `idempotency_keys`, unique per `(user_id, key)`:
 
 ```python
-def replay(session: Session, user: User, key: str | None, path: str) -> JSONResponse | None:
+def fingerprint(body: BaseModel) -> str:
+    return hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+
+
+def replay(
+    session: Session, user: User, key: str | None, path: str, body: BaseModel
+) -> JSONResponse | None:
     """The stored response for this key, or None if the request is new."""
     if key is None:
         return None
+    # A copy sent at the same moment waits here for the first one's commit, and then finds
+    # its response. Without the lock, both would act.
+    session.execute(select(User.id).where(User.id == user.id).with_for_update())
     stored = session.scalar(
         select(IdempotencyKey).where(IdempotencyKey.user_id == user.id, IdempotencyKey.key == key)
     )
     if stored is None:
         return None
 
-    used_for_another_request = stored.request_path != path
+    used_for_another_request = stored.request_path != path or stored.request_hash != fingerprint(
+        body
+    )
     if used_for_another_request:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -218,19 +230,34 @@ def replay(session: Session, user: User, key: str | None, path: str) -> JSONResp
 
 
 def remember(
-    session: Session, user: User, key: str | None, path: str, status_code: int, body: Any
+    session: Session,
+    user: User,
+    key: str | None,
+    path: str,
+    body: BaseModel,
+    status_code: int,
+    response: Any,
 ) -> None:
     """Store the response in the same transaction as the change it describes."""
     if key is None:
         return
     session.add(IdempotencyKey(user_id=user.id, key=key, request_path=path,
-                               response_status=status_code, response_body=body))
+                               request_hash=fingerprint(body),
+                               response_status=status_code, response_body=response))
 ```
+
+`with_for_update()` is SQLAlchemy's `SELECT ... FOR UPDATE` (lesson 3.7). It locks the user's own row until the transaction ends, so two requests of one user *with a key* take turns, and nobody else waits. It's needed because an impatient client doesn't always wait for the first answer before it retries. Without the lock, both copies find no stored response, both do the work, and the second one fails on the table's unique constraint, with a 500 for a client that did everything right:
+
+```text
+psycopg.errors.UniqueViolation: duplicate key value violates unique constraint "idempotency_keys_user_id_key_key"
+```
+
+`tests/test_simultaneous_requests.py` sends four copies at once: with the lock, all four get the same 201.
 
 `POST /repos` uses both, around its work:
 
 ```python
-    previous = idempotency.replay(session, admin, idempotency_key, request.url.path)
+    previous = idempotency.replay(session, admin, idempotency_key, request.url.path, body)
     if previous is not None:
         return previous
     ...
@@ -238,12 +265,12 @@ def remember(
     session.flush()
     payload = RepoOut.model_validate(repo).model_dump(mode="json")
     idempotency.remember(
-        session, admin, idempotency_key, request.url.path, status.HTTP_201_CREATED, payload
+        session, admin, idempotency_key, request.url.path, body, status.HTTP_201_CREATED, payload
     )
     session.commit()
 ```
 
-`idempotency_key: Annotated[str | None, Header(max_length=100)] = None` in the route's parameters reads the `Idempotency-Key` header (FastAPI converts underscores to hyphens). `session.flush()` sends the insert so the new row has its `id`, without committing; the single `commit()` then saves the repository and the stored response together.
+`idempotency_key: Annotated[str | None, Header(max_length=100)] = None` in the route's parameters reads the `Idempotency-Key` header (FastAPI converts underscores to hyphens). `session.flush()` sends the insert so the new row has its `id`, without committing; the single `commit()` then saves the repository and the stored response together. If the name is taken, the flush raises `IntegrityError`, and the route (trimmed here) turns that into the 409. Looking first whether the name exists would leave a gap for a second administrator.
 
 The lost-response scenario again, with a key:
 
@@ -307,10 +334,10 @@ If they were separate, a crash after creating the repository but before storing 
 
 ## Exercise
 
-Send the same `Idempotency-Key` to two *different* paths: `POST /repos`, then, once lesson 4.20's notes exist, `POST /issues/{id}/notes`. What happens, and why is that the right answer?
+Use the same `Idempotency-Key` for two *different* requests: once with another body on the same path, and once, when lesson 4.20's notes exist, on another path (`POST /repos`, then `POST /issues/{id}/notes`). What happens, and why is that the right answer?
 
 ::: {.callout-tip collapse="true" title="Solution"}
-The second request gets 422 with code `idempotency_key_reused`. Replaying the first response would answer a different request with the wrong result; doing the work would break the promise that a key names "this one operation". The reference test `test_note_creation_honours_idempotency_keys` checks this.
+The second request gets 422 with code `idempotency_key_reused` both times. Replaying the first response would answer a different request with the wrong result; doing the work would break the promise that a key names "this one operation". The reference test `test_note_creation_honours_idempotency_keys` checks this.
 :::
 
 ## Stretch
@@ -323,4 +350,4 @@ In `replay`, add `IdempotencyKey.created_at > datetime.now(UTC) - timedelta(hour
 
 ## What changed in the project
 
-`app.py` adds CORS; new `api/idempotency.py` and `idempotency_keys` table; `POST /repos` honours `Idempotency-Key`; a test that keys belong to one user. Commits: `feat: Added CORS and idempotency keys`, `test: Checked that idempotency keys belong to one user`.
+`app.py` adds CORS; new `api/idempotency.py` and `idempotency_keys` table (the check of the body came later, with migration `0025`); `POST /repos` honours `Idempotency-Key`; a test that keys belong to one user. Commits: `feat: Added CORS and idempotency keys`, `test: Checked that idempotency keys belong to one user`.

@@ -76,7 +76,7 @@ Create a GitHub OAuth app (GitHub → Settings → Developer settings → OAuth 
 
 ### A fake GitHub that behaves like the real one
 
-Tests can't sign in to the real GitHub. Lesson 2.5 replaced GitHub's API with `httpx.MockTransport`; sign-in needs a fake that's strict in the same ways GitHub is, or the attack tests would pass against a fake that accepts anything. `tests/fake_github.py`:
+Tests can't sign in to the real GitHub. Lesson 2.6 replaced GitHub's API with `httpx.MockTransport`; sign-in needs a fake that's strict in the same ways GitHub is, or the attack tests would pass against a fake that accepts anything. `tests/fake_github.py`:
 
 ```python
 class FakeGitHubSignIn:
@@ -230,7 +230,10 @@ The callback checks `state`, exchanges the code, then finds or creates the accou
     expected_state, _, verifier = cookie.partition(".")
 
     # secrets.compare_digest takes the same time whatever the input, leaking nothing via timing.
-    state_matches = bool(expected_state) and secrets.compare_digest(state, expected_state)
+    # Compared as bytes: it refuses text with other characters than ASCII.
+    state_matches = bool(expected_state) and secrets.compare_digest(
+        state.encode(), expected_state.encode()
+    )
     if not state_matches:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Sign-in expired or was not started here")
     ...

@@ -28,7 +28,8 @@ def signature_is_valid(secret: str, body: bytes, signature: str | None) -> bool:
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     # compare_digest takes the same time however many characters match, so an attacker
     # can't find the right signature one character at a time by timing the answers.
-    return hmac.compare_digest(expected, signature)
+    # As bytes: it refuses text with other characters than ASCII, and anyone can send some.
+    return hmac.compare_digest(expected.encode(), signature.encode())
 
 
 @router.post("/github", status_code=status.HTTP_202_ACCEPTED, response_model=QueuedJobs)

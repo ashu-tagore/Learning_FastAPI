@@ -1,5 +1,6 @@
 """Error handling by design (lesson 4.14): one shape, a stable code per failure, no leaks."""
 
+import base64
 from collections.abc import AsyncIterator
 
 import httpx
@@ -58,3 +59,21 @@ async def test_unexpected_errors_hide_their_details(api_app: FastAPI) -> None:
 
     assert_standard_error(response, 500, "internal_server_error")
     assert "s3cret" not in response.text
+
+
+HUGE_CURSOR = base64.urlsafe_b64encode(b'{"before": 99999999999999999999}').decode()
+
+
+@pytest.mark.parametrize(
+    ("path", "params"),
+    [
+        ("/issues/99999999999999999999", {}),
+        ("/issues", {"cursor": HUGE_CURSOR}),
+        ("/issues", {"label": "a\0b"}),
+        ("/search", {"q": "a\0b", "mode": "keyword"}),
+    ],
+)
+async def test_values_the_database_cannot_hold_are_the_clients_mistake(
+    client: httpx.AsyncClient, path: str, params: dict[str, str]
+) -> None:
+    assert_standard_error(await client.get(path, params=params), 422, "invalid_value")

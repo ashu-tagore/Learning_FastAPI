@@ -124,6 +124,8 @@ async def test_push_to_a_tracked_repository_queues_a_code_sync(
     [
         None,
         "sha256=" + "0" * 64,
+        # Not ASCII, which compare_digest refuses to compare as text.
+        "sha256=\u00e9",
         # Signed with a different secret: what an attacker who guessed the URL can make.
         "sha256=" + hmac.new(b"guess", b"{}", hashlib.sha256).hexdigest(),
     ],
@@ -131,7 +133,7 @@ async def test_push_to_a_tracked_repository_queues_a_code_sync(
 async def test_forged_webhooks_are_rejected(
     client: httpx.AsyncClient, sent_jobs: RecordingQueue, signature: str | None
 ) -> None:
-    headers = {"X-GitHub-Event": "push"}
+    headers = httpx.Headers({"X-GitHub-Event": "push"}, encoding="utf-8")
     if signature is not None:
         headers["X-Hub-Signature-256"] = signature
 

@@ -138,7 +138,8 @@ async def search_as_you_type(websocket: WebSocket, repo: str = "pytorch/ignite")
     session_factory = websocket.app.state.session_factory
     try:
         while True:
-            query = (await websocket.receive_text()).strip()
+            # Postgres can't store or search a NUL character, and nobody types one.
+            query = (await websocket.receive_text()).replace("\0", "").strip()
             is_blank = query == ""
             if is_blank:
                 await websocket.send_json({"query": query, "items": []})

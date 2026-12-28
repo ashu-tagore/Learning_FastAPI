@@ -135,36 +135,41 @@ async def login(
 @router.post("/refresh", response_model=TokenPair)
 async def refresh(body: RefreshRequest, session: SessionDep, settings: SettingsDep) -> TokenPair:
     """Trade a refresh token for a new pair. Each refresh token works exactly once."""
-    stored = await session.scalar(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == hash_refresh_token(body.refresh_token)
+    now = datetime.now(UTC)
+    token_hash = hash_refresh_token(body.refresh_token)
+    # Checking and marking are one statement. Of two requests that arrive together, the
+    # second waits for the first one's commit and then finds the token used (lesson 4.10).
+    user_id = await session.scalar(
+        update(RefreshToken)
+        .where(
+            RefreshToken.token_hash == token_hash,
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now,
         )
+        .values(revoked_at=now)
+        .returning(RefreshToken.user_id)
     )
     rejected = ApiError(
         status.HTTP_401_UNAUTHORIZED, "invalid_refresh_token", "Invalid refresh token"
     )
-    if stored is None:
-        raise rejected
-
-    now = datetime.now(UTC)
-    was_already_used = stored.revoked_at is not None
-    if was_already_used:
-        # A used token coming back means it was probably stolen. Sign the user out everywhere.
-        await session.execute(
-            update(RefreshToken)
-            .where(RefreshToken.user_id == stored.user_id, RefreshToken.revoked_at.is_(None))
-            .values(revoked_at=now)
+    if user_id is None:
+        used_by = await session.scalar(
+            select(RefreshToken.user_id).where(
+                RefreshToken.token_hash == token_hash, RefreshToken.revoked_at.is_not(None)
+            )
         )
-        await session.commit()
-        STOLEN_TOKENS.inc()
+        if used_by is not None:
+            # A used token coming back was probably stolen. Sign the user out everywhere.
+            await session.execute(
+                update(RefreshToken)
+                .where(RefreshToken.user_id == used_by, RefreshToken.revoked_at.is_(None))
+                .values(revoked_at=now)
+            )
+            await session.commit()
+            STOLEN_TOKENS.inc()
         raise rejected
 
-    has_expired = stored.expires_at <= now
-    if has_expired:
-        raise rejected
-
-    stored.revoked_at = now
-    user = await session.get(User, stored.user_id)
+    user = await session.get(User, user_id)
     if user is None:
         raise rejected
     return await issue_tokens(session, user, settings)
@@ -225,7 +230,10 @@ async def github_callback(
     expected_state, _, verifier = cookie.partition(".")
 
     # secrets.compare_digest takes the same time whatever the input, leaking nothing via timing.
-    state_matches = bool(expected_state) and secrets.compare_digest(state, expected_state)
+    # Compared as bytes: it refuses text with other characters than ASCII.
+    state_matches = bool(expected_state) and secrets.compare_digest(
+        state.encode(), expected_state.encode()
+    )
     if not state_matches:
         raise ApiError(
             status.HTTP_400_BAD_REQUEST,

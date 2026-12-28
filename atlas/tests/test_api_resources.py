@@ -311,10 +311,11 @@ async def test_note_creation_honours_idempotency_keys(
     other_path = await client.post(
         f"/issues/{ids[7] + 1000}/notes", json={"body": "x"}, headers=ada
     )
+    other_body = await client.post(path, json={"body": "something else"}, headers=ada)
 
     assert retry.json() == first.json()
     assert len((await client.get(path, headers=ada)).json()) == 1
-    assert other_path.status_code == 422
+    assert other_path.status_code == other_body.status_code == 422
 
 
 async def test_repository_query_parameters_are_parsed_at_the_edge(

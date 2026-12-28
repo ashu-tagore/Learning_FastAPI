@@ -23,6 +23,15 @@ import redis
 # that outlasts it fails with TimeoutError instead of returning empty (lesson 5.1).
 WAIT_SECONDS = 2
 
+# Makes a message ready again. Redis runs a script as one step: only one worker's ZREM can
+# succeed, so it isn't released twice, and no crash can fall between the removal and the push.
+RELEASE = """
+if redis.call('ZREM', KEYS[1], ARGV[1]) == 1 then
+    redis.call('LREM', KEYS[2], 1, ARGV[1])
+    redis.call('LPUSH', KEYS[3], ARGV[1])
+end
+"""
+
 
 class JobQueue(Protocol):
     """What Atlas needs from a queue. RedisQueue provides it; API tests use a recorder."""
@@ -76,14 +85,14 @@ class RedisQueue:
     def _release_due_messages(self) -> None:
         """Make delayed messages that are due, and timed-out in-flight ones, ready again."""
         now = self.clock()
-        for job_id in self._due(self.delayed, now):
-            # Only the worker whose ZREM succeeds moves it, so it isn't released twice.
-            if self.client.zrem(self.delayed, job_id):
-                self.client.lpush(self.ready, job_id)
-        for job_id in self._due(self.deadlines, now):
-            if self.client.zrem(self.deadlines, job_id):
-                self.client.lrem(self.in_flight, 1, job_id)
-                self.client.lpush(self.ready, job_id)
+        # A worker killed just after LMOVE wrote no deadline. nx: only ids without one get it.
+        in_flight = [as_text(raw) for raw in self.client.lrange(self.in_flight, 0, -1)]
+        if in_flight:
+            latest = now + self.visibility_timeout
+            self.client.zadd(self.deadlines, dict.fromkeys(in_flight, latest), nx=True)
+        for waiting in (self.delayed, self.deadlines):
+            for job_id in self._due(waiting, now):
+                self.client.eval(RELEASE, 3, waiting, self.in_flight, self.ready, job_id)
 
     def _due(self, key: str, now: float) -> list[str]:
         return [as_text(raw) for raw in self.client.zrangebyscore(key, "-inf", now)]

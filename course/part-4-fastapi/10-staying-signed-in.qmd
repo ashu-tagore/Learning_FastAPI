@@ -177,39 +177,52 @@ def issue_tokens(session: Session, user: User, settings: ApiSettings) -> TokenPa
 @router.post("/refresh", response_model=TokenPair)
 def refresh(body: RefreshRequest, session: SessionDep, settings: SettingsDep) -> TokenPair:
     """Trade a refresh token for a new pair. Each refresh token works exactly once."""
-    stored = session.scalar(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == hash_refresh_token(body.refresh_token)
+    now = datetime.now(UTC)
+    token_hash = hash_refresh_token(body.refresh_token)
+    # Checking and marking are one statement. Of two requests that arrive together, the
+    # second waits for the first one's commit and then finds the token used (lesson 4.10).
+    user_id = session.scalar(
+        update(RefreshToken)
+        .where(
+            RefreshToken.token_hash == token_hash,
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now,
         )
+        .values(revoked_at=now)
+        .returning(RefreshToken.user_id)
     )
     rejected = HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid refresh token")
-    if stored is None:
-        raise rejected
-
-    now = datetime.now(UTC)
-    was_already_used = stored.revoked_at is not None
-    if was_already_used:
-        # A used token coming back means it was probably stolen. Sign the user out everywhere.
-        session.execute(
-            update(RefreshToken)
-            .where(RefreshToken.user_id == stored.user_id, RefreshToken.revoked_at.is_(None))
-            .values(revoked_at=now)
+    if user_id is None:
+        used_by = session.scalar(
+            select(RefreshToken.user_id).where(
+                RefreshToken.token_hash == token_hash, RefreshToken.revoked_at.is_not(None)
+            )
         )
-        session.commit()
+        if used_by is not None:
+            # A used token coming back was probably stolen. Sign the user out everywhere.
+            session.execute(
+                update(RefreshToken)
+                .where(RefreshToken.user_id == used_by, RefreshToken.revoked_at.is_(None))
+                .values(revoked_at=now)
+            )
+            session.commit()
         raise rejected
 
-    has_expired = stored.expires_at <= now
-    if has_expired:
-        raise rejected
-
-    stored.revoked_at = now
-    user = session.get(User, stored.user_id)
+    user = session.get(User, user_id)
     if user is None:
         raise rejected
     return issue_tokens(session, user, settings)
 ```
 
-Every failure gives the same message: the client learns nothing about *why* its token was refused. Marking the old token used (`stored.revoked_at = now`) and storing the new one happen in the same transaction, committed inside `issue_tokens`, so a crash can't leave both usable.
+Every failure gives the same message: the client learns nothing about *why* its token was refused. Marking the old token used and storing the new one happen in the same transaction, committed inside `issue_tokens`, so a crash can't leave both usable.
+
+**Why one `UPDATE`, and not "load the row, look, then mark it"?** The first version did it in those steps. It passed every test here, because each test sends one request at a time. Then four copies of one token were sent at the same moment:
+
+```text
+E       assert Counter({200: 3, 401: 1}) == {200: 1, 401: 3}
+```
+
+Three requests had looked before any of them had marked, so one token gave three new sessions, and nothing looked stolen. It's the same kind of race as the lost update in lesson 3.7: look, decide, write, with somebody else in between. One of that lesson's fixes helps here, too: put the condition into the statement that changes the row. `RETURNING` (lesson 3.2) says whose token it was, or nothing if there was none to mark. The test is in `tests/test_simultaneous_requests.py`; it needs real commits, so it's written with the asynchronous client of lesson 4.17.
 
 Logout revokes one token and answers **204 No Content**:
 
@@ -234,7 +247,7 @@ $ uv run pytest tests/test_api_auth.py -k reusing -q
 1 passed, 12 deselected in 0.35s
 ```
 
-The web page calls `/auth/refresh` automatically when a request gets 401, and `/auth/logout` from its "Log out" button.
+The web page calls `/auth/refresh` automatically when a request gets 401, and `/auth/logout` from its "Log out" button. If several requests get 401 together, they share one refresh. Otherwise the page would present the same token twice, and Atlas would take it for a thief.
 
 ### Making an administrator
 
@@ -314,7 +327,7 @@ Any route that grants admin rights is a target: one authorisation bug in it and 
 
 ## Exercise
 
-Write a test, red first, that an expired refresh token is refused: log in, set the stored token's `expires_at` to yesterday with an `update(...)` through the test `session`, then call `/auth/refresh`. Make it fail first by commenting out the `has_expired` check.
+Write a test, red first, that an expired refresh token is refused: log in, set the stored token's `expires_at` to yesterday with an `update(...)` through the test `session`, then call `/auth/refresh`. Make it fail first by commenting out the `expires_at > now` condition.
 
 ::: {.callout-tip collapse="true" title="Solution"}
 ```python

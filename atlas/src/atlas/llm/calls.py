@@ -17,6 +17,8 @@ DEFAULT_MODELS = {"ollama": "qwen3:1.7b", "anthropic": "claude-opus-5-5"}
 # Anthropic's price list (December 2026).
 # Local models cost electricity, not money: they're priced at zero.
 PRICES_PER_MILLION: dict[str, tuple[Decimal, Decimal, Decimal]] = {
+    "claude-opus-5-6": (Decimal("4.00"), Decimal("20.00"), Decimal("0.20")),
+    "claude-sonnet-5-6": (Decimal("2.00"), Decimal("10.00"), Decimal("0.10")),
     "claude-opus-5-5": (Decimal("4.00"), Decimal("20.00"), Decimal("0.20")),
     "claude-sonnet-5-5": (Decimal("2.00"), Decimal("10.00"), Decimal("0.10")),
     "claude-haiku-5-5": (Decimal("0.10"), Decimal("0.50"), Decimal("0.01")),

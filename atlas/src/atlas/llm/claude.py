@@ -36,7 +36,13 @@ STOP_REASONS: dict[str, StopReason] = {
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Models whose refusals can fall back server-side; Haiku's can't (it has no fallback).
-MODELS_WITH_FALLBACK = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2")
+MODELS_WITH_FALLBACK = (
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-fable-5-2",
+)
 
 
 class ClaudeChat:

@@ -90,11 +90,12 @@ def too_many_requests(retry_after: float) -> ApiError:
 def client_address(request: Request) -> str:
     """Whose request this is, for limits that apply before anyone has signed in."""
     header = request.app.state.settings.client_address_header
-    named_by_proxy = request.headers.get(header) if header else None
-    if named_by_proxy:
-        return named_by_proxy
-    # Behind a proxy this is the proxy's own address, the same for every visitor. Sharing one
-    # limit is a nuisance; no limit at all would be a hole (lesson 7.14).
+    if header:
+        # If the proxy didn't name anybody, all such visitors share one limit. That is a
+        # nuisance; no limit at all would be a hole (lesson 7.14). request.client is no way
+        # out: with FORWARDED_ALLOW_IPS set, uvicorn fills it from X-Forwarded-For, in which
+        # visitors can write.
+        return request.headers.get(header) or "unnamed"
     return request.client.host if request.client else "unknown"
 
 

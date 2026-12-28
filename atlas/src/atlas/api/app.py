@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from opentelemetry import trace
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DataError, OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -292,6 +292,14 @@ def create_app(
         logger.warning("statement stopped by the database", extra={"reason": str(error.orig)})
         body = error_body("database_busy", "The database is busy. Try again shortly.", request)
         return JSONResponse(body, status_code=503, headers={"Retry-After": "1"})
+
+    @app.exception_handler(DataError)
+    async def impossible_value(request: Request, error: DataError) -> JSONResponse:
+        """A value Postgres can't hold, such as an id with twenty digits (lesson 4.14)."""
+        # Only the kind of error: its text can quote what the user wrote (lesson 7.11).
+        logger.warning("value refused by the database", extra={"reason": type(error.orig).__name__})
+        body = error_body("invalid_value", "A value in the request can't be stored", request)
+        return JSONResponse(body, status_code=422)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
