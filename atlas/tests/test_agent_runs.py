@@ -75,7 +75,7 @@ def make_context(
         ]
     )
     return AgentContext(
-        factory, chat, phase_for=lambda run: Phase("all", "", run.conversation, toolbox)
+        factory, chat, phase_for=lambda run: Phase("all", "", run.conversation, toolbox, "Go on.")
     )
 
 
@@ -179,7 +179,7 @@ def test_a_model_that_only_talks_is_reminded_and_then_given_up(
     work(ctx, GO_ON, stop_when_idle=True)
     run = run_now(session, run_id)
     assert (run.status, run.steps[2].kind) == ("not_actionable", "reminder")
-    assert "isn't finished" in fake_ollama.requests[1]["messages"][-1]["content"]
+    assert "Go on." in fake_ollama.requests[1]["messages"][-1]["content"]
 
     fake_ollama.replies += ["Really."] * 5
     talker = start_run(session, number=8)

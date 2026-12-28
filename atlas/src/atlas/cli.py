@@ -57,7 +57,7 @@ from atlas.agent.briefs import as_markdown
 from atlas.agent.codebase import Codebase, ProjectFiles
 from atlas.agent.loop import AgentContext
 from atlas.agent.mcp_server import serve
-from atlas.agent.phases import guided
+from atlas.agent.phases import guided, in_one_go
 from atlas.agent.runs import (
     MODEL_SECONDS,
     NotIndexed,
@@ -705,10 +705,11 @@ def agent_context(settings: Settings) -> AgentContext | None:
         return None
     factory = sessionmaker(worker_engine(settings.database_url))
     embedder = make_embeddings(settings)
+    plan = guided if settings.agent_phases else in_one_go
     return AgentContext(
         factory,
         make_chat(settings, timeout=MODEL_SECONDS),
-        guided(
+        plan(
             make_tools(
                 factory,
                 embedder,
@@ -904,9 +905,10 @@ def run_agent_eval(args: argparse.Namespace) -> int:
         print(f"atlas: no such case in the half {args.split}", file=sys.stderr)
         return 1
     embedder = make_embeddings(settings)
+    plan = guided if settings.agent_phases else in_one_go
     ctx = replace(
         ctx,
-        phase_for=guided(
+        phase_for=plan(
             make_tools(ctx.session_factory, embedder, download, settings.sandbox_images)
         ),
     )

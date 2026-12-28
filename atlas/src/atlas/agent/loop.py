@@ -35,9 +35,6 @@ from atlas.models import IssueBrief
 
 logger = logging.getLogger("atlas.agent")
 
-REMINDER = """Your work isn't finished yet, and text alone doesn't finish it. Go on with one of
-your tools."""
-
 # Claude thinks inside this limit too, so it is far more than an answer needs.
 MAX_TOKENS = 4096
 MAX_ATTEMPTS = 3
@@ -185,5 +182,5 @@ def _ask_the_model(ctx: AgentContext, state: RunState) -> bool:
             return False
         with_its_answer = load_run(session, state.id)
         assert with_its_answer is not None  # add_step has just found it
-        add_step(session, with_its_answer, user(REMINDER), seconds=0)
+        add_step(session, with_its_answer, user(phase.reminder), seconds=0)
     return True

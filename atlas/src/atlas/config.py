@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     agent_max_turns: int = Field(default=15, ge=1)
     agent_token_budget: int = Field(default=200_000, ge=1)
     agent_max_minutes: int = Field(default=30, ge=1)
+    # Three guided phases instead of one free agent (lesson 10.6). Off, because it solved fewer
+    # cases with the local model. Measure it again with yours before you turn it on.
+    agent_phases: bool = False
     # The image in which code about a repository runs (lesson 8.4). As JSON in the
     # environment. A repository without one has no sandbox.
     sandbox_images: dict[str, str] = {"pytorch/ignite": "atlas-sandbox-ignite:local"}

@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-from atlas.agent.phases import LOCATE_TURNS, Phase, guided
+from atlas.agent.phases import LOCATE_TURNS, Phase, guided, in_one_go
 from atlas.agent.runs import RunState
 from atlas.agent.toolbox import Tool, ToolBox
 from atlas.agent.workbench import REPRODUCED
@@ -24,9 +24,12 @@ def toolbox(has_sandbox: bool = True) -> ToolBox:
 
 
 def phase_after(*exchanges: list[Message], has_sandbox: bool = True) -> Phase:
+    return guided(lambda _: toolbox(has_sandbox))(run_after(*exchanges))
+
+
+def run_after(*exchanges: list[Message]) -> RunState:
     conversation = [TASK, *(message for exchange in exchanges for message in exchange)]
-    run = RunState(1, "running", "a/shop", "c" * 40, conversation, 0, 15, 0, 1000, 0.0, 60, 1)
-    return guided(lambda _: toolbox(has_sandbox))(run)
+    return RunState(1, "running", "a/shop", "c" * 40, conversation, 0, 15, 0, 1000, 0.0, 60, 1)
 
 
 def did(tool: str, answer: str, is_error: bool = False) -> list[Message]:
@@ -95,3 +98,11 @@ def test_a_phase_lasts_until_every_tool_of_a_reply_has_run() -> None:
 
 def test_without_a_sandbox_nothing_is_reproduced() -> None:
     assert phase_after(FOUND, has_sandbox=False).name == "write"
+
+
+def test_a_free_agent_keeps_everything_and_has_no_search_to_end() -> None:
+    run = run_after(SEARCHED, FOUND, SHOWN)
+    everything = in_one_go(lambda _: toolbox())(run)
+
+    assert everything.conversation == run.conversation
+    assert set(everything.toolbox.tools) == set(toolbox().tools) - {"found_code"}

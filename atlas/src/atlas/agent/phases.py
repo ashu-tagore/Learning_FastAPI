@@ -57,6 +57,12 @@ Find facts with the tools; never answer from memory and never guess. In this ord
 Name files and lines you have read. Never write a patch or replacement code: the person does
 that. Only the two finishing tools end your work; don't answer in plain text."""
 
+REMINDER = """Your work isn't finished yet, and text alone doesn't finish it. Go on with one of
+your tools."""
+
+REMINDER_AT_ONCE = """Your work isn't finished yet. Go on with the tools, or finish it with
+submit_brief or report_not_actionable."""
+
 # Looking further rarely finds more. Then the next phase starts with what was read last.
 LOCATE_TURNS = 5
 EXCERPTS = 2
@@ -70,6 +76,8 @@ class Phase:
     system: str
     conversation: list[Message]
     toolbox: ToolBox
+    # For a model that talks instead of using a tool.
+    reminder: str
 
 
 JOBS = {"locate": LOCATE, "reproduce": REPRODUCE, "write": WRITE}
@@ -110,6 +118,7 @@ def guided(tools_for: Callable[[RunState], ToolBox]) -> Callable[[RunState], Pha
             system=RULES + JOBS[name],
             conversation=[user("\n\n".join(known)), *said],
             toolbox=toolbox.only(*TOOLS[name]),
+            reminder=REMINDER,
         )
 
     return phase_for
@@ -120,7 +129,13 @@ def in_one_go(tools_for: Callable[[RunState], ToolBox]) -> Callable[[RunState], 
     names = {name for tools in TOOLS.values() for name in tools} - {"found_code"}
 
     def phase_for(run: RunState) -> Phase:
-        return Phase("everything", ALL_AT_ONCE, run.conversation, tools_for(run).only(*names))
+        return Phase(
+            "everything",
+            system=ALL_AT_ONCE,
+            conversation=run.conversation,
+            toolbox=tools_for(run).only(*names),
+            reminder=REMINDER_AT_ONCE,
+        )
 
     return phase_for
 
