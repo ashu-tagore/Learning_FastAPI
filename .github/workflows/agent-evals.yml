@@ -42,7 +42,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CHAT_MODEL: ${{ inputs.model || 'qwen3:8b' }}
+  CHAT_MODEL: ${{ inputs.model || 'gemma4:e4b' }}
   CHAT_THINK: ${{ inputs.think || 'false' }}
   ONLY: ${{ inputs.only || '' }}
   REPEAT: ${{ inputs.repeat || 3 }}
