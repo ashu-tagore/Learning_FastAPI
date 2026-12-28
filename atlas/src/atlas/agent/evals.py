@@ -208,10 +208,8 @@ def files_read(steps: list[RunStep]) -> set[str]:
     for step in steps:
         if step.is_error or not step.arguments:
             continue
-        if step.tool_name == "read_file":
+        if step.tool_name in ("read_file", "found_code"):
             paths.add(step.arguments["path"])
-        if step.tool_name == "found_code":
-            paths |= {place["path"] for place in step.arguments["code"]}
     return paths
 
 

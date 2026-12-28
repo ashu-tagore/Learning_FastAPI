@@ -32,14 +32,6 @@ class CodePlace(BaseModel):
     why: str = Field(min_length=10, max_length=300, description="What this code does wrong")
 
 
-class FoundCode(BaseModel):
-    """Name the code that the issue is about, after you have read it. This ends the search."""
-
-    model_config = FORM
-
-    code: list[CodePlace] = Field(min_length=1, max_length=3)
-
-
 class Convention(BaseModel):
     model_config = FORM
 
@@ -100,12 +92,6 @@ def reproduction_in(conversation: list[Message]) -> Reproduction | None:
 
 
 NO_ADDRESSES = "Leave out web addresses, and say what you found in your own words."
-
-
-def check_places(found: FoundCode, files: ProjectFiles) -> None:
-    problems = [problem for place in found.code for problem in problems_with_place(place, files)]
-    if problems:
-        raise ToolError(" ".join(problems))
 
 
 def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:

@@ -28,14 +28,16 @@ answer in plain text. Never write a patch or replacement code: the person does t
 """
 
 LOCATE = """Your job now: find the code that the issue is about. Search, read the places that look
-right, then name them with found_code. Name the code that goes wrong, not code that only calls
-it: if what you read calls another function, look for that one. Don't reproduce or solve
-anything yet."""
+right, then name the best one with found_code. Name the code that goes wrong, not code that
+only calls it: if what you read calls another function, look for that one. Don't reproduce or
+solve anything yet."""
 
-REPRODUCE = """The code is found: you can read it after the issue. Your job now: show the problem.
-Write a short script and run it with run_in_sandbox, until it answers FAILS AS DESCRIBED. If a
-script fails for another reason, correct the script. If the project does what its code and
-documentation promise, there is no problem: finish with report_not_actionable."""
+REPRODUCE = """The code is found: you can read it after the issue, and how its tests use it. Your
+job now: show the problem. Do in a short script what the issue describes, and run it with
+run_in_sandbox, until it answers FAILS AS DESCRIBED. Never catch errors in the script. If the
+problem is a wrong value, compare it with the right one in an assert. If a script fails for
+another reason, correct the script. Only when working scripts have shown that the project does
+what its documentation promises, finish with report_not_actionable."""
 
 WRITE = """The code is found and the problem is reproduced: you can read both after the issue. Your
 job now: describe it for the person who will solve it. Read AGENTS.md or CONTRIBUTING.md for
