@@ -88,7 +88,10 @@ class Workbench:
             answer += f"\nExit code {verdict.result.exit_code}, output:\n{verdict.result.output}"
             if not verdict.fails_as_described:
                 # At the end, because the end is what a small model listens to most.
-                answer += f"\nNext: {advice(verdict.result, wanted.expected_error, self.package)}"
+                next_step = advice(
+                    wanted.script, verdict.result, wanted.expected_error, self.package
+                )
+                answer += f"\nNext: {next_step}"
         return answer
 
     def run_tests(self, wanted: RunTests) -> str:
@@ -146,7 +149,10 @@ def problem_with(script: str, package: str) -> str | None:
     for node in nodes:
         # `assert False` and `assert 1 == 2` name nothing, so they prove nothing.
         if isinstance(node, ast.Assert) and not names_in(node.test):
-            return "An assert has to compare a value that the project returned."
+            return (
+                "An assert has to compare a value that the project returned. If the project "
+                "should raise an error, just call it, without try and except."
+            )
     return None
 
 
@@ -189,7 +195,11 @@ FAIL_LOUDLY = (
 OR_NO_BUG = "If the output is what the documentation promises, finish with report_not_actionable."
 
 
-def advice(result: SandboxResult, expected_error: str, package: str) -> str:
+def catches_errors(script: str) -> bool:
+    return any(isinstance(node, ast.ExceptHandler) for node in ast.walk(ast.parse(script)))
+
+
+def advice(script: str, result: SandboxResult, expected_error: str, package: str) -> str:
     """The one next step that fits. Saying only what went wrong leaves a small model where it
     was: it sends the same script again."""
     if result.stopped_by is not None:
@@ -198,6 +208,11 @@ def advice(result: SandboxResult, expected_error: str, package: str) -> str:
             "not wait for another one."
         )
     if result.exit_code == 0:
+        if catches_errors(script):
+            return (
+                "The script catches the error itself, so nobody sees it fail. Remove try and "
+                "except, and let the error end the script."
+            )
         if expected_error in result.output:
             return f"The text you expected was printed, not raised. {FAIL_LOUDLY} {OR_NO_BUG}"
         return f"Compare the output with the issue. {FAIL_LOUDLY} {OR_NO_BUG}"
@@ -207,7 +222,15 @@ def advice(result: SandboxResult, expected_error: str, package: str) -> str:
     if "Traceback (most recent call last)" not in result.output:
         return FAIL_LOUDLY
     frames = re.findall(r'File "([^"]+)", line (\d+)', result.output)
-    if frames and frames[-1][0].endswith(SCRIPT):
+    is_in_the_script = bool(frames) and frames[-1][0].endswith(SCRIPT)
+    failed_assert = re.search(r"^AssertionError: .+", result.output, re.MULTILINE)
+    if is_in_the_script and failed_assert:
+        return (
+            "Your assert failed. Is the value it complains about what the issue describes, and "
+            "does the documentation promise another one? Then this is the proof: send the "
+            f"script again with expected_error {failed_assert.group()[:120]!r}. {OR_NO_BUG}"
+        )
+    if is_in_the_script:
         return (
             f"Correct line {frames[-1][1]} of your script. If you don't know how {package} is "
             "used there, read one of its tests: find_tests names them."

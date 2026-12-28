@@ -97,7 +97,23 @@ def test_a_failure_counts_only_if_it_is_the_expected_one(
     ],
 )
 def test_every_no_says_what_to_do_next(result: SandboxResult, next_step: str) -> None:
-    assert next_step in advice(result, "total: 0.25", "shop")
+    assert next_step in advice(BUG, result, "total: 0.25", "shop")
+
+
+def test_a_script_that_catches_the_error_is_told_to_let_it_through() -> None:
+    catching = "import shop\ntry:\n    shop.total([])\nexcept Exception as e:\n    print(e)"
+    printed = SandboxResult(0, "division by zero\n", 1.0)
+
+    assert "Remove try and except" in advice(catching, printed, "ZeroDivisionError", "shop")
+    assert "Remove try and except" not in advice(BUG, printed, "ZeroDivisionError", "shop")
+
+
+def test_an_assert_that_failed_may_be_the_proof() -> None:
+    wrong_value = failed(traceback("AssertionError: wrong total 0.25"))
+
+    next_step = advice(BUG, wrong_value, "ValueError: bad price", "shop")
+
+    assert "'AssertionError: wrong total 0.25'" in next_step
 
 
 def test_the_next_step_is_the_last_thing_the_model_reads() -> None:
