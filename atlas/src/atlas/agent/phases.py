@@ -28,7 +28,9 @@ answer in plain text. Never write a patch or replacement code: the person does t
 """
 
 LOCATE = """Your job now: find the code that the issue is about. Search, read the places that look
-right, then name them with found_code. Don't reproduce or solve anything yet."""
+right, then name them with found_code. Name the code that goes wrong, not code that only calls
+it: if what you read calls another function, look for that one. Don't reproduce or solve
+anything yet."""
 
 REPRODUCE = """The code is found: you can read it after the issue. Your job now: show the problem.
 Write a short script and run it with run_in_sandbox, until it answers FAILS AS DESCRIBED. If a
