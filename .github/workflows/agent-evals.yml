@@ -25,7 +25,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: agent-evals-${{ github.ref }}-${{ inputs.split || github.event.label.name }}
+  # The commit belongs to it: two versions of the agent may be measured side by side.
+  group: agent-evals-${{ github.sha }}-${{ inputs.split || github.event.label.name }}
   cancel-in-progress: true
 
 env:
