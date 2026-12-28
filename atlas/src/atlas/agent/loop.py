@@ -18,6 +18,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from atlas.agent.briefs import ENDINGS, reproduction_of
+from atlas.agent.context import SAME_AGAIN, what_to_read
 from atlas.agent.runs import (
     RunState,
     RunTaken,
@@ -49,9 +50,6 @@ that. Only the two finishing tools end your work; don't answer in plain text."""
 
 REMINDER = """Your work isn't finished yet. Go on with the tools, or finish it with submit_brief
 or report_not_actionable."""
-
-SAME_AGAIN = """You did exactly this before, and the answer above would be the same. Read it
-again, then change something."""
 
 # Claude thinks inside this limit too, so it is far more than an answer needs.
 MAX_TOKENS = 4096
@@ -176,7 +174,7 @@ def _ask_the_model(ctx: AgentContext, state: RunState) -> bool:
     # Minutes may pass here. No transaction is open meanwhile (lesson 7.4).
     reply = ctx.chat.complete(
         ChatRequest(
-            messages=state.conversation,
+            messages=what_to_read(state.conversation),
             system=SYSTEM,
             max_tokens=MAX_TOKENS,
             tools=ctx.tools_for(state).specs,

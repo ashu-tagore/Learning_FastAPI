@@ -197,6 +197,10 @@ def test_asking_for_the_same_again_is_not_done_twice(
     assert boxes.opened == ["red", "blue"]
     third_look = run_now(session, run_id).steps[6]
     assert third_look.is_error and "exactly this before" in third_look.content
+    # The step is saved, but the model reads something more useful (lesson 10.5).
+    read_last = fake_ollama.requests[-1]["messages"]
+    assert not any("exactly this before" in message["content"] for message in read_last)
+    assert "the same look 1 times" in read_last[-1]["content"]
 
 
 def test_another_worker_goes_on_where_the_first_one_stopped(
