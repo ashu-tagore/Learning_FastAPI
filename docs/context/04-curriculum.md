@@ -191,7 +191,7 @@ An advanced part, for after the main course. Part 8 built the agent and a test f
 | 10.4 | Feedback a model can use | Sandbox answers that say what to try next |
 | 10.5 | What the model reads: managing context | Shorter prompts from the same history, prompt caching |
 | 10.6 | From a free agent to guided phases | Locate, reproduce, write: each with its own tools; measured, and switched off |
-| 10.7 | Choosing models: thinking, size and price per good brief | A model per phase; the score on the held-out half |
+| 10.7 | Choosing models: thinking, size and price per good brief | `CHAT_THINK`, minutes per good run, forms that every model can read; the score on the held-out half |
 | 10.8 | Review and practice | Unguided: `atlas replay` |
 
 **Checkpoint 10:** the agent is measured on issues it was never tuned on, and every change to it was kept or dropped by a measurement.

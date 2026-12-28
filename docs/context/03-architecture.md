@@ -132,6 +132,8 @@ The agent loop is our own code on the Messages API, not a hosted agent service, 
 
 What the model reads is a view of the saved steps (`agent/context.py`, 10.5): repeated requests are left out and replaced by one note at the end, except with Claude, whose history only grows and is cached. `AGENT_PHASES=true` splits a run into locating (with the extra tool `found_code`), reproducing and writing (`agent/phases.py`, 10.6). It is off, because it solved fewer cases with the local model (D61).
 
+The model is `qwen3:8b` without thinking, chosen by a rule and a measurement (10.7, D62). `CHAT_MODEL` and `CHAT_THINK` change it. For local models, nested forms are written out where they are used, because not every model's template passes `$defs` on. `atlas replay` (`agent/replay.py`, 10.8) gives the requests of a saved run to today's tools and shows which answers changed; it never changes the run.
+
 A model that answers in plain text is reminded to finish with one of these two, twice at most; then the run has failed. The reproduction in a brief comes from the sandbox step, never from the form. Setup commands and rules per project are written by a person (`agent/projects.py`).
 
 Approval: at least 100 characters, no eight words in a row from the brief. `GET /runs/{id}/events` polls `run_steps` once a second, returns its connection between polls, uses the step's number as the event id (`Last-Event-ID`) and ends after ten minutes.

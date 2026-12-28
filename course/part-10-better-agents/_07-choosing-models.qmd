@@ -234,4 +234,168 @@ def written_out(schema: dict[str, Any]) -> dict[str, Any]:
 
 An agent is fitted to its model in more places than you know. Our forms had only ever been read by Qwen and by Claude's documentation. A new model isn't only a new engine; it also reads our texts through another pair of glasses. So **before you compare models, look at what each one gets to read.** Otherwise you compare how well they put up with your mistakes.
 
-RESULTS
+## Results
+
+### The tuning half
+
+Four settings went into the measurement: today's model, both kinds of Gemma, and `qwen3.5:9b` without thinking. 12 cases, three runs each, side by side, all with the repaired form.
+
+| Setting | Good runs | Wrong briefs | Showed the bug | Minutes per run | Minutes per good run |
+|---|---|---|---|---|---|
+| **`qwen3:8b`** (today) | **6 of 36** | 6 | 12 | 12 | **73** |
+| `gemma4:e4b` | 3 of 36 | 2 | 6 | 10 | 122 |
+| `gemma4:e4b`, thinking | G4T |
+| `qwen3.5:9b` | 0 of 36 | 0 | 9 | 24 | |
+
+Now the rule, in its order:
+
+1. **More wrong briefs than luck explains?** None of the new settings has more than today's model.
+2. **More good runs than luck explains?** None of them has more at all.
+3. **Clearly fewer minutes for a good run?** Today's model needs the fewest.
+
+So `qwen3:8b` stays, without thinking. Five other settings, and the old one wins. That's an answer, too, and it's an entry in the decisions log instead of a feeling.
+
+Look at the first line once more, though. In the last lessons, this same agent had 9 and 11 good runs, now it has 6. Did my repair of the form hurt it? Case by case, luck explains the difference in 69 of 100 comparisons, so I can't say that it did, or that it didn't. If I had measured only the new models today and compared them with the old 11, I'd have compared a bad day with a good one. That's why today's model ran again, next to the others.
+
+### Why Qwen 3.5 finished nothing
+
+Zero of 36, and every single run ended at its limit of turns or time. That's so bad that I didn't believe it. After Gemma's form, I looked for our own mistake first. Here is `defaultdict-batch`, shortened:
+
+```text
+14 run_in_sandbox  This FAILS AS DESCRIBED. It ends with the expected error.
+15 model           Great! I've reproduced the issue. The error occurs on line 78 of `ignite/utils.py`.
+16 read_file       ...
+18 search_codebase ...
+26 run_in_sandbox  The arguments are not valid. expected_error: String should have at least 5 characters
+28 run_in_sandbox  The arguments are not valid. expected_error: String should have at least 5 characters
+```
+
+It's right about line 78. This model finds the exact place, proves it, and then wants to *understand* it better. It writes scripts to look around, which aren't meant to fail, so it leaves `expected_error` empty. Our tool doesn't know such scripts, and refuses them with a sentence from Pydantic. 31 times. That sentence says what's wrong and not what to do. I had repaired exactly this kind of answer in lesson 10.4, for the mistakes that `qwen3:8b` makes. This model makes others.
+
+So the table doesn't say "`qwen3.5:9b` is a bad model". It says that **this agent, with this model, on these computers** finishes nothing. In nine lessons, prompts, tools and answers were fitted to one model, mostly without our noticing. A new one starts with that disadvantage.
+
+You could now fit the agent to Qwen 3.5: allow scripts that only look around, and say after a proof that it's time to write. It may well end up ahead. But that's a new change with a measurement of its own. I note it, and stop here. An evaluation in which you repair one candidate until it wins isn't an evaluation.
+
+### My repair had a flaw, too
+
+In the refusals of Gemma without thinking, I found this 20 times:
+
+```text
+The arguments are not valid. code.0.title: Extra inputs are not permitted
+```
+
+Pydantic writes a label into every form: `title: CodePlace`. My repair passed it on, and Gemma took it for a field to fill in. With thinking it happened twice, and Qwen never fell for it. Those 20 refusals cost turns. But this setting had shown the bug in only six of 36 runs, so a perfect form couldn't have made it the winner. I've left the label in, because the final agent has to be the one I measured.
+
+### The drawer opens
+
+HELDOUT
+
+## Trade-offs *(deep dive)*
+
+**Would a paid model be better?** Almost certainly, and by a lot. I can't tell you by how much, because nobody has measured it for this agent. The setting is there: `LLM_PROVIDER=anthropic`, a key, and `eval-agent` on two cases first. Look at `cost_per_good_brief` in the report, and set the limits of lesson 8.3 before you start.
+
+**A small model for the easy part?** The plan for this lesson was one model per phase: a fast one that searches, a good one that writes. Lesson 10.6 took the ground away from that idea, because the phases themselves lost more than they gave. The idea isn't wrong for all time. It needs an agent that profits from phases first.
+
+**A faster computer changes the winner.** `qwen3:8b` with thinking showed the bug of `hitrate-top-k` with its first script, and died of our clock. On a graphics card, an answer takes seconds instead of minutes, and "thinking" may well be the best line of the table. Measure on the hardware you'll use.
+
+**The clock doesn't see everything.** If an answer takes longer than nine minutes, it's thrown away, and nothing is saved, not even its nine minutes. So the time of the thinking models is even a little higher than the table says.
+
+**When to look again.** New models appear every few weeks, and you can't measure all of them. A reason to look is a model that's *made for this*, for code and tools, at a size that fits. Then run the trial: three cases, an hour, and nobody has to watch.
+
+## Common mistakes
+
+- **Reporting the score of the best of five.** Part of it is luck, and the luck stays behind.
+- **Making the rule after seeing the numbers.** You'll find a good reason for whatever you like.
+- **Counting only the good runs' time.** The failed ones are paid for as well.
+- **Comparing today's result with last week's.** Run the old version again, next to the new one.
+- **Blaming the model for a form it never saw.** Look at the text it gets, not at the text you wrote.
+- **Taking a ranking from the internet.** It was made with other tasks, other tools and other computers.
+
+## Check yourself
+
+**1.** You try eight prompts on twelve cases, and the best one gets 7 of 12. The others lie between 3 and 5. What do you tell your team?
+
+::: {.callout-tip collapse="true" title="Answer"}
+That you have a candidate, not a result. The best of eight equal prompts looks better than it is. Run it and the old prompt on cases that weren't part of the choice, and report that score, with its range.
+:::
+
+**2.** Model A: 9 of 36 good, 30 hours in total. Model B: 6 of 36 good, 8 hours. Which one is cheaper per good result, and what else do you want to know?
+
+::: {.callout-tip collapse="true" title="Answer"}
+A needs 3.3 hours for a good run, B needs 1.3. So B is cheaper, although it succeeds less often. Then ask about the wrong briefs: each costs a person's time, and that isn't in the hours. And ask whether 9 against 6 means anything at all: case by case, it's probably luck.
+:::
+
+**3.** Gemma sent the same incomplete form six times, although every refusal named the missing fields. Why didn't it just add them?
+
+::: {.callout-tip collapse="true" title="Answer"}
+The refusal says `code.0.why: Field required`. That's a name, without a meaning, a type or a place. In the form it had been given, `code` was a list of "something". It had nothing to compare the refusal with. A refusal can remind somebody of a rule they know. It can't replace the rule.
+:::
+
+## Exercise
+
+Take a model you can run (`ollama pull` one, or change `CHAT_MODEL`) and find out what it gets to read, before you measure anything. Print the text that Ollama makes from your tools, and look for `submit_brief` in it. Is there anything in the form that a model couldn't fill in from this text alone?
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+import sys
+
+import httpx
+
+from atlas.agent.briefs import BriefDraft
+from atlas.llm.ollama import written_out
+
+reply = httpx.post(
+    "http://localhost:11434/api/chat",
+    timeout=300,
+    json={
+        "model": sys.argv[1],
+        "stream": False,
+        "_debug_render_only": True,
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "submit_brief",
+                    "description": BriefDraft.__doc__,
+                    "parameters": written_out(BriefDraft.model_json_schema()),
+                },
+            }
+        ],
+    },
+)
+print(reply.json()["_debug_info"]["rendered_template"])
+```
+
+With `gemma4:e4b` you'll notice that the *limits* are missing: our form says that `why` has at most 300 characters, and the text doesn't. Fifteen refusals of Gemma with thinking were about exactly that. Limits that a model can't see belong in the description of the field, in words. The option `_debug_render_only` isn't part of Ollama's documented API, so it may disappear; I used it with version 0.40.
+:::
+
+## Stretch
+
+The best of five equal coins shows 68% heads. How large is the winner's curse for our agents? Let four equal agents with a true share of 28% take 36 runs each, and calculate the average score of the best one.
+
+::: {.callout-tip collapse="true" title="Solution"}
+```python
+import random
+
+random.seed(2)
+
+
+def good_runs(share: float = 0.28, runs: int = 36) -> int:
+    return sum(random.random() < share for _ in range(runs))
+
+
+best = [max(good_runs() for _ in range(4)) for _ in range(10_000)]
+print(f"{sum(best) / len(best):.1f} of 36")
+```
+
+```text
+12.9 of 36
+```
+
+A true 28% is 10 of 36. The best of four shows almost 13. That's three good runs out of nothing. It's more than any change in this part has brought. And real cases make it worse, because they aren't independent coins: some are easy and some are hard.
+:::
+
+## What changed in the project
+
+`CHAT_THINK`, `written_out` in `atlas/llm/ollama.py`, wrong briefs and minutes per good run in the reports, and inputs for model, thinking and cases in `agent-evals.yml`. The model stays `qwen3:8b`. Decisions D62 and D63. Commits: `feat: Made thinking a setting, and compared versions by wrong briefs and time, too` and `fix: Wrote the nested parts of a tool's form out for local models`.

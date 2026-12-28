@@ -37,7 +37,7 @@ uv run atlas eval-agent --clone ../../ignite --email ada@example.com --report re
 Several reports together, and two versions of the agent compared:
 
 ```bash
-uv run atlas eval-report after/*.json --against before/*.json
+uv run atlas eval-report after/*.json --against before/*.json   # good runs and wrong briefs, case by case
 ```
 
 It isn't a check that can fail: it takes minutes per case, and even 24 cases vary too much for a threshold. `.github/workflows/agent-evals.yml` runs one job per case, when somebody starts it by hand or puts the label `measure-agent-tune` or `measure-agent-held_out` on a pull request.
