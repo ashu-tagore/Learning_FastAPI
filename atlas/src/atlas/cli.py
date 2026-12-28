@@ -1039,7 +1039,6 @@ def run_llm_usage() -> int:
                 LlmCall.model,
                 func.count(),
                 func.sum(LlmCall.input_tokens),
-                func.sum(LlmCall.cached_tokens),
                 func.sum(LlmCall.output_tokens),
                 func.avg(LlmCall.latency_ms),
                 func.sum(LlmCall.cost_usd),
@@ -1047,12 +1046,12 @@ def run_llm_usage() -> int:
             .group_by(LlmCall.purpose, LlmCall.model)
             .order_by(LlmCall.purpose, LlmCall.model)
         ).all()
-    header = ("purpose", "model", "calls", "in", "cached", "out", "avg s", "cost")
-    print("{:<12} {:<18} {:>5} {:>8} {:>8} {:>7} {:>6} {:>10}".format(*header))
-    for purpose, model, calls, tokens_in, cached, tokens_out, avg_ms, cost in rows:
+    header = ("purpose", "model", "calls", "in", "out", "avg s", "cost")
+    print("{:<12} {:<18} {:>5} {:>8} {:>7} {:>6} {:>10}".format(*header))
+    for purpose, model, calls, tokens_in, tokens_out, avg_ms, cost in rows:
         cost_text = "?" if cost is None else f"${cost:.4f}"
         print(
-            f"{purpose:<12} {model:<18} {calls:>5} {tokens_in:>8} {cached:>8} {tokens_out:>7} "
+            f"{purpose:<12} {model:<18} {calls:>5} {tokens_in:>8} {tokens_out:>7} "
             f"{avg_ms / 1000:>6.1f} {cost_text:>10}"
         )
     return 0
