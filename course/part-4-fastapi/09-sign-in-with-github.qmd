@@ -47,7 +47,7 @@ Each has a specific defence. You'll remove each defence in turn and watch the at
 
 GitHub's documentation strongly recommends using both.
 
-**Scopes** say what access the app wants (`repo`, `read:org`, ...). Atlas asks for **no scopes**: GitHub then grants read-only access to public information, which is all sign-in needs. This keeps the product rule from [the vision](https://github.com/ashu-tagore/Learning_FastAPI/blob/main/docs/context/01-vision.md): Atlas never writes to GitHub.
+**Scopes** say what access the app wants (`repo`, `read:org`, ...). Atlas asks for **no scopes**: GitHub then grants read-only access to public information, which is all sign-in needs. This keeps the product rule from [the vision](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/blob/main/docs/context/01-vision.md): Atlas never writes to GitHub.
 
 ```{mermaid}
 sequenceDiagram

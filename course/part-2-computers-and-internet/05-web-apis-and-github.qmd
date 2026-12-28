@@ -42,7 +42,7 @@ import httpx
 headers = {"Accept": "application/vnd.github+json", "User-Agent": "atlas-course"}
 with httpx.Client(base_url="https://api.github.com", headers=headers, timeout=10.0) as client:
     response = client.get(
-        "/repos/ashu-tagore/Learning_FastAPI/issues",
+        "/repos/ashu-tagore/Zero-to-Production-in-FastAPI/issues",
         params={"state": "all", "per_page": 2},
     )
     print(response.status_code, response.headers["content-type"])
@@ -54,12 +54,12 @@ with httpx.Client(base_url="https://api.github.com", headers=headers, timeout=10
     print(response.links["next"]["url"][:80], "...")
     print("remaining requests:", response.headers["x-ratelimit-remaining"])
 
-    missing = client.get("/repos/ashu-tagore/Learning_FastAPI/issues/99999")
+    missing = client.get("/repos/ashu-tagore/Zero-to-Production-in-FastAPI/issues/99999")
     print(missing.status_code, missing.json()["message"])
 ```
 ```text
 200 application/json; charset=utf-8
-https://api.github.com/repos/ashu-tagore/Learning_FastAPI/issues?state=all&per_page=2
+https://api.github.com/repos/ashu-tagore/Zero-to-Production-in-FastAPI/issues?state=all&per_page=2
 <class 'list'> 2
 3 closed True
 https://api.github.com/repositories/1299106774/issues?state=all&per_page=2&after ...

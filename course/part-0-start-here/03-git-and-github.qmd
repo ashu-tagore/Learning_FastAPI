@@ -266,7 +266,7 @@ This is exactly how you will contribute to PyTorch-Ignite. Good open-source mann
 
 ```bash
 cd ~/code
-git clone https://github.com/ashu-tagore/Learning_FastAPI.git course
+git clone https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI.git course
 git clone --depth 1 https://github.com/pytorch/ignite.git ignite
 ```
 

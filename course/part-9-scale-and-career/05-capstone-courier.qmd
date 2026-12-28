@@ -25,7 +25,7 @@ In lesson 9.3, Atlas learned to publish every change of a run, and we drew a ser
 
 ## What's there already
 
-- [`courier/SPEC.md`](https://github.com/ashu-tagore/Learning_FastAPI/blob/main/courier/SPEC.md): what courier talks to, and twelve rules.
+- [`courier/SPEC.md`](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/blob/main/courier/SPEC.md): what courier talks to, and twelve rules.
 - `courier/contract/`: an example of an event, and of Atlas's answer.
 - `courier/acceptance/`: 24 tests. Their names begin with the number of the rule.
 - `courier/solution/`: one solution. **Don't open it before yours passes.** You can build something for the first time only once.
