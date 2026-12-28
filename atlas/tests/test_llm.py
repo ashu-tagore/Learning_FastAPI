@@ -1,5 +1,6 @@
 """The provider interface: Ollama and Claude behind the same neutral types (lesson 6.2)."""
 
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
@@ -205,6 +206,14 @@ def test_cost_comes_from_the_price_list() -> None:
     assert cost_usd(result("anthropic", "claude-model-from-the-future")) is None
 
 
+def test_cached_tokens_have_their_own_prices() -> None:
+    call = replace(
+        result("anthropic", "claude-opus-5-5"), cache_read_tokens=1000, cache_write_tokens=100
+    )
+    # 100 tokens at $4, 100 stored at $5, 1,000 read from the cache at $0.20, 300 out at $20.
+    assert cost_usd(call) == Decimal("0.007100")
+
+
 def test_calls_are_recorded(session: Session) -> None:
     record(session, result("anthropic", "claude-opus-5-5"))
     session.flush()
@@ -318,6 +327,31 @@ def test_claude_gets_strict_tools_and_its_own_words_back_unchanged() -> None:
         ("toolu_1", False),
         ("toolu_2", True),
     ]
+
+
+def test_claude_stores_an_agents_prompt_and_reports_what_the_cache_did() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def respond(body: dict[str, Any], http: httpx2.Request) -> httpx2.Response:
+        seen.append(body)
+        message = claude_message("Empty.")
+        message["usage"] = {
+            "input_tokens": 100,
+            "cache_read_input_tokens": 9000,
+            "cache_creation_input_tokens": 900,
+            "output_tokens": 300,
+        }
+        return httpx2.Response(200, json=message)
+
+    chat = claude(respond)
+    chat.complete(request())
+    reply = chat.complete(request(tools=(READ_LINES,)))
+
+    assert "cache_control" not in seen[0]  # asked once: storing it would only cost more
+    assert seen[1]["cache_control"] == {"type": "ephemeral"}
+    # Everything the model read, whoever delivered it: the token budget counts on that.
+    assert reply.input_tokens == 10_000
+    assert (reply.cache_read_tokens, reply.cache_write_tokens) == (9000, 900)
 
 
 def test_claude_can_go_on_with_another_models_conversation() -> None:
