@@ -51,7 +51,7 @@ class ClaudeChat:
         self.model = model
         # Effort trades depth of thinking against tokens and time. Claude Opus 5.5 defaults
         # to "medium" anyway; saying so keeps the choice visible and in one place.
-        self.effort = effort
+        self.thinking = effort
         # No key in the code: the SDK reads ANTHROPIC_API_KEY or an `ant auth login` profile.
         self.client = client or anthropic.Anthropic()
 
@@ -96,7 +96,7 @@ class ClaudeChat:
             "model": self.model,
             "max_tokens": request.max_tokens,
             "messages": as_claude_messages(request.messages),
-            "output_config": {"effort": self.effort},
+            "output_config": {"effort": self.thinking},
         }
         if request.system:
             params["system"] = request.system

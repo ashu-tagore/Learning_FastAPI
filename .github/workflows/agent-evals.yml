@@ -18,6 +18,18 @@ on:
         description: Runs of each case
         type: number
         default: 3
+      model:
+        description: A model from Ollama's library
+        type: string
+        default: qwen3:8b
+      think:
+        description: Let the model think before each answer
+        type: boolean
+        default: false
+      only:
+        description: Ids of single cases, separated by spaces (empty for all of the half)
+        type: string
+        default: ""
   pull_request:
     types: [labeled]
 
@@ -26,11 +38,14 @@ permissions:
 
 concurrency:
   # The commit belongs to it: two versions of the agent may be measured side by side.
-  group: agent-evals-${{ github.sha }}-${{ inputs.split || github.event.label.name }}
+  group: agent-evals-${{ github.sha }}-${{ inputs.split || github.event.label.name }}-${{ inputs.model }}-${{ inputs.think }}
   cancel-in-progress: true
 
 env:
-  CHAT_MODEL: qwen3:8b
+  CHAT_MODEL: ${{ inputs.model || 'qwen3:8b' }}
+  CHAT_THINK: ${{ inputs.think || 'false' }}
+  ONLY: ${{ inputs.only || '' }}
+  REPEAT: ${{ inputs.repeat || 3 }}
   EMBEDDING_MODEL: nomic-embed-text
   OLLAMA_IMAGE: ollama/ollama:0.40.16
   DATABASE_URL: postgresql+psycopg://atlas:atlas-test-password@localhost:5432/atlas
@@ -71,7 +86,9 @@ jobs:
           WANTED: ${{ inputs.split || github.event.label.name }}
         run: |
           split="${WANTED#measure-agent-}"
-          cases="$(jq -c --arg split "$split" 'select(.split == $split)' ../evals/agent_ignite.jsonl)"
+          cases="$(jq -c --arg split "$split" --arg only "$ONLY" \
+            'select(.split == $split) | select($only == "" or (.id | IN($only | splits(" +"))))' \
+            ../evals/agent_ignite.jsonl)"
           test -n "$cases"
           {
             echo "split=$split"
@@ -158,7 +175,6 @@ jobs:
         env:
           CASE: ${{ matrix.id }}
           SPLIT: ${{ needs.prepare.outputs.split }}
-          REPEAT: ${{ inputs.repeat || 3 }}
         run: >-
           uv run atlas eval-agent --clone "$RUNNER_TEMP/ignite" --email ada@example.com
           --split "$SPLIT" --only "$CASE" --repeat "$REPEAT" --report "$RUNNER_TEMP/$CASE.json"

@@ -936,7 +936,7 @@ def run_agent_eval(args: argparse.Namespace) -> int:
         )
         return 1
 
-    setup = experiments.setup_of(ctx.chat, limits)
+    setup = experiments.setup_of(ctx.chat, limits, settings.agent_phases)
     if args.copy is not None:
         setup["copied_from"] = [args.copy, args.before]
     try:
@@ -988,6 +988,7 @@ def run_eval_report(args: argparse.Namespace) -> int:
             return 0
         before = experiments.merge([experiments.read_report(path) for path in args.against])
         result = experiments.compare(before.outcomes, report.outcomes)
+        misled = experiments.compare(before.outcomes, report.outcomes, experiments.misleads_nobody)
     except experiments.MixedReports as error:
         print(f"atlas: {error}", file=sys.stderr)
         return 1
@@ -995,6 +996,8 @@ def run_eval_report(args: argparse.Namespace) -> int:
     print(f"worse:  {', '.join(result.worse) or 'none'}")
     print(f"same:   {len(result.same)} cases")
     print(f"Two equal agents would differ this much in {result.by_luck:.0%} of comparisons.")
+    print(f"more wrong briefs: {', '.join(misled.worse) or 'none'} (luck: {misled.by_luck:.0%})")
+    print(f"fewer wrong briefs: {', '.join(misled.better) or 'none'}")
     return 0
 
 

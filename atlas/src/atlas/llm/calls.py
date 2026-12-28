@@ -36,7 +36,9 @@ def make_chat(settings: Settings, timeout: float = 300.0) -> ChatProvider:
         return ClaudeChat(model=model, effort=settings.llm_effort)
     from atlas.llm.ollama import OllamaChat
 
-    return OllamaChat(model=model, base_url=settings.ollama_url, timeout=timeout)
+    return OllamaChat(
+        model=model, base_url=settings.ollama_url, timeout=timeout, think=settings.chat_think
+    )
 
 
 def make_embeddings(settings: Settings) -> EmbeddingProvider:

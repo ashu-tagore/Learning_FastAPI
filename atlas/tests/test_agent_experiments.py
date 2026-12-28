@@ -16,6 +16,7 @@ from atlas.agent.experiments import (
     compare,
     likely_range,
     merge,
+    misleads_nobody,
     open_report,
     read_report,
     setup_of,
@@ -168,11 +169,14 @@ def test_results_of_two_versions_are_never_mixed(tmp_path: Path) -> None:
 
 def test_a_setup_names_everything_that_changes_a_result() -> None:
     small, large = OllamaChat("small"), OllamaChat("large")
+    thinking = OllamaChat("small", think=True)
     setup = setup_of(small, RunLimits())
 
     assert setup == setup_of(small, RunLimits())
     assert setup != setup_of(large, RunLimits())
     assert setup != setup_of(small, RunLimits(max_turns=20))
+    assert setup != setup_of(thinking, RunLimits())
+    assert setup != setup_of(small, RunLimits(), phases=True)
     assert len(setup["agent"]) == 12
 
 
@@ -198,6 +202,17 @@ def test_versions_are_compared_case_by_case() -> None:
 
     assert (result.better, result.worse, result.same) == (["a", "b"], ["c"], ["d"])
     assert result.by_luck == 1.0
+
+
+def test_wrong_briefs_are_compared_in_the_same_way() -> None:
+    """A model may find more and be wrong more often, too (lesson 10.7)."""
+    wrong = {"ended_right": True, "reproduced": False}
+    before = [outcome(case="a"), outcome(case="b", **wrong), outcome(case="c")]
+    after = [outcome(case="a", **wrong), outcome(case="b", **wrong), outcome(case="c")]
+
+    result = compare(before, after, misleads_nobody)
+
+    assert (result.better, result.worse, result.same) == ([], ["a"], ["b", "c"])
 
 
 def test_one_sided_changes_are_hard_to_get_by_luck() -> None:
@@ -228,6 +243,7 @@ def test_reports_can_be_added_up_and_compared_on_the_command_line(
 
     printed = capsys.readouterr().out
     assert "good runs: 100%" in printed and "better: a\n" in printed
+    assert "more wrong briefs: none (luck: 100%)" in printed
     assert len(read_report(paths["sum"]).outcomes) == 4
 
 

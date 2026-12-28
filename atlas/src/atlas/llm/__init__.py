@@ -117,6 +117,8 @@ ChatEvent = TextDelta | ChatResult
 class ChatProvider(Protocol):
     provider: str
     model: str
+    # How much the model thinks before it answers, in the provider's own words.
+    thinking: str
 
     def complete(self, request: ChatRequest) -> ChatResult: ...
     def stream(self, request: ChatRequest) -> Iterator[ChatEvent]: ...

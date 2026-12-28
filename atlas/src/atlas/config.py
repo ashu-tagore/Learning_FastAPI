@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # Unset: qwen3:1.7b on Ollama, claude-opus-5-5 on Anthropic.
     chat_model: str | None = None
     ollama_url: str = "http://localhost:11434"
+    # Local models only: whether the model thinks before it answers (lesson 10.7). Off, because
+    # an answer then takes two to three times as long on a CPU.
+    chat_think: bool = False
     # Claude only: how hard the model thinks (low, medium, high, xhigh, max).
     llm_effort: str = "medium"
     # Embeddings for semantic search (lesson 6.4). Changing the model means re-embedding

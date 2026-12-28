@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from atlas.config import Settings
 from atlas.llm import (
     ChatRequest,
     ChatResult,
@@ -23,7 +24,7 @@ from atlas.llm import (
     tool_result,
     user,
 )
-from atlas.llm.calls import cost_usd, record
+from atlas.llm.calls import cost_usd, make_chat, record
 from atlas.llm.claude import ClaudeChat
 from atlas.llm.ollama import OllamaChat
 from atlas.models import LlmCall
@@ -68,6 +69,19 @@ def test_ollama_answer_comes_back_in_atlas_types(
     sent = ollama.requests[0]
     assert sent["messages"][0] == {"role": "system", "content": "Be brief."}
     assert sent["options"]["num_predict"] == 1024
+
+
+@pytest.mark.parametrize("think", [False, True])
+def test_a_local_model_thinks_only_when_asked_to(ollama: FakeOllama, think: bool) -> None:
+    settings = Settings(chat_think=True) if think else Settings()
+    ollama.replies.append("It runs the training loop.")
+    chat = make_chat(settings)
+    assert isinstance(chat, OllamaChat)
+    chat.client = httpx.Client(base_url="http://ollama", transport=ollama.transport())
+
+    chat.complete(request())
+
+    assert ollama.requests[0]["think"] is think
 
 
 def test_a_cut_off_answer_says_so(local_chat: OllamaChat, ollama: FakeOllama) -> None:
