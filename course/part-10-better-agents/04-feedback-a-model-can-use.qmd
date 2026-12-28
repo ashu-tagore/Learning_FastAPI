@@ -84,12 +84,14 @@ flowchart TD
     R[The script didn't fail as described] --> S{Stopped by the time limit?}
     S -->|yes| S1[Make it smaller]
     S -->|no| E{Exit code 0?}
+    E -->|yes, with try and except| E0[Let the error end the script]
     E -->|yes, and the expected text was printed| E1[Printed isn't raised: use an assert]
     E -->|yes| E2[Compare with the issue, then use an assert]
     E -->|no| P{PermissionError?}
     P -->|yes| P1[Write only to /tmp]
     P -->|no| T{Where did it break?}
-    T -->|in the script| T1[Correct line N, look at a test]
+    T -->|at its own assert| T0[Is this the bug? Then expect this message]
+    T -->|elsewhere in the script| T1[Correct line N, look at a test]
     T -->|in the project| T2[Read how the tests call it, and keep expecting what the issue says]
 ```
 
@@ -114,10 +116,10 @@ Each row is something that happened in a saved run, reduced to its core. The pro
     ],
 )
 def test_every_no_says_what_to_do_next(result: SandboxResult, next_step: str) -> None:
-    assert next_step in advice(result, "total: 0.25", "shop")
+    assert next_step in advice(BUG, result, "total: 0.25", "shop")
 ```
 
-They fail, because there's no `advice` yet.
+`BUG` is a short script that shows a real problem in the shop. The tests fail, because there's no `advice` yet.
 
 ### Green: one next step
 
@@ -130,7 +132,11 @@ FAIL_LOUDLY = (
 OR_NO_BUG = "If the output is what the documentation promises, finish with report_not_actionable."
 
 
-def advice(result: SandboxResult, expected_error: str, package: str) -> str:
+def catches_errors(script: str) -> bool:
+    return any(isinstance(node, ast.ExceptHandler) for node in ast.walk(ast.parse(script)))
+
+
+def advice(script: str, result: SandboxResult, expected_error: str, package: str) -> str:
     """The one next step that fits. Saying only what went wrong leaves a small model where it
     was: it sends the same script again."""
     if result.stopped_by is not None:
@@ -139,6 +145,11 @@ def advice(result: SandboxResult, expected_error: str, package: str) -> str:
             "not wait for another one."
         )
     if result.exit_code == 0:
+        if catches_errors(script):
+            return (
+                "The script catches the error itself, so nobody sees it fail. Remove try and "
+                "except, and let the error end the script."
+            )
         if expected_error in result.output:
             return f"The text you expected was printed, not raised. {FAIL_LOUDLY} {OR_NO_BUG}"
         return f"Compare the output with the issue. {FAIL_LOUDLY} {OR_NO_BUG}"
@@ -148,7 +159,15 @@ def advice(result: SandboxResult, expected_error: str, package: str) -> str:
     if "Traceback (most recent call last)" not in result.output:
         return FAIL_LOUDLY
     frames = re.findall(r'File "([^"]+)", line (\d+)', result.output)
-    if frames and frames[-1][0].endswith(SCRIPT):
+    is_in_the_script = bool(frames) and frames[-1][0].endswith(SCRIPT)
+    failed_assert = re.search(r"^AssertionError: .+", result.output, re.MULTILINE)
+    if is_in_the_script and failed_assert:
+        return (
+            "Your assert failed. Is the value it complains about what the issue describes, and "
+            "does the documentation promise another one? Then this is the proof: send the "
+            f"script again with expected_error {failed_assert.group()[:120]!r}. {OR_NO_BUG}"
+        )
+    if is_in_the_script:
         return (
             f"Correct line {frames[-1][1]} of your script. If you don't know how {package} is "
             "used there, read one of its tests: find_tests names them."
@@ -185,10 +204,47 @@ It had reproduced its own mistake, and our strictest check said yes. The "if" at
 
 So advice isn't harmless. I had weakened the one rule that this agent rests on, with a friendly sentence. The corrected version doesn't mention that way at all: "Keep expected_error as it is." And there's a comment above it, for the person who wants to make it friendlier again.
 
+### Two rules I had forgotten
+
+The corrected version went into a full measurement, and I read the runs that failed. Two situations came up again and again, and in both my advice was wrong.
+
+**The script hides the error.** A small model likes to be careful:
+
+```python
+try:
+    converted_batch = convert_tensor(batch, device='cpu')
+except Exception as e:
+    print(f'Conversion failed with error: {e}')
+```
+
+The error happens, the script prints it, and the exit code is 0. My advice said "End the script with an assert". But there's nothing to compare here: the error itself is the proof. Some runs ended up writing `assert False`. So `catches_errors` looks for an `except` in the script first, and the advice is to take it out.
+
+**The assert is the proof.** The agent followed the advice, wrote a good assert, and it failed: `AssertionError: wrong score 0.0`. But its `expected_error` still held a sentence from the issue. The sandbox said "failed differently", and my advice said "Correct line 14 of your script". Line 14 was the assert, and it was right. So a failed assert now gets its own answer.
+
+That answer does name a new `expected_error`, which is exactly what I had just forbidden. The difference: an assert *states what's right*, and the check of lesson 8.6 makes sure that it compares something the project returned. A crash states nothing.
+
+```python
+def test_a_script_that_catches_the_error_is_told_to_let_it_through() -> None:
+    catching = "import shop\ntry:\n    shop.total([])\nexcept Exception as e:\n    print(e)"
+    printed = SandboxResult(0, "division by zero\n", 1.0)
+
+    assert "Remove try and except" in advice(catching, printed, "ZeroDivisionError", "shop")
+    assert "Remove try and except" not in advice(BUG, printed, "ZeroDivisionError", "shop")
+
+
+def test_an_assert_that_failed_may_be_the_proof() -> None:
+    wrong_value = failed(traceback("AssertionError: wrong total 0.25"))
+
+    next_step = advice(BUG, wrong_value, "ValueError: bad price", "shop")
+
+    assert "'AssertionError: wrong total 0.25'" in next_step
+```
+
 ### The last line
 
 ```python
-answer += f"\nNext: {advice(verdict.result, wanted.expected_error, self.package)}"
+next_step = advice(wanted.script, verdict.result, wanted.expected_error, self.package)
+answer += f"\nNext: {next_step}"
 ```
 
 The advice stands at the very end, after the output. A long traceback in between would push it out of sight.
@@ -206,6 +262,14 @@ used = [
 ```
 
 A limit has to count what it's meant to limit. This one is there for computing time, and a refusal uses none.
+
+### Time to finish the sentence
+
+One failure had nothing to do with advice. Of 120 runs, 18 ended with `cannot reach Ollama: timed out`, mostly while the model was writing its brief. That's the longest answer of the whole run, and on a computer without a graphics card it can take more than the five minutes we allowed.
+
+Now the agent waits nine minutes for one answer (`MODEL_SECONDS` in `agent/runs.py`). The **lease** of lesson 8.3, the time after which another worker takes over a run, has to be longer than that, so it's twelve minutes now. If you raise only the first number, a second worker takes over a run whose first worker is still waiting.
+
+This helps every version of the agent. So it would be unfair to compare "new advice and more time" with "old answers and less time". I measured the starting version again, with nine minutes too.
 
 ## Results
 
@@ -284,4 +348,4 @@ Search the saved steps for the situation: every run in which a script died of a 
 
 ## What changed in the project
 
-`advice` in `atlas/agent/workbench.py`, and a sandbox limit in `atlas/agent/tools.py` that no longer counts refused repetitions. Commits: `feat: Told the model what to do next after every failed script` and `fix: Stopped advising the model to expect its own mistake`.
+`advice` in `atlas/agent/workbench.py`, and a sandbox limit in `atlas/agent/tools.py` that no longer counts refused repetitions. And more time for one answer, in `atlas/agent/runs.py`. Commits: `feat: Told the model what to do next after every failed script`, `fix: Stopped advising the model to expect its own mistake`, `fix: Gave a local model nine minutes for one answer of the agent` and `feat: Told the model when its script hides the error, and when its assert is the proof`.
