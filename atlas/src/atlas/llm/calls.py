@@ -25,7 +25,8 @@ PRICES_PER_MILLION: dict[str, tuple[Decimal, Decimal, Decimal]] = {
 CACHE_WRITE_FACTOR = Decimal("1.25")
 
 
-def make_chat(settings: Settings) -> ChatProvider:
+def make_chat(settings: Settings, timeout: float = 300.0) -> ChatProvider:
+    """`timeout` is for local models: how many seconds one answer may take."""
     model = settings.chat_model or DEFAULT_MODELS[settings.llm_provider]
     if settings.llm_provider == "anthropic":
         # Imported here so Atlas runs without the anthropic package's import cost
@@ -35,7 +36,7 @@ def make_chat(settings: Settings) -> ChatProvider:
         return ClaudeChat(model=model, effort=settings.llm_effort)
     from atlas.llm.ollama import OllamaChat
 
-    return OllamaChat(model=model, base_url=settings.ollama_url)
+    return OllamaChat(model=model, base_url=settings.ollama_url, timeout=timeout)
 
 
 def make_embeddings(settings: Settings) -> EmbeddingProvider:

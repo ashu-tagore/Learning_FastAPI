@@ -59,6 +59,7 @@ from atlas.agent.loop import AgentContext
 from atlas.agent.mcp_server import serve
 from atlas.agent.phases import guided
 from atlas.agent.runs import (
+    MODEL_SECONDS,
     NotIndexed,
     RunExists,
     RunLimits,
@@ -706,7 +707,7 @@ def agent_context(settings: Settings) -> AgentContext | None:
     embedder = make_embeddings(settings)
     return AgentContext(
         factory,
-        make_chat(settings),
+        make_chat(settings, timeout=MODEL_SECONDS),
         guided(
             make_tools(
                 factory,

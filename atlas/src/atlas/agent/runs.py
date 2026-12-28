@@ -47,8 +47,11 @@ MAX_UNFINISHED = 3
 BODY_CHARS = 6_000
 
 # A run whose worker vanished is taken over after this long. Longer than the slowest step:
-# a model may take 5 minutes to answer (llm/ollama.py).
-LEASE = timedelta(minutes=10)
+# a model may take 9 minutes to answer.
+LEASE = timedelta(minutes=12)
+# A brief is a long answer, and a small CPU writes a few words per second. With 5 minutes, one
+# run in seven was cut off, mostly while it wrote its brief (lesson 10.4).
+MODEL_SECONDS = 9 * 60.0
 
 
 class RunExists(Exception):
