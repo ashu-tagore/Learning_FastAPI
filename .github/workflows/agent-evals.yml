@@ -43,7 +43,7 @@ concurrency:
 
 env:
   CHAT_MODEL: ${{ inputs.model || 'gemma4:e4b' }}
-  CHAT_THINK: ${{ inputs.think || 'false' }}
+  CHAT_THINK: ${{ inputs.think || 'true' }}
   ONLY: ${{ inputs.only || '' }}
   REPEAT: ${{ inputs.repeat || 3 }}
   EMBEDDING_MODEL: nomic-embed-text
