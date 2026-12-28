@@ -936,12 +936,18 @@ def run_agent_eval(args: argparse.Namespace) -> int:
         print(f"atlas: {args.report}: {error} Use another file.", file=sys.stderr)
         return 1
     for case, attempt in experiments.to_do(cases, args.repeat, report.outcomes):
-        outcome = agent_evals.run_case(ctx, case, user_id, limits, truth, args.copy, args.before)
+        try:
+            outcome = agent_evals.run_case(
+                ctx, case, user_id, limits, truth, args.copy, args.before
+            )
+        except LLMError as error:
+            print(f"atlas: {case.id} was not measured: {error}", file=sys.stderr)
+            return 1
         report.outcomes.append(replace(outcome, attempt=attempt))
         print(
             f"{case.id:<24} {'good' if outcome.is_good else 'BAD '}  {outcome.stage:<14}"
             f" {outcome.status:<17} {outcome.turns} turns  {outcome.tokens:,} tokens"
-            f"  {outcome.seconds:.0f} s  run {outcome.run_id}",
+            f"  {outcome.seconds:.0f} s  run {outcome.run_id}  {outcome.reason or ''}".rstrip(),
             flush=True,
         )
         # After every run: a night of work shouldn't be lost with the last one.

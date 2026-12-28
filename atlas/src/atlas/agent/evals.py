@@ -153,13 +153,17 @@ def run_case(
 
 def finish_case(ctx: AgentContext, case: Case, run_id: int, truth: Truth) -> Outcome:
     """Take a run from where it is to its end, and measure all of it."""
+    has_begun = False
     try:
         while take_step(ctx, run_id):
-            pass
+            has_begun = True
     except LLMError as error:
-        # The worker would try again. Here it is a result: this model couldn't do this case.
         with ctx.session_factory() as session, session.begin():
             change_status(session, run_id, "failed", str(error))
+        # Without a single answer nothing was measured: the model wasn't there. Later on it is a
+        # result (the worker would try again): this model couldn't do this case.
+        if not has_begun:
+            raise
 
     with ctx.session_factory() as session:
         run = session.get_one(AgentRun, run_id)

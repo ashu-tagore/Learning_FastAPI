@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from atlas.agent.evals import Case, Outcome, Truth, archive_from, load_cases, run_case, summarize
 from atlas.agent.runs import RunLimits
+from atlas.llm import LLMError
 from atlas.models import AgentRun, User
 from tests.fake_llm import FakeOllama, asks_for
 from tests.test_agent_briefs import ARCHIVE, COMMIT, DRAFT, changed, make_context, start_run
@@ -109,15 +110,24 @@ def outcome(**changes: Any) -> Outcome:
     return replace(good, **changes)
 
 
-def test_a_model_that_does_not_answer_costs_one_case_not_the_evaluation(
+def test_a_model_that_gives_up_costs_one_case_not_the_evaluation(
     session: Session, user_id: int, fake_ollama: FakeOllama
 ) -> None:
-    fake_ollama.failures += [400]
-
-    outcome = evaluate(session, user_id, fake_ollama, CASE, [])
+    outcome = evaluate(session, user_id, fake_ollama, CASE, [LOOK, 400])
 
     assert (outcome.status, outcome.ended_right, outcome.files) == ("failed", False, 0)
     assert outcome.reason is not None and "Ollama answered 400" in outcome.reason
+
+
+def test_a_model_that_never_answered_was_not_measured(
+    session: Session, user_id: int, fake_ollama: FakeOllama
+) -> None:
+    with pytest.raises(LLMError):
+        evaluate(session, user_id, fake_ollama, CASE, [400])
+
+    session.expire_all()
+    newest = session.scalars(select(AgentRun).order_by(AgentRun.id.desc())).first()
+    assert newest is not None and newest.status == "failed"
 
 
 def test_failures_are_part_of_the_price() -> None:
