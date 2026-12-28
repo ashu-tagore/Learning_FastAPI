@@ -148,7 +148,7 @@ One thing a copy can't show: a change to the *beginning*. The system prompt and 
 
 ### Three times the same scene
 
-A run of `bleu-missing-reference` was stuck on my machine. In step 9 the agent had run a script, step 10 said that it ended without an error, and from step 11 on the agent asked for exactly that script again. Was that bad luck? I copied the run from just before step 11, three times, **without changing anything**, and gave the copies three more turns each:
+A run of `bleu-missing-reference` was stuck on my machine. In step 9 the agent had run a script, step 10 said that it ended without an error, and from step 11 on the agent asked for exactly that script again. Was that bad luck? I copied the run from just before step 11, three times, **without changing anything**. This run had a limit of 8 turns, and a copy keeps the limits of its original, so each copy had three turns left:
 
 ```text
 $ uv run atlas eval-agent --only bleu-missing-reference --copy 2 --before 11 --repeat 3 ...
