@@ -212,7 +212,9 @@ def advice(result: SandboxResult, expected_error: str, package: str) -> str:
             f"Correct line {frames[-1][1]} of your script. If you don't know how {package} is "
             "used there, read one of its tests: find_tests names them."
         )
+    # Never "then expect this error": the model does, and has reproduced its own mistake.
     return (
-        "If this is the error from the issue, use its text as expected_error. If not, the "
-        f"script gives {package} something it doesn't accept: read how its tests call it."
+        f"The issue describes another error, so the script probably gives {package} something "
+        "it doesn't accept. Keep expected_error as it is, read how the tests call this code "
+        "(find_tests names them), and correct the script."
     )

@@ -92,7 +92,7 @@ def test_a_failure_counts_only_if_it_is_the_expected_one(
         (failed("total: 0.25\n"), "A wrong value counts only"),
         (failed(traceback("PermissionError: [Errno 13] Permission denied: 'out'")), "tempfile"),
         (failed(traceback("NameError: name 'totl' is not defined")), "Correct line 2"),
-        (failed(traceback("KeyError: 'x'", IN_SHOP)), "read how its tests call it"),
+        (failed(traceback("KeyError: 'x'", IN_SHOP)), "Keep expected_error as it is"),
         (SandboxResult(137, "", 120.0, "time limit (120 seconds)"), "one process"),
     ],
 )
