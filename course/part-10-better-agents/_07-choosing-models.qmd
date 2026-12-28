@@ -162,11 +162,13 @@ Five new settings, three cases, one run each:
 
 | Setting | Good | Showed the bug | How the runs ended |
 |---|---|---|---|
-| `qwen3:8b`, thinking | TA |
+| `qwen3:8b`, thinking | 0 of 3 | 2 | One answer over 9 minutes, all three times |
 | `qwen3.5:9b` | 0 of 3 | 1 | Out of turns, about 25 minutes each |
 | `qwen3.5:9b`, thinking | 0 of 3 | 1 | Out of turns, out of time, one answer over 9 minutes |
 | `gemma4:e4b` | 0 of 3 | 1 | Out of turns, or stopped without a brief |
 | `gemma4:e4b`, thinking | 0 of 3 | **3** | Out of turns, out of time |
+
+The first line is worth a moment. With thinking, today's model showed the bug of `hitrate-top-k` with its *first* script. It thinks well. But then one single answer took longer than nine minutes, in each of the three runs, and the run was over. On a computer with a graphics card, this might be the best line of the table. On ours it's out.
 
 Not one good run. The lazy conclusion is "the new models are worse", and I could have saved two hours by believing it. But lesson 10.1 says to look at how far they got. `gemma4:e4b` with thinking had shown the bug in *every* case, even in `kappa-state-lost`, which today's model has finished twice in 21 tries. And then it lost all three runs.
 
