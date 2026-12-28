@@ -1,6 +1,5 @@
 ---
 title: "10.4 Feedback a model can use"
-draft: true
 description: "The agent had the bug on its screen and walked past it. A tool's answer is also a prompt: say what happened, what it means, and the one next step that fits."
 ---
 
@@ -281,7 +280,7 @@ I measured on the tuning half: 12 cases, three runs each, `qwen3:8b`.
 | The advice that taught cheating | 5 of 36 | | 8 |
 | Corrected advice | 8 of 36 | 6 of 36 | 2 |
 | Starting version, nine minutes | 10 of 36 | 15 of 36 | 2 |
-| **All of this lesson, nine minutes** | **@GOOD@ of 36** | **@STUCK@ of 36** | **@WRONG@** |
+| **All of this lesson, nine minutes** | **9 of 36** | **9 of 36** | **7** |
 
 "Got stuck" means that the last three or more tool calls were all the same request. (For the first row I count it in the second measurement only, because the first one didn't print its steps. For the bad version I didn't count it.)
 
@@ -289,11 +288,13 @@ There are two results in this table, and they don't agree.
 
 **The advice does what it was made for.** About half as many runs end in a circle. A model that hears what to do next does something else next.
 
-**The agent isn't better.** The number of good runs is where it was. Freed from one dead end, the runs meet the next one: a script that shows the wrong thing, or a brief about the wrong cause. Look at the last column, too. An agent that gets further also *finishes* more often when it's wrong.
+**The agent isn't better.** The number of good runs is where it was. Freed from one dead end, the runs meet the next one: a script that shows the wrong thing, or a brief about the wrong cause.
 
-The bad version is the one with a clear lesson. One friendly sentence, and wrong briefs doubled at least. Without the quick look and the evaluation, I'd have shipped it.
+**And wrong briefs may have become more frequent**: 7 in the last row, 2 for the starting version on the same day, though 2 again in the round before. An agent that gets further also *finishes* more often when it's wrong. A wrong brief costs a person's time, so I'll watch this number in the next lessons.
 
-So do we keep the change? My rule: a change that doesn't raise the score has to earn its place in another way. This one does. It cures a fault that we could see in the steps, it costs nothing, and two of its parts corrected answers that were simply false. But I won't call it an improvement of the agent. The numbers don't say that.
+The bad version has the lowest score of all, and the most wrong briefs. The numbers alone wouldn't prove that the friendly sentence was to blame. The steps do: there you can read how the agent changes its expectation to fit its own crash. That's why both belong together, the count and the reading.
+
+So do we keep the change? My rule: a change that doesn't raise the score has to earn its place in another way. This one does. It cures a fault that we could see in the steps, it needs no extra call, and two of its parts corrected answers that were simply false. But I won't call it an improvement of the agent. The numbers don't say that.
 
 ## Trade-offs *(deep dive)*
 

@@ -1,6 +1,5 @@
 ---
 title: "10.6 From a free agent to guided phases"
-draft: true
 description: "One prompt that explains the whole job, and ten tools that are always there, ask a lot of a small model. So we give it three small jobs, each with its own instructions, tools and a clean desk, and find out that it gets worse."
 ---
 
@@ -163,6 +162,7 @@ def guided(tools_for: Callable[[RunState], ToolBox]) -> Callable[[RunState], Pha
             system=RULES + JOBS[name],
             conversation=[user("\n\n".join(known)), *said],
             toolbox=toolbox.only(*TOOLS[name]),
+            reminder=REMINDER,
         )
 
     return phase_for
@@ -189,6 +189,8 @@ def the_code(said: list[Message]) -> str | None:
 ```
 
 The loop goes through the run from the beginning. Each time a phase has established something, that's added to what's known, and the next phase starts with an empty desk.
+
+(`reminder` is what a model hears that talks instead of using a tool. The free agent is told to finish with a brief. In a phase, that tool may not exist yet.)
 
 `result_of` answers two questions at once: is this phase over, and what did it bring? It's one function because it's one fact. A phase is over *because* it has a result.
 
@@ -375,4 +377,4 @@ Allow it once. Count the finished searches in the steps, as everything else: `le
 
 ## What changed in the project
 
-`atlas/agent/phases.py` with `guided` and `in_one_go`; the tool `found_code` in `atlas/agent/codebase.py`; the loop asks for a phase instead of tools; the setting `AGENT_PHASES`, which is off. Commits: `feat: Split the work of the agent into three phases`, `feat: Told the search to look for the cause, not for its callers`, `feat: Handed the next phase more code and an example of its use` and `feat: Made the guided phases a setting that is off`.
+`atlas/agent/phases.py` with `guided` and `in_one_go`; the tool `found_code` in `atlas/agent/codebase.py`; the loop asks for a phase instead of tools; the setting `AGENT_PHASES`, which is off. Commits: `feat: Split the agent's work into locating, reproducing and writing`, `feat: Told the search to look for the cause, not for its callers`, `feat: Handed the next phase more code and an example of its use` and `feat: Made the guided phases a setting that is off`.

@@ -1,6 +1,5 @@
 ---
 title: "10.5 What the model reads: managing context"
-draft: true
 description: "The saved steps are the truth. What the model reads is a view of them, and you decide what is in it. Take out what leads it round in circles, keep the beginning unchanged, and let the provider's cache do the rest."
 ---
 
@@ -249,19 +248,19 @@ What would it save? I can compute that from the 36 saved runs of the starting ve
 
 ## Results
 
-Same tuning half as before, three runs for each of the 12 cases. Both versions contain the previous lesson, and both rows of a pair ran on the same day with the same time limit.
+Same tuning half as before, three runs for each of the 12 cases. "Plus this lesson" contains the advice of the previous one, too. The two versions of a round ran at the same time, with the same time limit: five minutes per answer in the first round, nine in the second.
 
 | Version | Good runs | Got stuck | Repeated calls |
 |---|---|---|---|
 | Starting version, nine minutes | 10 of 36 | 15 of 36 | 112 of 379 |
 | With 10.4, first round | 8 of 36 | 6 of 36 | 83 of 387 |
 | Plus this lesson, first round | 9 of 36 | 4 of 36 | 66 of 362 |
-| With 10.4, second round | @GOOD@ of 36 | @STUCK@ of 36 | @REP@ of @CALLS@ |
+| With 10.4, second round | 9 of 36 | 9 of 36 | 85 of 389 |
 | Plus this lesson, second round | 11 of 36 | 5 of 36 | 74 of 414 |
 
 Fewer runs go in circles, but most of that was the advice of the last lesson. The view adds a little, in both rounds.
 
-And 11 good runs is the best number so far. Is it better? Put both rounds together and compare them with both early measurements of the starting version, case by case: 20 of 72 against 19 of 72. Four cases got better, three got worse. Luck does that every time you try. **So no, I can't show that the agent got better.**
+And 11 good runs is the best number so far. Is it better? Put both rounds together and compare them with both early measurements of the starting version, case by case: 20 of 72 against 19 of 72. Four cases got better, three got worse. Differences like this appear without any improvement at all. **So no, I can't show that the agent got better.**
 
 I keep the view, because it removes text that helps nobody, and it makes prompts shorter. And I keep the cache for another reason: it changes the price, not the behaviour. But a table like this one has to stand here, even though it's less exciting than "11 of 36, the best score yet".
 
