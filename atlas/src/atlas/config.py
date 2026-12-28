@@ -43,9 +43,6 @@ class Settings(BaseSettings):
     # Unset: qwen3:1.7b on Ollama, claude-opus-5-5 on Anthropic.
     chat_model: str | None = None
     ollama_url: str = "http://localhost:11434"
-    # Local models only: whether the model thinks before it answers (lesson 10.7). Off, because
-    # an answer then takes two to three times as long on a CPU.
-    chat_think: bool = False
     # Claude only: how hard the model thinks (low, medium, high, xhigh, max).
     llm_effort: str = "medium"
     # Embeddings for semantic search (lesson 6.4). Changing the model means re-embedding
@@ -56,9 +53,6 @@ class Settings(BaseSettings):
     agent_max_turns: int = Field(default=15, ge=1)
     agent_token_budget: int = Field(default=200_000, ge=1)
     agent_max_minutes: int = Field(default=30, ge=1)
-    # Three guided phases instead of one free agent (lesson 10.6). Off, because it solved fewer
-    # cases with the local model. Measure it again with yours before you turn it on.
-    agent_phases: bool = False
     # The image in which code about a repository runs (lesson 8.4). As JSON in the
     # environment. A repository without one has no sandbox.
     sandbox_images: dict[str, str] = {"pytorch/ignite": "atlas-sandbox-ignite:local"}

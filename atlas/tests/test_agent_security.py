@@ -28,7 +28,7 @@ def toolbox(session: Session, fake_ollama: FakeOllama) -> ToolBox:
     run = load_run(session, start_run(session, "ada@example.com"))
     assert run is not None
     image = os.environ.get("TEST_SANDBOX_IMAGE", "no-such-image")
-    return make_context(session, fake_ollama, {"a/shop": image}).phase_for(run).toolbox
+    return make_context(session, fake_ollama, {"a/shop": image}).tools_for(run)
 
 
 def test_the_tools_are_exactly_these(toolbox: ToolBox) -> None:
@@ -80,7 +80,7 @@ def test_no_address_reaches_the_person(
     assert run is not None
     read = ToolCall("1", "read_file", {"path": "AGENTS.md", "start_line": 1, "end_line": 9})
     run.conversation.append(tool_result(read, "# Rules"))
-    toolbox = make_context(session, fake_ollama, {}).phase_for(run).toolbox
+    toolbox = make_context(session, fake_ollama, {}).tools_for(run)
     reason = "The cart works as its documentation says, and nothing has to change."
 
     def ends(name: str, arguments: dict[str, Any]) -> bool:

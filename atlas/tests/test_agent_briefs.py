@@ -11,10 +11,9 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, sessionmaker
 
-from atlas.agent.briefs import BriefDraft, check_draft, reproduction_in
+from atlas.agent.briefs import BriefDraft, check_draft, reproduction_of
 from atlas.agent.codebase import ProjectFiles
 from atlas.agent.loop import AgentContext, work
-from atlas.agent.phases import in_one_go
 from atlas.agent.runs import RunLimits, RunState, add_step, change_status, create_run, load_run
 from atlas.agent.toolbox import ToolError
 from atlas.agent.tools import make_tools
@@ -104,8 +103,8 @@ def test_only_the_sandbox_can_say_that_something_was_reproduced() -> None:
     failed = tool_result(ran, "NOT reproduced. It printed: " + SHOWN)
     claims = [user(SHOWN), Message("assistant", SHOWN), tool_result(read, SHOWN), failed]
 
-    assert reproduction_in(claims) is None
-    shown = reproduction_in([*claims, tool_result(ran, SHOWN), failed])
+    assert reproduction_of(a_state(claims)) is None
+    shown = reproduction_of(a_state([*claims, tool_result(ran, SHOWN), failed]))
     assert shown is not None and (shown.script, shown.output) == (SCRIPT, SHOWN)
 
 
@@ -138,8 +137,7 @@ class OneSnapshot:
 def make_context(session: Session, fake_ollama: FakeOllama, images: dict[str, str]) -> AgentContext:
     factory = sessionmaker(bind=session.connection(), join_transaction_mode="create_savepoint")
     tools = make_tools(factory, FakeEmbeddings(), OneSnapshot().download, images)
-    chat = OllamaChat("fake", transport=fake_ollama.transport())
-    return AgentContext(factory, chat, in_one_go(tools))
+    return AgentContext(factory, OllamaChat("fake", transport=fake_ollama.transport()), tools)
 
 
 def test_a_run_ends_with_a_brief_that_waits_for_a_person(
@@ -169,7 +167,7 @@ def test_a_project_with_a_sandbox_needs_a_reproduction(
     before = load_run(session, run_id)
     assert before is not None
 
-    early = ctx.phase_for(before).toolbox.run(ToolCall("1", "submit_brief", DRAFT))
+    early = ctx.tools_for(before).run(ToolCall("1", "submit_brief", DRAFT))
     assert early.is_error and "No script has failed as described yet" in early.content
 
     ran = ToolCall("2", "run_in_sandbox", {"script": SCRIPT, "expected_error": "division"})

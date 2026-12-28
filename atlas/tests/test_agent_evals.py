@@ -141,14 +141,6 @@ def test_failures_are_part_of_the_price() -> None:
     assert (summary["file_overlap"], summary["cost_per_good_brief"]) == (0.5, 0.06)
 
 
-def test_a_good_run_costs_the_time_of_the_bad_ones_too() -> None:
-    good = outcome(seconds=600.0)
-    bad = outcome(seconds=1200.0, status="failed", ended_right=False)
-
-    assert summarize([good, bad])["minutes_per_good_run"] == 30.0
-    assert summarize([bad])["minutes_per_good_run"] is None
-
-
 def test_a_commit_is_read_from_a_clone(tmp_path: Path) -> None:
     def git(*arguments: str) -> str:
         who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]

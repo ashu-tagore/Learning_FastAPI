@@ -51,7 +51,7 @@ class ClaudeChat:
         self.model = model
         # Effort trades depth of thinking against tokens and time. Claude Opus 5.5 defaults
         # to "medium" anyway; saying so keeps the choice visible and in one place.
-        self.thinking = effort
+        self.effort = effort
         # No key in the code: the SDK reads ANTHROPIC_API_KEY or an `ant auth login` profile.
         self.client = client or anthropic.Anthropic()
 
@@ -96,7 +96,7 @@ class ClaudeChat:
             "model": self.model,
             "max_tokens": request.max_tokens,
             "messages": as_claude_messages(request.messages),
-            "output_config": {"effort": self.thinking},
+            "output_config": {"effort": self.effort},
         }
         if request.system:
             params["system"] = request.system
@@ -112,9 +112,6 @@ class ClaudeChat:
                 }
                 for tool in request.tools
             ]
-            # Only an agent comes back with the same beginning, minutes later. Everybody else
-            # would pay extra for storing a prompt that nobody reads again (lesson 10.5).
-            params["cache_control"] = {"type": "ephemeral"}
         if self.model in MODELS_WITH_FALLBACK:
             # "default" lets the API choose the fallback model by refusal category.
             params["betas"] = [FALLBACK_BETA]
@@ -124,21 +121,16 @@ class ClaudeChat:
     def _result(self, request: ChatRequest, message: BetaMessage, started: float) -> ChatResult:
         # Thinking blocks come first and are empty by default; the answer is the text.
         text = "".join(block.text for block in message.content if block.type == "text")
-        # The API counts as input only what the cache had no part in.
-        cache_read = message.usage.cache_read_input_tokens or 0
-        cache_write = message.usage.cache_creation_input_tokens or 0
         return ChatResult(
             text=text,
             provider=self.provider,
             # The model that actually answered: a fallback model, if one took over.
             model=message.model,
-            input_tokens=message.usage.input_tokens + cache_read + cache_write,
+            input_tokens=message.usage.input_tokens,
             output_tokens=message.usage.output_tokens,
             stop_reason=STOP_REASONS.get(message.stop_reason or "", "other"),
             latency_ms=round((time.perf_counter() - started) * 1000, 1),
             purpose=request.purpose,
-            cache_read_tokens=cache_read,
-            cache_write_tokens=cache_write,
             tool_calls=tuple(
                 ToolCall(block.id, block.name, dict(block.input))
                 for block in message.content

@@ -46,10 +46,6 @@ class ToolBox:
     def specs(self) -> tuple[ToolSpec, ...]:
         return tuple(tool.spec for tool in self.tools.values())
 
-    def only(self, *names: str) -> "ToolBox":
-        """The same tools, but no others than these (lesson 10.6)."""
-        return ToolBox([tool for name, tool in self.tools.items() if name in names])
-
     def run(self, call: ToolCall) -> Message:
         tool = self.tools.get(call.name)
         if tool is None:

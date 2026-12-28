@@ -12,7 +12,7 @@ versions are never mixed in it, and an evaluation that was stopped goes on where
 import hashlib
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from math import comb, sqrt
 from pathlib import Path
@@ -38,7 +38,7 @@ class Report:
     outcomes: list[Outcome]
 
 
-def setup_of(chat: ChatProvider, limits: RunLimits, phases: bool = False) -> dict[str, Any]:
+def setup_of(chat: ChatProvider, limits: RunLimits) -> dict[str, Any]:
     """The code counts, not only the settings: a changed prompt makes another agent."""
     package = Path(atlas.__file__).parent
     code = hashlib.sha256()
@@ -47,8 +47,6 @@ def setup_of(chat: ChatProvider, limits: RunLimits, phases: bool = False) -> dic
     return {
         "provider": chat.provider,
         "model": chat.model,
-        "thinking": chat.thinking,
-        "phases": phases,
         "agent": code.hexdigest()[:12],
         "limits": asdict(limits),
     }
@@ -99,22 +97,12 @@ def to_do(cases: list[Case], repeat: int, done: list[Outcome]) -> list[tuple[Cas
     return [(case, attempt) for case, attempt in wanted if (case.id, attempt) not in finished]
 
 
-def is_good(outcome: Outcome) -> bool:
-    return outcome.is_good
-
-
-def misleads_nobody(outcome: Outcome) -> bool:
-    return not outcome.is_wrong_brief
-
-
-def shares(
-    outcomes: Iterable[Outcome], counts: Callable[[Outcome], bool] = is_good
-) -> dict[str, float]:
-    """For each case, the share of its runs that count: those that went well, if not said."""
+def shares(outcomes: Iterable[Outcome]) -> dict[str, float]:
+    """For each case, the share of its runs that went well."""
     runs: dict[str, list[bool]] = defaultdict(list)
     for outcome in outcomes:
-        runs[outcome.case].append(counts(outcome))
-    return {case: sum(counted) / len(counted) for case, counted in runs.items()}
+        runs[outcome.case].append(outcome.is_good)
+    return {case: sum(good) / len(good) for case, good in runs.items()}
 
 
 def likely_range(share: float, cases: int) -> tuple[float, float]:
@@ -147,11 +135,9 @@ class Comparison:
         return min(1.0, 2 * one_side)
 
 
-def compare(
-    before: list[Outcome], after: list[Outcome], counts: Callable[[Outcome], bool] = is_good
-) -> Comparison:
+def compare(before: list[Outcome], after: list[Outcome]) -> Comparison:
     """Case by case: some are easy and some are hard, and that is the same for both."""
-    old, new = shares(before, counts), shares(after, counts)
+    old, new = shares(before), shares(after)
     if old.keys() != new.keys():
         only_one = ", ".join(sorted(old.keys() ^ new.keys()))
         raise MixedReports(f"Only one side has results for: {only_one}.")

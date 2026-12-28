@@ -86,10 +86,6 @@ class ChatResult:
     stop_reason: StopReason
     latency_ms: float
     purpose: str = "chat"
-    # Parts of input_tokens with a price of their own: read from the provider's prompt cache,
-    # and written to it (lesson 10.5).
-    cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
     tool_calls: tuple[ToolCall, ...] = ()
     provider_content: list[dict[str, Any]] | None = None
 
@@ -117,8 +113,6 @@ ChatEvent = TextDelta | ChatResult
 class ChatProvider(Protocol):
     provider: str
     model: str
-    # How much the model thinks before it answers, in the provider's own words.
-    thinking: str
 
     def complete(self, request: ChatRequest) -> ChatResult: ...
     def stream(self, request: ChatRequest) -> Iterator[ChatEvent]: ...
