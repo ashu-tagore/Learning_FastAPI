@@ -35,7 +35,12 @@ def make_tools(
         tools = code_tools(codebase)
         image = sandbox_images.get(run.repo)
         if image is not None:
-            used = [m for m in run.conversation if m.answers and m.answers.name in SANDBOX_TOOLS]
+            # A request that was refused as a repetition ran nothing.
+            used = [
+                m
+                for m in run.conversation
+                if m.answers and m.answers.name in SANDBOX_TOOLS and not m.is_error
+            ]
             workbench = Workbench(
                 Sandbox(image),
                 source,
