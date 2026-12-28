@@ -86,12 +86,6 @@ class Workbench:
         answer += f" {verdict.reason}"
         if verdict.result is not None:
             answer += f"\nExit code {verdict.result.exit_code}, output:\n{verdict.result.output}"
-            if not verdict.fails_as_described:
-                # At the end, because the end is what a small model listens to most.
-                next_step = advice(
-                    wanted.script, verdict.result, wanted.expected_error, self.package
-                )
-                answer += f"\nNext: {next_step}"
         return answer
 
     def run_tests(self, wanted: RunTests) -> str:
@@ -142,17 +136,11 @@ def problem_with(script: str, package: str) -> str | None:
         return f"The script doesn't import {package}, so it can't show a problem in it."
 
     if any(isinstance(node, ast.Raise) for node in nodes):
-        return (
-            "The script raises an error itself. Leave out every raise: let the project's code "
-            "fail, or compare what it returned with an assert."
-        )
+        return "The script raises an error itself. The error has to come from the project's code."
     for node in nodes:
         # `assert False` and `assert 1 == 2` name nothing, so they prove nothing.
         if isinstance(node, ast.Assert) and not names_in(node.test):
-            return (
-                "An assert has to compare a value that the project returned. If the project "
-                "should raise an error, just call it, without try and except."
-            )
+            return "An assert has to compare a value that the project returned."
     return None
 
 
@@ -183,61 +171,3 @@ def problem_with_result(result: SandboxResult, expected_error: str, package: str
     if " ".join(expected_error.split()) not in " ".join(ending.split()):
         return f"It failed differently: {died_of}"
     return None
-
-
-# ---------- What to do next (lesson 10.4) ----------
-
-FAIL_LOUDLY = (
-    "A wrong value counts only when the script fails because of it. End the script with an "
-    'assert that says what is right, like assert score == 0.5, f"wrong score {score}", without '
-    "try and except, and use the beginning of that message as expected_error."
-)
-OR_NO_BUG = "If the output is what the documentation promises, finish with report_not_actionable."
-
-
-def catches_errors(script: str) -> bool:
-    return any(isinstance(node, ast.ExceptHandler) for node in ast.walk(ast.parse(script)))
-
-
-def advice(script: str, result: SandboxResult, expected_error: str, package: str) -> str:
-    """The one next step that fits. Saying only what went wrong leaves a small model where it
-    was: it sends the same script again."""
-    if result.stopped_by is not None:
-        return (
-            "Make the script smaller. It runs as one process without a network, so it must "
-            "not wait for another one."
-        )
-    if result.exit_code == 0:
-        if catches_errors(script):
-            return (
-                "The script catches the error itself, so nobody sees it fail. Remove try and "
-                "except, and let the error end the script."
-            )
-        if expected_error in result.output:
-            return f"The text you expected was printed, not raised. {FAIL_LOUDLY} {OR_NO_BUG}"
-        return f"Compare the output with the issue. {FAIL_LOUDLY} {OR_NO_BUG}"
-    if "PermissionError" in result.output or "Read-only file system" in result.output:
-        return "Scripts may write only to /tmp: use tempfile.mkdtemp() for every folder and file."
-
-    if "Traceback (most recent call last)" not in result.output:
-        return FAIL_LOUDLY
-    frames = re.findall(r'File "([^"]+)", line (\d+)', result.output)
-    is_in_the_script = bool(frames) and frames[-1][0].endswith(SCRIPT)
-    failed_assert = re.search(r"^AssertionError: .+", result.output, re.MULTILINE)
-    if is_in_the_script and failed_assert:
-        return (
-            "Your assert failed. Is the value it complains about what the issue describes, and "
-            "does the documentation promise another one? Then this is the proof: send the "
-            f"script again with expected_error {failed_assert.group()[:120]!r}. {OR_NO_BUG}"
-        )
-    if is_in_the_script:
-        return (
-            f"Correct line {frames[-1][1]} of your script. If you don't know how {package} is "
-            "used there, read one of its tests: find_tests names them."
-        )
-    # Never "then expect this error": the model does, and has reproduced its own mistake.
-    return (
-        f"The issue describes another error, so the script probably gives {package} something "
-        "it doesn't accept. Keep expected_error as it is, read how the tests call this code "
-        "(find_tests names them), and correct the script."
-    )

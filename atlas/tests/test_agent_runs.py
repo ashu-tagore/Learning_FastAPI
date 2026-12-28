@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from atlas.agent.briefs import NotActionable
 from atlas.agent.loop import MAX_ATTEMPTS, MAX_REMINDERS, AgentContext, advance, take_step, work
-from atlas.agent.phases import Phase
 from atlas.agent.runs import (
     ALLOWED_FROM,
     RunExists,
@@ -74,9 +73,7 @@ def make_context(
             Tool("report_not_actionable", NotActionable, lambda report: "Noted."),
         ]
     )
-    return AgentContext(
-        factory, chat, phase_for=lambda run: Phase("all", "", run.conversation, toolbox)
-    )
+    return AgentContext(factory, chat, tools_for=lambda run: toolbox)
 
 
 @pytest.fixture
@@ -179,7 +176,7 @@ def test_a_model_that_only_talks_is_reminded_and_then_given_up(
     work(ctx, GO_ON, stop_when_idle=True)
     run = run_now(session, run_id)
     assert (run.status, run.steps[2].kind) == ("not_actionable", "reminder")
-    assert "isn't finished" in fake_ollama.requests[1]["messages"][-1]["content"]
+    assert "submit_brief" in fake_ollama.requests[1]["messages"][-1]["content"]
 
     fake_ollama.replies += ["Really."] * 5
     talker = start_run(session, number=8)
@@ -200,10 +197,6 @@ def test_asking_for_the_same_again_is_not_done_twice(
     assert boxes.opened == ["red", "blue"]
     third_look = run_now(session, run_id).steps[6]
     assert third_look.is_error and "exactly this before" in third_look.content
-    # The step is saved, but the model reads something more useful (lesson 10.5).
-    read_last = fake_ollama.requests[-1]["messages"]
-    assert not any("exactly this before" in message["content"] for message in read_last)
-    assert "the same look 1 times" in read_last[-1]["content"]
 
 
 def test_another_worker_goes_on_where_the_first_one_stopped(
