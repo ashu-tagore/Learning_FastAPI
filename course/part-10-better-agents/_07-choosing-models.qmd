@@ -1,0 +1,235 @@
+---
+title: "10.7 Choosing models: thinking, size and price per good brief"
+description: "Three changes to the agent brought nothing you could measure. So change the thing that reads it all: the model. Try five settings, count what one good result costs, choose by a rule you wrote down first, and open the locked drawer."
+draft: true
+---
+
+::: {.lesson-meta}
+Part 10 · Lesson 7 · About 3 hours
+:::
+
+::: {.callout-tip title="Minimum path"}
+Read "The lucky coin" and "What a good result costs". Try one other model on two cases, then read "The form nobody saw" and "Results".
+:::
+
+::: {.callout-note title="Analogy: the lucky coin"}
+Take five coins and throw each ten times. One of them lands on heads seven times. A lucky coin! You put it in your pocket.
+
+Throw it ten more times, and you'll get about five. Nothing happened to the coin. You had five ordinary coins, and you kept the one that had a good day.
+:::
+
+## The problem
+
+The last three lessons changed what the agent reads, and none of them made it measurably better. Perhaps we've been working in the wrong place. All of it is read by one model, `qwen3:8b`, and I chose that in Part 8 because it was free, and it fits on an ordinary computer.
+
+Two things about it were never tried:
+
+- **Another model.** Since then, newer ones of about the same size have appeared.
+- **Thinking.** Many models can write down their considerations before they answer. We've had that switched off for local models since lesson 6.2, because it takes time.
+
+Both are one setting. That makes them tempting, and it makes them dangerous: it's easy to try five and keep the best.
+
+## Theory
+
+### The best of five is a lucky one
+
+I let the computer play the analogy from above, 10,000 times: five equal coins, ten throws each, then the best one again.
+
+```text
+best of five: 6.8053
+thrown again: 5.0018
+```
+
+The best of five equal coins looks like a coin with 68% heads. This is called the **winner's curse**: whoever wins a comparison was probably good *and* lucky, and the luck doesn't come along.
+
+It hits everybody who tries several versions and reports the score of the best. The more you try, the more you promise. There are two remedies, and we use both:
+
+1. **Try few.** A short trial throws out what doesn't work at all. Only what's left gets measured.
+2. **Measure the winner again on cases that had no part in the choice.** That's the locked drawer from lesson 10.2. Today it opens.
+
+### What a good result costs
+
+Which is better: a model that succeeds in 5 of 10 runs and takes an hour for each, or one that succeeds in 3 of 10 and takes ten minutes?
+
+Count all the time, and divide it by the good results only:
+
+| | Runs | Hours in total | Good | Hours per good result |
+|---|---|---|---|---|
+| Slow and better | 10 | 10 | 5 | 2 |
+| Fast and worse | 10 | 1.7 | 3 | 0.6 |
+
+The bad runs aren't free. Somebody pays for them, in money with Claude and in minutes here. So the price of a good result is the price of *all* runs, divided by the number of good ones. For the same reason a cheap model can be the expensive choice, if it needs ten attempts.
+
+This number has a blind spot. A wrong brief costs a person half an hour, and that isn't in it. So we look at wrong briefs separately, and first.
+
+### Thinking has to fit
+
+A thinking model writes a long text to itself, and then the answer. On our computers without a graphics card, a model writes about ten words per second, whatever they're for. So thinking isn't a switch from "worse" to "better". It takes minutes from a limited supply:
+
+- a run has 30 minutes for everything;
+- one answer may take 9 minutes (lesson 10.4);
+- an answer has 4,096 tokens, and the thinking counts.
+
+A model that thinks well for eight minutes per step has time for four steps. Our good runs need about eight or more.
+
+### Write the rule down first
+
+After a measurement, there's always a reason to like the version you like. It has fewer wrong briefs. Or more good ones, or it's faster, or it *feels* more thorough in the steps. With four versions and three numbers, one of them wins at something.
+
+So write down how you'll choose, before you see a number. This is mine, from the plan of this lesson:
+
+1. A model that ends more runs with a **wrong brief** than luck explains is out.
+2. Of the others, the one with the most good runs wins, **if luck doesn't explain its lead** over today's model.
+3. If luck does explain it, today's model stays, unless another one needs clearly fewer minutes for a good result.
+
+The third point gives the old model an advantage on purpose. Changing costs work, and "perhaps a little better" isn't worth it.
+
+## Diagram
+
+```{mermaid}
+flowchart TD
+    A[5 new settings] -->|trial: 3 cases, once| B[The ones that get anywhere]
+    B -->|tuning half: 12 cases, 3 times, next to today's model| C{The rule}
+    C --> D[One agent]
+    D -->|held-out half: 12 cases, 3 times| E[The score]
+    S[The agent from the start of this part] -->|same half, same day, same limits| E
+```
+
+Each arrow lets fewer versions through and asks more of them.
+
+## In the project
+
+### Red: thinking is a setting
+
+```python
+@pytest.mark.parametrize("think", [False, True])
+def test_a_local_model_thinks_only_when_asked_to(ollama: FakeOllama, think: bool) -> None:
+    settings = Settings(chat_think=True) if think else Settings()
+    ...
+    chat.complete(request())
+
+    assert ollama.requests[0]["think"] is think
+```
+
+In `config.py`:
+
+```python
+# Local models only: whether the model thinks before it answers (lesson 10.7). Off, because
+# an answer then takes two to three times as long on a CPU.
+chat_think: bool = False
+```
+
+`OllamaChat` sends it with every request, in both cases. Some models think unless they're told not to.
+
+### The report has to know, too
+
+A setting that changes the results belongs in the report's `setup`. Lesson 10.3 refuses to mix two versions of the agent, but it knows only what we tell it. So `setup_of` got two more entries, `thinking` and `phases`. Without them, half a report could be made with thinking and half without, and nothing would complain.
+
+### Three numbers instead of one
+
+`eval-report` now compares wrong briefs in the same way as good runs, case by case with the sign test. And `summarize` counts what a good run costs in time:
+
+```python
+def test_a_good_run_costs_the_time_of_the_bad_ones_too() -> None: ...
+```
+
+```python
+minutes = sum(outcome.seconds for outcome in outcomes) / 60
+...
+"minutes_per_good_run": round(minutes / good_runs, 1) if good_runs else None,
+```
+
+### Trying a model on GitHub
+
+The workflow of lesson 10.3 takes the model and the thinking as inputs, and the ids of single cases:
+
+```yaml
+model:
+  description: A model from Ollama's library
+  type: string
+  default: qwen3:8b
+think:
+  description: Let the model think before each answer
+  type: boolean
+  default: false
+```
+
+GitHub's free computers have four cores, 16 GB of memory and no graphics card (December 2026). That's the first filter. The model has to fit into the memory, next to the database and the sandbox. Two newer models did: `qwen3.5:9b` and `gemma4:e4b`, 6.6 GB each. Both can call tools and both can think.
+
+### The trial
+
+Five new settings, three cases, one run each:
+
+| Setting | Good | Showed the bug | How the runs ended |
+|---|---|---|---|
+| `qwen3:8b`, thinking | TA |
+| `qwen3.5:9b` | 0 of 3 | 1 | Out of turns, about 25 minutes each |
+| `qwen3.5:9b`, thinking | 0 of 3 | 1 | Out of turns, out of time, one answer over 9 minutes |
+| `gemma4:e4b` | 0 of 3 | 1 | Out of turns, or stopped without a brief |
+| `gemma4:e4b`, thinking | 0 of 3 | **3** | Out of turns, out of time |
+
+Not one good run. The lazy conclusion is "the new models are worse", and I could have saved two hours by believing it. But lesson 10.1 says to look at how far they got. `gemma4:e4b` with thinking had shown the bug in *every* case, even in `kappa-state-lost`, which today's model has finished twice in 21 tries. And then it lost all three runs.
+
+### The form nobody saw
+
+These are the last steps of one of them:
+
+```text
+submit_brief  The arguments are not valid. code.0.why: Field required; conventions.0.path: Field required; ...
+submit_brief  The arguments are not valid. code.0.why: Field required; conventions.0.path: Field required; ...
+submit_brief  The arguments are not valid. code.0.why: Field required; conventions.0.path: Field required; ...
+```
+
+The model without thinking did the same, six times in a row. It gave the conventions a `name` and a `description`, which don't exist. That isn't carelessness. That's somebody filling in a form they can't see.
+
+What does the model see? Ollama turns our list of tools into text, each model in its own way. It has a debugging option that returns this text instead of an answer:
+
+```python
+httpx.post(f"{OLLAMA}/api/chat", json={..., "_debug_render_only": True})
+```
+
+For `gemma4:e4b`, our form came out like this (shortened):
+
+```text
+declaration:submit_brief{... code:{items:{$ref:"#/$defs/CodePlace"},type:"ARRAY"},
+conventions:{items:{$ref:"#/$defs/Convention"},type:"ARRAY"} ...
+```
+
+A list of `CodePlace`. And what's a `CodePlace`? The text doesn't say. Pydantic describes nested forms once, in a section called `$defs`, and refers to them. For Qwen, Ollama prints that section. For Gemma it's left out, and the reference points to nothing.
+
+So the model wasn't too weak for the form. *We* had never shown it the form, and each refusal only listed what was missing. The repair writes each nested form where it's used:
+
+```python
+def test_ollama_gets_the_nested_parts_of_a_form_written_out(local_chat, ollama) -> None:
+    """Gemma's template drops "$defs", so a reference to it leads nowhere (lesson 10.7)."""
+    ...
+    parameters = ollama.requests[-1]["tools"][0]["function"]["parameters"]
+    assert "$" not in json.dumps(parameters)
+    assert parameters["properties"]["code"]["items"]["required"] == [
+        "path",
+        "start_line",
+        "end_line",
+        "why",
+    ]
+```
+
+```python
+def written_out(schema: dict[str, Any]) -> dict[str, Any]:
+    forms = schema.get("$defs", {})
+
+    def fill_in(part: Any) -> Any:
+        if isinstance(part, list):
+            return [fill_in(item) for item in part]
+        if not isinstance(part, dict):
+            return part
+        if "$ref" in part:
+            return fill_in(forms[part["$ref"].removeprefix("#/$defs/")])
+        return {key: fill_in(value) for key, value in part.items() if key != "$defs"}
+
+    filled: dict[str, Any] = fill_in(schema)
+    return filled
+```
+
+An agent is fitted to its model in more places than you know. Our forms had only ever been read by Qwen and by Claude's documentation. A new model isn't only a new engine; it also reads our texts through another pair of glasses. So **before you compare models, look at what each one gets to read.** Otherwise you compare how well they put up with your mistakes.
+
+RESULTS
