@@ -33,7 +33,18 @@ async function api(path, options = {}, retried = false) {
   return body;
 }
 
-async function refreshTokens() {
+// A refresh token works once, and using it twice signs the person out everywhere. When
+// several calls get a 401 together, they all wait for the same refresh.
+let refreshing = null;
+
+function refreshTokens() {
+  refreshing ??= requestNewTokens().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+async function requestNewTokens() {
   const response = await fetch("/auth/refresh", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

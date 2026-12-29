@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from starlette.types import ASGIApp, Receive, Scope, Send
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from atlas.api.app import create_app
 from atlas.config import ApiSettings
@@ -104,6 +105,18 @@ async def test_without_the_setting_nobody_gets_around_the_limit(
     public_settings.client_address_header = None
 
     assert await check(deployed(public_settings, api_app)) == []
+
+
+@needs_redis
+async def test_a_proxy_that_does_not_name_the_visitor_opens_no_hole(
+    public_settings: ApiSettings, api_app: FastAPI
+) -> None:
+    """With FORWARDED_ALLOW_IPS=*, uvicorn takes the address from a header visitors write."""
+    public_settings.client_address_header = "X-Never-Sent"
+    site = deployed(public_settings, api_app)
+    site.app = ProxyHeadersMiddleware(site.app, trusted_hosts="*")  # type: ignore[arg-type, assignment]
+
+    assert await check(site) == []
 
 
 @needs_redis

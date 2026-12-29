@@ -381,7 +381,7 @@ A common answer is two replicas: one for the application, with short timeouts, a
 Because the script asked sooner than that. `COMMIT` returns when the change is on the *primary's* disk; sending and applying it on the replica happens afterwards. A read that follows immediately arrives first most of the time. A small lag makes stale reads shorter, not impossible.
 :::
 
-**2.** A teammate wants `GET /me/saved-issues` on the replica: "it's read ten times more often than it's written". What do you answer?
+**2.** A teammate wants `GET /users/me/saved-issues` on the replica: "it's read ten times more often than it's written". What do you answer?
 
 ::: {.callout-tip collapse="true" title="Answer"}
 How often it's written isn't the question. The question is whether the reader just wrote it, and here they did: they press "save" and the list reloads. It would sometimes come back without the issue. It's also a small lookup by user id, so the primary hardly notices it.

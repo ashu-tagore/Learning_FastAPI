@@ -55,13 +55,14 @@ async def test_github_callback_creates_then_reuses_the_account(
     assert [account.github_login for account in accounts] == ["octo-learner"]
 
 
+@pytest.mark.parametrize("state", ["forged", "\u00e9"])
 async def test_github_callback_rejects_a_state_it_did_not_issue(
-    client: httpx.AsyncClient, github: FakeGitHubSignIn
+    client: httpx.AsyncClient, github: FakeGitHubSignIn, state: str
 ) -> None:
     authorize_url, _ = await start_sign_in(client)
     code = github.approve(authorize_url)
 
-    response = await client.get("/auth/github/callback", params={"code": code, "state": "forged"})
+    response = await client.get("/auth/github/callback", params={"code": code, "state": state})
 
     assert response.status_code == 400
 

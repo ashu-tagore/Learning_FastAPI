@@ -56,3 +56,18 @@ def test_waiting_on_an_empty_queue_returns_none_instead_of_timing_out(
     # timeout raised TimeoutError after a minute of retries, and the worker crashed.
     # This test takes WAIT_SECONDS of real time, because the bug only shows in real time.
     assert queue.receive() is None
+
+
+def test_a_worker_killed_before_it_wrote_the_deadline_loses_nothing(
+    queue: RedisQueue, clock: FakeClock
+) -> None:
+    queue.send(7)
+    # The first half of receive(), and then kill -9.
+    queue.client.lmove(queue.ready, queue.in_flight, "RIGHT", "LEFT")
+
+    before_timeout = queue.receive(wait_seconds=0)
+    clock.advance(61)
+    after_timeout = queue.receive(wait_seconds=0)
+
+    assert before_timeout is None
+    assert after_timeout == 7

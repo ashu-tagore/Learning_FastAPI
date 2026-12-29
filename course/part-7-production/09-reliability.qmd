@@ -220,7 +220,7 @@ It is never retried. GitHub's code works once. If the answer got lost, the code 
 
 ### Jobs that waited for ever
 
-Two failures hid in the background work. The first was found in lesson 7.1. Redis restarted without its data, and jobs waiting for a retry stayed `queued` for ever. Their messages were gone, and the scheduler re-sent only jobs that had *never started*. It had a reason: a retry waiting for its turn must not be sent early, and only Redis knew when its turn was.
+Two failures hid in the background work. The first: Redis restarted without its data, and jobs waiting for a retry stayed `queued` for ever. Their messages were gone, and the scheduler re-sent only jobs that had *never started*. It had a reason: a retry waiting for its turn must not be sent early, and only Redis knew when its turn was.
 
 The second is worse, because it needs no lost data. Kill a worker in the middle of a job, and look at the job a day later (here in a test that moves the clock):
 

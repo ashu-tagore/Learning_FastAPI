@@ -237,7 +237,7 @@ git push -u origin main
 
 ## Pull requests
 
-A **pull request** (PR) is a proposal on GitHub: "please merge the commits on my branch into `main`". It shows the diff, lets people comment line by line, runs automated checks, and records the discussion. Every change to serious projects goes through one, including every change to this course.
+A **pull request** (PR) is a proposal on GitHub: "please merge the commits on my branch into `main`". It shows the diff, lets people comment line by line, runs automated checks, and records the discussion. In serious projects, every change goes through one. This course's larger changes do, too, such as the whole of Part 10.
 
 The everyday loop:
 

@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from atlas.api import idempotency
@@ -44,26 +45,25 @@ async def add_repo(
     request: Request,
     idempotency_key: Annotated[str | None, Header(max_length=100)] = None,
 ) -> JSONResponse:
-    previous = await idempotency.replay(session, admin, idempotency_key, request.url.path)
+    previous = await idempotency.replay(session, admin, idempotency_key, request.url.path, body)
     if previous is not None:
         return previous
 
-    exists = (
-        await session.scalar(select(Repo.id).where(Repo.full_name == body.full_name)) is not None
-    )
-    if exists:
+    repo = Repo(full_name=body.full_name)
+    session.add(repo)
+    try:
+        await session.flush()
+    except IntegrityError:
+        # The unique constraint decides, so two administrators can't both add it.
+        await session.rollback()
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "repo_already_tracked",
             f"{body.full_name} is already tracked",
-        )
-
-    repo = Repo(full_name=body.full_name)
-    session.add(repo)
-    await session.flush()
+        ) from None
     payload = RepoOut.model_validate(repo).model_dump(mode="json")
     idempotency.remember(
-        session, admin, idempotency_key, request.url.path, status.HTTP_201_CREATED, payload
+        session, admin, idempotency_key, request.url.path, body, status.HTTP_201_CREATED, payload
     )
     await session.commit()
     # The first sync clones and indexes the code and fetches its issues, in the background.

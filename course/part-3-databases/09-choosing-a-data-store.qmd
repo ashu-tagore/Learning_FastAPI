@@ -22,7 +22,7 @@ A kitchen has a fridge, a freezer, a spice rack, a bread bin and a pantry. Each 
 | **Time-series** | timestamped measurements | huge volumes of metrics over time, aggregating by time window | Prometheus, TimescaleDB, InfluxDB |
 | **Vector** | lists of numbers representing meaning | "find things *similar* to this" (semantic search, Part 6) | pgvector, Qdrant, Pinecone |
 | **Graph** | nodes and the connections between them | many-hop relationship questions ("friends of friends who...") | Neo4j |
-| **Object storage** | files (blobs) of any size | large files cheaply, at massive scale | Amazon S3, MinIO (lesson 5.4) |
+| **Object storage** | files (blobs) of any size | large files cheaply, at massive scale | Amazon S3, SeaweedFS (lesson 5.4) |
 
 Most of these trade something away. Key-value stores give up queries ("find all sessions for user 42" is hard if the key is the session id). Document stores usually give up joins and some guarantees. Search engines are typically updated a little after the main database and are not the place where truth lives.
 

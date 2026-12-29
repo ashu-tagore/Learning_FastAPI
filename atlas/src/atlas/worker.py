@@ -49,7 +49,7 @@ def work(
 
         outcome = run_job(ctx, job_id)
         # Acknowledge after running, never before: if this process dies mid-job, the
-        # message reappears after the visibility timeout and another worker finishes it.
+        # message reappears after the visibility timeout instead of being lost.
         ctx.queue.ack(job_id)
         handled += 1
         logger.info("job handled", extra={"job_id": job_id, "outcome": outcome})
@@ -115,7 +115,7 @@ def run_scheduler(ctx: WorkerContext, stop: threading.Event) -> None:
 
 
 def stop_on_signals() -> threading.Event:
-    """An event set by Ctrl+C or SIGTERM (what Docker and ECS send before killing a process).
+    """An event set by Ctrl+C or SIGTERM (what Docker sends before killing a process).
 
     The loops check it between jobs, so a job that has started is allowed to finish.
     """

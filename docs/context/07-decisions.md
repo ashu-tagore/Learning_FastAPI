@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D64. What a request may only do once is decided by the database, in one step (2026-12-28)
+**Decision:** a refresh token is marked used by one conditional `UPDATE ... RETURNING`; requests with an `Idempotency-Key` take turns by locking the user's row, and a key is bound to a hash of the body as well (migration `0025`); a second copy of a repository is refused by the unique constraint, not by a check before it. The Redis queue releases messages with a small Lua script and gives a deadline to any in-flight id that has none. A value Postgres can't hold gives 422 `invalid_value`. If `CLIENT_ADDRESS_HEADER` is set and missing from a request, all such requests share one login limit.
+**Why:** the review of the whole course on 2026-12-28 found that each of these did "look, decide, write" in separate steps, or fell back to something a visitor can write. Four refreshes at once with one token gave three sessions. The tests sent one request at a time, so none of them noticed; `test_simultaneous_requests.py` does now.
+**Rejected:** a lock in Redis (one more thing that can be missing); limits on every number and text field in every route (somebody forgets one, the database doesn't).
+
 ### D63. The held-out score of the agent is 4 of 36, and is published as it is (2026-12-28)
 **Decision:** the course and the README state the final score on the held-out half with its range (11%, likely 2% to 39%) and say that the agent is not measurably better than at the start of Part 10. The changes of 10.4 and 10.5 stay by the rule in D62.
 **Why:** measured side by side with the same limits, the starting agent had 1 good run of 36 and the final one 4 (three cases better, none worse, 25% by luck); on the first day the starting agent had 4, too. Wrong briefs: 3 and 2. Nobody has read the steps of these runs.

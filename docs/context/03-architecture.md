@@ -77,7 +77,7 @@ flowchart LR
   D --> P[Parse changed files<br/>Markdown by heading,<br/>Python by ast symbol]
   P --> K[Chunks with path,<br/>line range, symbol]
   K --> E[Embed in batches]
-  E --> DB[(chunks: text, tsvector,<br/>embedding, commit_sha)]
+  E --> DB[(chunks: text, tsvector,<br/>embedding)]
 ```
 
 - Python is chunked by structure (module header, function, method as `Class.method`, class header) using `ast`, so a chunk is a complete unit with exact line numbers. Python that doesn't parse, and other text, falls back to 40-line windows; no chunk exceeds 60 lines.
@@ -171,19 +171,24 @@ erDiagram
 
 | Table | Key columns |
 |---|---|
-| `users` | email, password_hash, is_admin, skills_profile |
-| `repos` | owner, name, default_branch, last_indexed_sha, last_synced_at |
-| `documents` | repo_id, path, kind (doc/code), commit_sha, content_hash |
+| `users` | email, password_hash, github_id, github_login, role, skills_profile |
+| `repos` | full_name, indexed_at, indexed_commit, embedded_at, issues_etag, issues_synced_until |
+| `documents` | repo_id, path, kind (doc/code), content_hash, line_count |
 | `chunks` | document_id, start_line, end_line, symbol, text, tsv, embedding, embedding_model |
-| `issues` | repo_id, number, title, body, labels, state, fit_score, fit_reason, etag |
+| `issues` | repo_id, number, title, body, url, author, comments; open issues only, labels in tables of their own |
+| `issue_fits` | user_id, issue_id, score, reasons, first_step, model, profile_hash, issue_hash |
+| `issue_notes` | user_id, repo_id, issue_number (no foreign key to `issues`: notes survive a closed issue), body |
+| `idempotency_keys` | user_id, key (unique together), request_path, request_hash, response_status, response_body |
 | `saved_issues` | user_id, issue_id (composite key) |
 | `conversations`, `messages`, `citations`, `feedback` | chat history and ratings |
-| `jobs` | kind, payload, status, attempts, last_error (background job state) |
+| `jobs` | kind, repo_id, status, attempts, last_error, started_at, due_at, finished_at (background job state) |
 | `agent_runs` | user_id, repo_id, issue_number, status, reason, turns, tokens_used, seconds_used and their limits, lease_until |
 | `run_steps` | run_id, ordinal (unique together), kind (task, model, tool), content, tool_name, arguments, tool_calls, provider_content, llm_call_id |
 | `approvals` | run_id (one per run), user_id, decision, explanation, decided_at |
 | `issue_briefs` | run_id (one per run), sections (JSON, as submitted), script and output of the reproduction; the Markdown is rendered when read |
-| `llm_calls` | provider, model, purpose, tokens in/out, cost, latency_ms |
+| `llm_calls` | provider, model, purpose, tokens in, cached and out, cost_usd, latency_ms, stop_reason |
+
+Tables that only one feature uses (`refresh_tokens`, `notifications`, `digests`, `outbox_events`, `account_deletions`) are left out here; `atlas/src/atlas/models.py` has them all.
 
 Evaluation data is not in the database: cases, thresholds and hand grades are files in `evals/` (reviewed in pull requests like code), and each run writes a JSON report that CI keeps as an artifact (D30).
 

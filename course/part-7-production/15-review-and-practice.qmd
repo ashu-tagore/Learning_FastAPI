@@ -154,7 +154,7 @@ No step-by-step hints; each relates to several lessons.
 
 1. **A seventh fault.** Add one to `drill/gameday.sh`, with its description and its repair. It must be something the runbooks don't cover yet. Let somebody else play it, then write the missing runbook step. (Which test tells you if you forget the repair?)
 2. **How much was lost?** During fault 2, sign-ups failed for a few minutes. Using only Prometheus, find out how many requests failed. Then say what share of a month's requests that would be at your real traffic, and whether you'd stop building features for it (lesson 7.8).
-3. **Restore under pressure.** Set a timer. A colleague ran `DELETE FROM notes` two minutes ago. Bring the notes back, next to the running database, without losing what was written since. How long did it take, and what would you do first next time (lesson 7.6)?
+3. **Restore under pressure.** Set a timer. A colleague ran `DELETE FROM issue_notes` two minutes ago. Bring the notes back, next to the running database, without losing what was written since. How long did it take, and what would you do first next time (lesson 7.6)?
 4. **Which wait is longest?** List every timeout a `POST /ask` passes through, from the browser to the model, in order. Is there a pair where the inner one is longer than the outer one? What would a visitor see then (lessons 7.4, 7.7 and 7.9)?
 5. **A test for a script.** Nothing in `tests/` runs `postgres/archive-wal.sh`. Solve the review below first, then write the test that would have caught change 3.
 

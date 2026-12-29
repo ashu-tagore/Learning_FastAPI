@@ -115,7 +115,7 @@ sequenceDiagram
   G-->>L: (1, 'class Engine:')
   L->>G: next value?
   G->>G: continue from where it paused
-  G-->>L: (3, '...')
+  G-->>L: (2, 'def run(self):')
   L->>G: next value?
   G-->>L: no more (loop ends)
 ```

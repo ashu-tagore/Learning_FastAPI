@@ -24,9 +24,9 @@ As in lesson 1.12: no new theory, no step-by-step instructions. Use the 20-minut
 
 Write each as a function with at least two tests. Use `httpx.MockTransport` (lesson 2.6) for anything that would touch the network.
 
-1. **Status family.** `describe_status(code)` returns `"success"`, `"redirect"`, `"client error"` or `"server error"`, and raises `ValueError` for codes outside 100 to 599.
+1. **Status family.** `describe_status(code)` returns `"informational"` (1xx), `"success"`, `"redirect"`, `"client error"` or `"server error"`, and raises `ValueError` for codes outside 100 to 599.
 2. **Reset countdown.** `seconds_until_reset(headers, now)` reads `x-ratelimit-reset` from a dict of headers and returns how many seconds remain (never negative).
-3. **Retry politely.** `get_with_retries(client, url, attempts=3)` retries only on 502, 503 and 504, waiting 1, 2, then 4 seconds between attempts (**exponential backoff**), and returns the last response. Test it with a fake transport that fails twice and then succeeds. Make the waiting function a parameter so the test doesn't actually sleep.
+3. **Retry politely.** `get_with_retries(client, url, attempts=4)` retries only on 502, 503 and 504, waiting 1, 2, then 4 seconds between the four attempts (**exponential backoff**), and returns the last response. Test it with a fake transport that fails twice and then succeeds. Make the waiting function a parameter so the test doesn't actually sleep.
 4. **Label census.** `count_by_label(issues)` returns a dict from label name to how many of the given `Issue` objects carry it.
 5. **Health check.** `check_all(urls)` fetches every URL concurrently with `httpx.AsyncClient` and returns a dict from URL to status code, or to the string `"unreachable"` when the request raises `httpx.RequestError`.
 

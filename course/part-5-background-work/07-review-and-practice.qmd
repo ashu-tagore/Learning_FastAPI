@@ -95,7 +95,7 @@ with session_factory() as session, session.begin():
 ```
 
 ::: {.callout-tip collapse="true" title="Change 1: what's wrong"}
-The job is acknowledged before it runs, which turns at-least-once delivery into at-most-once: if the worker dies mid-job (a deploy, an out-of-memory kill), the message is already gone and the job sits in `running` until its lease ends, with nothing left to deliver it. In practice, the scheduler's sweeper doesn't help either, because it only re-sends jobs that never started. Someone notices days later, when a repository has silently stopped syncing.
+The job is acknowledged before it runs, which turns at-least-once delivery into at-most-once: if the worker dies mid-job (a deploy, an out-of-memory kill), the message is already gone and the job sits in `running` until its lease ends, with nothing left to deliver it. In practice, the scheduler's sweeper doesn't help either, because it only re-sends jobs that never started. (Even without this bug, the redelivered message arrives while the lease still runs and is skipped. Lesson 7.9 finds that, and teaches the sweeper to send abandoned jobs again.) Someone notices days later, when a repository has silently stopped syncing.
 
 **No test caught it.** The whole suite, 189 tests, passed with the bug planted: no test killed a worker mid-job. The reference code now has one, which fails with the bug (`assert None == 42`) and passes without it:
 
@@ -166,11 +166,11 @@ Learners asked for one message a day instead of checking Atlas: "what's new for 
 - `atlas digest` builds today's digest for every user; `atlas digest --day YYYY-MM-DD` builds a given day's. Running it twice for the same day creates nothing new, and prints how many digests it created.
 - A digest is a snapshot of that day: later changes to an issue don't change an old digest.
 - `GET /digests/latest` returns the signed-in user's newest digest (`day`, `issues`, `notification_count`), or 404 with code `digest_not_found`.
-- No email: sending it is outside this course. Storing it is this task's job.
+- No email: storing the digest is this task's job. Sending it is part of the capstone (lesson 9.5).
 
 ### Acceptance tests
 
-Your implementation is done when these pass (they're `tests/test_digest.py` in the reference code; `sign_up` is from lesson 4.5, and `session` and `async_session` from lessons 3.11 and 4.17):
+Your implementation is done when these pass (they're `tests/test_digest.py` in the reference code; `sign_up`, in `tests/conftest.py`, registers and logs in a user and returns the headers; `session` and `async_session` are from lessons 3.11 and 4.17):
 
 ```python
 DAY = date(2026, 11, 19)  # the digest of 19 November covers issues opened on 18 November
@@ -289,7 +289,7 @@ The actual row counts and times: `Rows Removed by Join Filter: 13833584` and `Ex
 **3.** (Part 2) The worker stops cleanly on `SIGTERM` (lesson 5.1). Which signal can't it catch at all, and what in Part 5 makes that survivable?
 
 ::: {.callout-tip collapse="true" title="Answer"}
-`SIGKILL` (`kill -9`), which lesson 2.1 showed can't be caught: the process just stops, mid-job. Nothing in the worker can react, so safety comes from outside it: the job's message was never acknowledged, so the queue delivers it again after the visibility timeout, and the job's lease lets another worker claim it. Lesson 5.1's "The problem" did exactly that with `kill -9`.
+`SIGKILL` (`kill -9`), which lesson 2.1 showed can't be caught: the process just stops, mid-job. Nothing in the worker can react, so safety comes from outside it: the job's message was never acknowledged, so the queue delivers it again after the visibility timeout, and once the job's lease is over, another worker may claim it. (Those two times don't fit together yet: lesson 7.9.) Lesson 5.1's "The problem" did exactly that with `kill -9`.
 :::
 
 ## Self-check

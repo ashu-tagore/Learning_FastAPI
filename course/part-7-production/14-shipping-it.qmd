@@ -104,11 +104,12 @@ Atlas gets a setting, `CLIENT_ADDRESS_HEADER`, and one function that decides who
 def client_address(request: Request) -> str:
     """Whose request this is, for limits that apply before anyone has signed in."""
     header = request.app.state.settings.client_address_header
-    named_by_proxy = request.headers.get(header) if header else None
-    if named_by_proxy:
-        return named_by_proxy
-    # Behind a proxy this is the proxy's own address, the same for every visitor. Sharing one
-    # limit is a nuisance; no limit at all would be a hole (lesson 7.14).
+    if header:
+        # If the proxy didn't name anybody, all such visitors share one limit. That is a
+        # nuisance; no limit at all would be a hole (lesson 7.14). request.client is no way
+        # out: with FORWARDED_ALLOW_IPS set, uvicorn fills it from X-Forwarded-For, in which
+        # visitors can write.
+        return request.headers.get(header) or "unnamed"
     return request.client.host if request.client else "unknown"
 ```
 
@@ -122,6 +123,14 @@ another visitor, first login: 422
 The liar is stopped, and the other visitor isn't. That's the result we wanted twice.
 
 A second thing the proxy changes is HTTPS. It ends at the proxy, so Atlas sees plain HTTP. GitHub sign-in (lesson 4.9) would build a return address that starts with `http://`, and leave the "HTTPS only" mark off its cookie. The proxy reports the truth in `X-Forwarded-Proto`. Uvicorn reads that only from proxies it trusts, so on the host we set `FORWARDED_ALLOW_IPS=*`, "trust whoever connects". That's fine there, because nobody but the proxy can reach the port. On a server with an open port, it would be wrong.
+
+That setting has a second effect, which I overlooked at first. Uvicorn then also takes the visitor's address from `X-Forwarded-For`, and `request.client` becomes something that a visitor can write. The first version of `client_address` fell back to `request.client` when the proxy's header was missing. With both settings and a host that doesn't send the header, that was the hole from the start of this lesson again. `atlas check-site` finds it on a real site, and `test_a_proxy_that_does_not_name_the_visitor_opens_no_hole` in the tests:
+
+```text
+E         Left contains one more item: 'an invented X-Forwarded-For gets around the login limit, or Redis is down'
+```
+
+So a missing name now means one limit shared by all the nameless.
 
 And a third: `/metrics` was visible to anyone who could reach the API. On your laptop, that's you. `SERVE_METRICS=false` removes it.
 

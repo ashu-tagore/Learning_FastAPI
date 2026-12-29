@@ -57,7 +57,7 @@ flowchart TD
 Each request stands alone (lesson 6.1). The loop sends the question, every tool call and every result again, each turn. Two consequences:
 
 - **Cost grows faster than the number of turns.** If each turn adds 1,000 tokens, ten turns read 1,000 + 2,000 + ... + 10,000 = 55,000 tokens, not 10,000.
-- **It has to fit.** A model reads at most its **context window**. Ollama uses 4,096 tokens unless you ask for more, and when a conversation is longer it drops the oldest part without an error. In an agent, the oldest part is the question.
+- **It has to fit.** A model reads at most its **context window**. Ollama uses 4,096 tokens unless you ask for more, and when a conversation is longer it leaves out the oldest messages without an error. Only the instructions and the newest message always stay. In an agent, the oldest message is the question. (Lesson 6.1's error is the other case: a *single* message that is too long. There's nothing left to leave out, so Ollama refuses.)
 
 ### Stopping is your job
 

@@ -203,6 +203,7 @@ FROM issues
 WHERE repo = 'pytorch/ignite'
   AND state = 'open'
   AND created_at >= '2026-01-01'
+  AND created_at < '2027-01-01'
 ORDER BY created_at;
 ```
 :::

@@ -19,7 +19,7 @@ The waiter is the API. The rail is the **queue**. The cooks are **workers**. "Th
 
 ## The problem
 
-Atlas has had `POST /repos` for adding repositories to track since lesson 4.6, but nothing ever fetches their code. An admin adds `pytorch/ignite` with `POST /repos`, and the repository sits there with `indexed_at: null` until someone runs `atlas index` by hand.
+Atlas has had `POST /repos` for adding repositories to track since lesson 4.11, but nothing ever fetches their code. An admin adds `pytorch/ignite` with `POST /repos`, and the repository sits there with `indexed_at: null` until someone runs `atlas index` by hand.
 
 The obvious fix is to clone and index inside the request. Here's what that costs, measured with the code this lesson builds (the first sync of `pytorch/ignite` at commit `0abbcab`, 3 November 2026):
 
@@ -96,7 +96,7 @@ Jobs fail: GitHub times out, a disk fills, a bug. Most failures are temporary, s
 
 ### Leases
 
-One more failure: a worker claims a job (status `running`) and then dies. The queue will redeliver the message after the visibility timeout, but the claim says "running", so the next worker would skip it forever. The fix is a **lease**: a claim is only valid for a limited time (10 minutes). A `running` job whose `started_at` is older than that is treated as abandoned and can be claimed again.
+One more failure: a worker claims a job (status `running`) and then dies. The queue will redeliver the message after the visibility timeout, but the claim says "running", so the next worker would skip it forever. The fix is a **lease**: a claim is only valid for a limited time (10 minutes). A `running` job whose `started_at` is older than that is treated as abandoned and can be claimed again. (The first redelivery comes after 5 minutes, while the lease still runs, so it's skipped as well. Lesson 7.9 finds out what follows from that, and closes the gap.)
 
 ```{mermaid}
 sequenceDiagram
@@ -136,7 +136,7 @@ def test_an_unacknowledged_message_comes_back_after_its_visibility_timeout(
     assert queue.receive(wait_seconds=0) == 7  # the worker died; someone else gets it
 ```
 
-The other three tests check that an acknowledged message never returns, that a delayed message waits, and that messages come out oldest first.
+The other four tests check that an acknowledged message never returns, that a delayed message waits, that messages come out oldest first, and that a worker killed in the middle of `receive` itself loses nothing.
 
 ### Green: `atlas/queue.py`
 
@@ -169,14 +169,36 @@ def receive(self, wait_seconds: int = WAIT_SECONDS) -> int | None:
 
 `LMOVE` takes the oldest id from the right end of `ready` and pushes it onto `in-flight` in one step. Redis runs each command atomically, so there's no moment when the id is in neither list: that's the whole difference from the plain list's `RPOP`. `BLMOVE` is the blocking version: it waits up to `wait_seconds` for an id to arrive, so an idle worker isn't hammering Redis in a loop.
 
-`_release_due_messages` runs at the start of every receive. It moves due delayed ids, and in-flight ids whose deadline passed, back to `ready`. Several workers may try that at once, so each move starts with `ZREM`, which only one of them can win:
+`_release_due_messages` runs at the start of every receive. It moves due delayed ids, and in-flight ids whose deadline passed, back to `ready`. Several workers may try that at once, and any of them may be killed at any point. So a move must be one step, but it needs three commands. Redis can run a small **script**, written in the language Lua, as one step: no other command runs in between, and a killed worker can't stop it halfway.
 
 ```python
-for job_id in self._due(self.deadlines, now):
-    if self.client.zrem(self.deadlines, job_id):
-        self.client.lrem(self.in_flight, 1, job_id)
-        self.client.lpush(self.ready, job_id)
+RELEASE = """
+if redis.call('ZREM', KEYS[1], ARGV[1]) == 1 then
+    redis.call('LREM', KEYS[2], 1, ARGV[1])
+    redis.call('LPUSH', KEYS[3], ARGV[1])
+end
+"""
 ```
+
+`KEYS` and `ARGV` are the keys and values passed in. `ZREM` returns 1 only for the first worker that removes the id, so nobody releases it twice:
+
+```python
+for waiting in (self.delayed, self.deadlines):
+    for job_id in self._due(waiting, now):
+        self.client.eval(RELEASE, 3, waiting, self.in_flight, self.ready, job_id)
+```
+
+One gap is left, in `receive`: a worker can be killed after `LMOVE` and before it writes the deadline. The id is then in flight, without a deadline that could ever pass. So `_release_due_messages` first gives every such id a deadline:
+
+```python
+# A worker killed just after LMOVE wrote no deadline. nx: only ids without one get it.
+in_flight = [as_text(raw) for raw in self.client.lrange(self.in_flight, 0, -1)]
+if in_flight:
+    latest = now + self.visibility_timeout
+    self.client.zadd(self.deadlines, dict.fromkeys(in_flight, latest), nx=True)
+```
+
+The first version of this queue had both gaps: three separate commands, and no second look at `in-flight`. Both were found by reading the code and asking after every line, "what if it dies here?"
 
 `ack` deletes the id from `in-flight` and `deadlines`. `send` pushes onto `ready`, or, with a delay, adds to `delayed` scored by when it's due.
 
@@ -398,7 +420,7 @@ def work(ctx, stop, wait_seconds=WAIT_SECONDS, stop_when_idle=False) -> int:
 
         outcome = run_job(ctx, job_id)
         # Acknowledge after running, never before: if this process dies mid-job, the
-        # message reappears after the visibility timeout and another worker finishes it.
+        # message reappears after the visibility timeout instead of being lost.
         ctx.queue.ack(job_id)
         handled += 1
         logger.info("job handled", extra={"job_id": job_id, "outcome": outcome})
@@ -430,7 +452,7 @@ The issues sync failed for a real reason: the machine this lesson was written on
 
 - **A Redis list with in-flight bookkeeping** (Atlas locally). Fast, already needed for caching (lesson 5.5), and small enough to read in full. The cost: the visibility timeout is Atlas's own code, and Redis keeps data in memory, so a Redis restart without persistence loses queued messages. Atlas covers that from the other side: the job rows are in Postgres, and lesson 5.2's scheduler re-sends jobs that never started.
 - **Amazon SQS**, AWS's managed queue. Visibility timeouts, delays and dead-letter queues are built in, it's durable, and there's nothing to run. It can't be run locally exactly; Atlas's small `JobQueue` protocol is what would let it swap one in later.
-- **Postgres only** (`SELECT ... FOR UPDATE SKIP LOCKED`). The jobs table *is* the queue; workers poll it. One fewer service, and job state and queue can't disagree. It costs database load and polling latency, and it's a fine choice for small systems. Atlas uses a separate queue because SQS is what the AWS part teaches.
+- **Postgres only** (`SELECT ... FOR UPDATE SKIP LOCKED`). The jobs table *is* the queue; workers poll it. One fewer service, and job state and queue can't disagree. It costs database load and polling latency, and it's a fine choice for small systems. Atlas uses a separate queue so that you meet one, and because Redis serves its cache and events, too (lessons 5.5 and 5.6). In Part 8, agent runs use Postgres as their queue.
 - **Celery, RQ, Dramatiq, arq.** Libraries that bundle a queue protocol, workers, retries and scheduling. They save code, and hide exactly the mechanisms this lesson is about. After this lesson you can read their documentation and know what each setting means; their defaults are not always at least once (Celery acknowledges *before* running a task unless `acks_late` is set).
 
 ## Common mistakes

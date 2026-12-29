@@ -54,7 +54,7 @@ No `error`, no `code`, no request id. Lesson 4.11's attack script crashed on exa
 
 | Kind | Whose fault | Status | What the client should do | Atlas codes |
 |---|---|---|---|---|
-| Invalid input | client | 422 | fix the request; `details` say where | `validation_error` |
+| Invalid input | client | 422 | fix the request; `details` say where | `validation_error`, `invalid_value` |
 | Not signed in | client | 401 | sign in or refresh the token | `unauthorized`, `wrong_credentials`, `invalid_refresh_token` |
 | Not allowed | client | 403 | nothing; ask an admin | `admins_only` |
 | Doesn't exist (for you) | client | 404 | stop asking | `issue_not_found`, `note_not_found`, `not_found` |
@@ -289,6 +289,29 @@ $ curl -s -X POST http://localhost:8000/auth/login -d 'username=ada@example.com&
 {"error":{"code":"wrong_credentials","message":"Incorrect email or password","request_id":"286817a86f7449948b81c10cae06b7e9"}}
 ```
 
+### Values the database can't hold
+
+Not every wrong value looks wrong to Pydantic. `99999999999999999999` is a perfectly good Python `int`, but an id column in Postgres ends at about two billion. A text may contain the character with number 0, which Postgres refuses to store or compare. Both got past validation, and the client got a 500 for its own mistake:
+
+```text
+sqlalchemy.exc.DataError: (psycopg.errors.NumericValueOutOfRange) integer out of range
+sqlalchemy.exc.DataError: (psycopg.DataError) PostgreSQL text fields cannot contain NUL (0x00) bytes
+```
+
+A limit on every field and every id in every route would work until somebody forgets one. The database always notices, and SQLAlchemy raises `DataError` for exactly this kind of problem. So one more handler does it for all routes:
+
+```python
+    @app.exception_handler(DataError)
+    async def impossible_value(request: Request, error: DataError) -> JSONResponse:
+        """A value Postgres can't hold, such as an id with twenty digits (lesson 4.14)."""
+        # Only the kind of error: its text can quote what the user wrote (lesson 7.11).
+        logger.warning("value refused by the database", extra={"reason": type(error.orig).__name__})
+        body = error_body("invalid_value", "A value in the request can't be stored", request)
+        return JSONResponse(body, status_code=422)
+```
+
+`test_values_the_database_cannot_hold_are_the_clients_mistake` sends four such values. This is a net, not a replacement for validation: it can't tell the client *which* field was wrong.
+
 The web UI shows `error.message` to people, and can now branch on `error.code` where it needs to.
 
 ## Trade-offs: error formats *(deep dive)*
@@ -361,4 +384,4 @@ The docs page and the OpenAPI document then show the error shape for those statu
 
 ## What changed in the project
 
-New `src/atlas/api/errors.py`; routes, dependencies and `idempotency.py` raise `ApiError` with specific codes; `app.py` handles Starlette's `HTTPException` and adds `X-Request-ID` to 500s; new `tests/test_api_errors.py`. Commit: `fix: Gave every error one shape and a stable code, including unknown routes and 500s`.
+New `src/atlas/api/errors.py`; routes, dependencies and `idempotency.py` raise `ApiError` with specific codes; `app.py` handles Starlette's `HTTPException` and SQLAlchemy's `DataError`, and adds `X-Request-ID` to 500s; new `tests/test_api_errors.py`. Commit: `fix: Gave every error one shape and a stable code, including unknown routes and 500s`.

@@ -278,7 +278,7 @@ for match in search(Path.home() / "code" / "ignite", "class Engine", limit=5):
     print(f"{match.path}:{match.line_number}: {match.line}")
 ```
 
-This is, line for line, the `search.py` in the course's reference code (`atlas/src/atlas/search.py`). Lesson 1.10 turns it into a real command.
+The course's reference code has the same function in `atlas/src/atlas/search.py`. The one difference: the test for skipped folders is a small function of its own there, `is_in_skipped_folder()`. Lesson 1.10 turns it into a real command.
 
 ## Common mistakes
 

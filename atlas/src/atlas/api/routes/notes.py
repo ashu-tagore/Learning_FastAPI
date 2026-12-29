@@ -32,9 +32,12 @@ def note_out(note: IssueNote, repo_full_name: str) -> NoteOut:
 
 
 async def get_own_note(session: SessionDep, note_id: int, user: User) -> IssueNote:
-    note = await session.get(IssueNote, note_id)
-    # Someone else's note gets the same 404 as a missing one: no hint that it exists.
-    if note is None or note.user_id != user.id:
+    # The owner is part of the query, so someone else's note gets the same 404 as a missing
+    # one: no hint that it exists.
+    note = await session.scalar(
+        select(IssueNote).where(IssueNote.id == note_id, IssueNote.user_id == user.id)
+    )
+    if note is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "note_not_found", f"Note {note_id} not found")
     return note
 
@@ -56,7 +59,7 @@ async def create_note(
     request: Request,
     idempotency_key: Annotated[str | None, Header(max_length=100)] = None,
 ) -> JSONResponse:
-    previous = await idempotency.replay(session, user, idempotency_key, request.url.path)
+    previous = await idempotency.replay(session, user, idempotency_key, request.url.path, body)
     if previous is not None:
         return previous
 
@@ -69,7 +72,7 @@ async def create_note(
     await session.refresh(note)
     payload = note_out(note, await repo_name(session, issue.repo_id)).model_dump(mode="json")
     idempotency.remember(
-        session, user, idempotency_key, request.url.path, status.HTTP_201_CREATED, payload
+        session, user, idempotency_key, request.url.path, body, status.HTTP_201_CREATED, payload
     )
     await session.commit()
     return JSONResponse(payload, status_code=status.HTTP_201_CREATED)

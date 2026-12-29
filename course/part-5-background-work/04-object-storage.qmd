@@ -39,7 +39,7 @@ Then there's handing the file to a user. Sending it through the API means an API
 
 **Object storage** keeps **objects** (any bytes, from a few bytes to terabytes) in **buckets** (named containers), each under a **key** (a name, like a file path). You can put an object, get it, delete it, list keys by prefix, and attach a little metadata. You can't change part of an object, rename it cheaply, or search inside it. In exchange it's practically unlimited, very durable, cheap per gigabyte, and reachable over HTTP from any machine.
 
-**S3** is Amazon's object storage, and its HTTP interface, the **S3 API**, has become a standard that many other products speak. Atlas uses **SeaweedFS**, an open-source server with an S3 API, locally and in CI, and real S3 on AWS (Part 7). The Python client is **boto3**, AWS's official SDK. Atlas's code doesn't know which one it's talking to, apart from one setting: the **endpoint URL** (where to send requests). Unset, boto3 talks to AWS.
+**S3** is Amazon's object storage, and its HTTP interface, the **S3 API**, has become a standard that many other products speak. Atlas uses **SeaweedFS**, an open-source server with an S3 API, locally and in CI. It would work with Amazon's own S3 in the same way. The Python client is **boto3**, AWS's official SDK. Atlas's code doesn't know which one it's talking to, apart from one setting: the **endpoint URL** (where to send requests). Unset, boto3 talks to AWS.
 
 Keys in S3 are flat strings: `snapshots/pytorch/ignite/0abb....tar.gz` isn't in a folder, the slashes are just characters. Listing "by prefix" (all keys starting with `snapshots/pytorch/ignite/`) gives the feel of folders.
 
@@ -113,7 +113,7 @@ Snapshots pile up: one per indexed commit. Atlas keeps the newest three per repo
       - atlas-objects:/data
 ```
 
-`weed mini` creates the bucket at startup and reads its admin credentials from the two variables; its log confirms it: `Added admin identity from AWS environment variables: name=admin-atlas, accessKey=atlas`. Atlas reads the same two variables, under the same names, because boto3 looks for them itself. That's deliberate: Atlas's settings gain `S3_ENDPOINT_URL`, `S3_REGION`, `SNAPSHOT_BUCKET` and `SNAPSHOTS_KEPT`, but no key. On AWS, the worker gets temporary credentials from its IAM role (lesson 7.3) and no key exists to configure or leak.
+`weed mini` creates the bucket at startup and reads its admin credentials from the two variables; its log confirms it: `Added admin identity from AWS environment variables: name=admin-atlas, accessKey=atlas`. Atlas reads the same two variables, under the same names, because boto3 looks for them itself. That's deliberate: Atlas's settings gain `S3_ENDPOINT_URL`, `S3_REGION`, `SNAPSHOT_BUCKET` and `SNAPSHOTS_KEPT`, but no key. On AWS, a program can even get temporary credentials from the machine it runs on, through a **role**, and then no key exists to configure or leak.
 
 In CI, SeaweedFS starts in a step with `docker run`, because GitHub Actions' `services` can't pass a command.
 
