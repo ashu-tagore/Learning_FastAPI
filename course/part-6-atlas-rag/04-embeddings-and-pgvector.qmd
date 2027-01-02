@@ -396,7 +396,10 @@ The docs were already done: they come first in chunk-id order, which is the orde
 
 ## Stretch
 
-Measure what "approximate" costs. In a session, run `SET enable_indexscan = off` and the vector query reads every row, giving the exact answer. For three questions, compare the top 10 with and without the index, and time both. Our run:
+Measure what "approximate" costs. In a session, run `SET enable_indexscan = off` and the vector query reads every row, giving the exact answer. For three questions, compare the top 10 with and without the index, and time both.
+
+::: {.callout-tip collapse="true" title="Solution: what 'approximate' costs"}
+Our run:
 
 ```text
 stop training when the validation loss stops imp same top 10: 10/10; hnsw 1.4 ms, exact 20.0 ms
@@ -405,6 +408,7 @@ save the model every few epochs                  same top 10: 10/10; hnsw 2.1 ms
 ```
 
 At 4631 chunks the index found exactly the right answers, about ten times faster. Both are fast enough here; the gap grows with the number of rows, because the exact scan grows with them and the index barely does.
+:::
 
 ## What changed in the project
 

@@ -583,6 +583,75 @@ ORDER BY n_dead_tup DESC;
 - Turn on `track_io_timing` (it measures time spent reading from disk; check its cost first with the `pg_test_timing` tool) and see how much of the old digest's 164 ms was spent waiting for the disk.
 - Nothing ever deletes notifications. Design a retention job that deletes those older than 90 days in batches of 10,000, and measure the dead tuples it leaves and how long autovacuum takes to clear them.
 
+::: {.callout-tip collapse="true" title="Solution: a BRIN index"}
+Add `ORDER BY created_at` to the seed script, so that the rows are stored in time order. We asked for one day, seven days ago:
+
+| Index on `created_at` | Size | Blocks read | Time |
+|---|---|---|---|
+| B-tree | 55 MB | 326 | 5.6 ms |
+| BRIN | 64 kB | 519 | 16.7 ms |
+| none | - | 108,949 | 605 ms |
+
+The BRIN index is 880 times smaller, and for this query almost as good. It can't say *where* a row is, only which ranges of 128 pages might hold it, so Postgres reads whole ranges and throws the rest away. `EXPLAIN` shows it:
+
+```text
+Rows Removed by Index Recheck: 13792
+Heap Blocks: lossy=512
+```
+
+Two things to notice. The B-tree itself went from 2,226 blocks in the lesson to 326 here, only because the rows of a day now lie next to each other. And the whole idea depends on that order. As soon as old rows are deleted and new ones fill the gaps, each range covers a longer time, and BRIN gets worse without anybody changing it. It fits tables that only grow, such as logs.
+
+Atlas keeps the B-tree. It deletes old notifications (lesson 7.11), and 55 MB isn't a problem.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: waiting for the disk"}
+First the price. `pg_test_timing` measures how long it takes to ask the clock, which happens twice for each block:
+
+```text
+Per loop time including overhead: 32.23 ns
+```
+
+32 nanoseconds is nothing, so it's safe to switch on here. On some virtual machines it takes a microsecond or more, and then it isn't.
+
+Then the old digest query without its index, twice. Once as it was, and once after we restarted Postgres and emptied the operating system's cache (`echo 3 > /proc/sys/vm/drop_caches`, as root):
+
+```text
+warm   Buffers: shared hit=15945 read=93004    I/O Timings: shared read=96.459    Execution Time: 604.663 ms
+cold   Buffers: shared hit=72    read=108877   I/O Timings: shared read=723.550   Execution Time: 922.653 ms
+```
+
+"Read" means only "not in Postgres's own memory". In the first run the operating system still had the file, and 93,004 blocks took 96 ms. In the second they came from the disk, and took 7.5 times as long. (The times are added up over three processes, so they can be larger than the waiting you notice.)
+
+So `read=93874` in the lesson didn't tell you whether the disk was busy. `track_io_timing` does.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: retention in batches"}
+The statement, run again until it deletes fewer than 10,000 rows, with a commit after each:
+
+```sql
+DELETE FROM notifications WHERE id IN (
+    SELECT id FROM notifications
+    WHERE created_at < now() - interval '90 days'
+    ORDER BY created_at LIMIT 10000
+);
+```
+
+Small batches keep each transaction short. Nobody waits long for a lock, and if the job is killed, only the last batch is lost. We deleted 5.5 million of 7.3 million rows:
+
+```text
+550 batches in 15.4 s, half of them under 28 ms, the slowest 165 ms
+
+seconds after   dead rows   table size
+  0             5,498,062   1845 MB     autovacuum is already working on the indexes
+ 55             2,609,814   1845 MB     its first round is over
+105                     0   1845 MB     its second round is over
+```
+
+Deleting was quick. Cleaning up took six times as long, in two rounds, because the first had started in the middle of the deletion and couldn't see what came after.
+
+And look at the last column. **The file didn't get smaller.** The space is free for new notifications, which is exactly what you want from a job that runs every day. Atlas got such a job in lesson 7.11: `atlas retention`.
+:::
+
 ## What changed in the project
 
 `compose.yml`: the database loads `pg_stat_statements` and ends sessions idle in a transaction for 15 minutes. `fit.py`: `atlas fit` commits after each issue, so no transaction is open during a model call. `models.py`: the `ix_notifications_created` index, and migration `0013_index_notifications_by_time`, which took the daily digest's count from 109,888 blocks to 2,226. Commits: `feat: Added query statistics, an idle-transaction timeout and an index for the daily digest`, `fix: Kept no transaction open while atlas fit waits for the model`.

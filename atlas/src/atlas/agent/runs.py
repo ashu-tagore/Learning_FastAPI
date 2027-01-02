@@ -142,15 +142,16 @@ def create_run(
     commit = commit or issue.repo.indexed_commit
     if commit is None:
         raise NotIndexed
-    labels = ", ".join(sorted(label.name for label in issue.labels)) or "none"
+    labels = sorted(label.name for label in issue.labels)
     body = issue.body[:BODY_CHARS].strip() or "(no description)"
-    text = quoted("issue", f"{issue.title}\nLabels: {labels}\n\n{body}")
+    text = quoted("issue", f"{issue.title}\nLabels: {', '.join(labels) or 'none'}\n\n{body}")
     task = f"Investigate issue #{issue.number}.\n\n{text}"
     run = AgentRun(
         user_id=user_id,
         repo_id=issue.repo_id,
         issue_number=issue.number,
         issue_title=issue.title,
+        issue_labels=labels,
         commit=commit,
         max_turns=limits.max_turns,
         token_budget=limits.token_budget,
@@ -190,6 +191,7 @@ def copy_run(session: Session, run_id: int, before_step: int) -> int:
         repo_id=old.repo_id,
         issue_number=old.issue_number,
         issue_title=old.issue_title,
+        issue_labels=old.issue_labels,
         commit=old.commit,
         max_turns=old.max_turns,
         token_budget=old.token_budget,

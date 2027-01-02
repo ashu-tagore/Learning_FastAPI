@@ -363,6 +363,60 @@ Did you notice that `uv run pytest` failed until you wrote the runbook? One more
 - Pick a runbook other than `BackupsFailing`, break that part of your system on purpose, and follow it word by word. Correct each place where you had to think.
 - Find a public postmortem of a large outage (many companies publish them). Which sentence in it could you have written about Atlas?
 
+::: {.callout-tip collapse="true" title="Solution: one message for three alerts"}
+Lesson 7.8's last stretch solution has the configuration. Two lines in it do the grouping:
+
+```yaml
+route:
+  group_by: [severity]
+  group_wait: 30s
+```
+
+All alerts with the same severity go into one message, and Alertmanager waits 30 seconds for more before it sends the first. I stopped the API and sent two more alerts by hand, as if the database had taken several things down with it. My script got **one** message:
+
+```text
+firing: 3 alerts: ApiDown, AnswersFailing, RequestsFailing
+```
+
+A fourth alert, `DiskFilling`, is only a ticket. It never reached the pager, because the route picks `severity="page"`.
+
+For email, replace `webhook_configs` by `email_configs`, with the address and your mail server. Keep the password out of the file (`auth_password_file`). Chat services have their own sections in Alertmanager's documentation.
+
+Don't group everything into one message for good. Alerts that are still firing are repeated after `repeat_interval`, and four hours is a good start: short enough not to be forgotten, and long enough not to be switched off.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: following ReplicaNotFollowing"}
+I switched the replica off and let the main database write until it had thrown away what the replica still needed. (For that, I lowered `max_slot_wal_keep_size` from 2 GB to 16 MB.) Then, word by word:
+
+1. `docker compose ps -a db-replica` says `Exited (0)`. The log ends with "database system is shut down". Clear.
+2. It's stopped, so start it. After seven seconds, the status is `Up (healthy)`. Done, one would think. **Here I had to think.** The log says otherwise, every five seconds:
+
+   ```text
+   FATAL:  could not receive data from WAL stream: ERROR:  requested WAL segment
+   00000001000000010000009E has already been removed
+   ```
+
+   The health check asks whether the replica answers, and it does: with old data.
+3. The message is the one the runbook names. It said "has to be copied again (lesson 7.5)". **Here I had to think again:** nobody looks for the right paragraph in a lesson at three in the morning. And which volume is the right one?
+
+These two commands repaired it, and after a few seconds the log said `started streaming WAL`:
+
+```bash
+docker compose rm --stop --force db-replica && docker volume rm atlas_atlas-replica
+docker compose --profile app up -d db-replica
+```
+
+They're in `runbooks.md` now, together with the warning about "healthy". Before you remove a volume, read its name aloud. `atlas_atlas-db` is the original.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: a sentence that could be ours"}
+In January 2017, GitLab lost about six hours of its users' changes, and published [a long and honest report](https://about.gitlab.com/blog/postmortem-of-database-outage-of-january-31/). An engineer wanted to empty the data folder of the *second* database server, to copy it again. The command ran on the *first* one.
+
+We could have written that sentence. The solution above removes a volume, and the names of the right one and the wrong one differ in one word.
+
+Look at what the report doesn't do: it doesn't stop at "be more careful". Among the measures are archiving the WAL all the time, and **testing the restore automatically**. Atlas has both since lesson 7.6, and the drill in CI is there for the day on which somebody types the wrong name.
+:::
+
 ## What changed in the project
 
 New `monitoring/runbooks.md`, with `tests/test_runbooks.py`, and the first postmortem in `docs/postmortems/`. `monitoring/alerts.yml`: a severity on every alert, a new `DiskFilling`, and a `BackupsFailing` that says what comes next. A `disk-exporter` service. `postgres/backup.sh` keeps space for the archive. Commit: `feat: Added runbooks, a disk space alert and a first postmortem`.

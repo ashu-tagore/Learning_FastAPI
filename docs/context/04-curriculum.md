@@ -1,6 +1,6 @@
 # 04. Curriculum
 
-109 lessons in 11 parts (0 to 10). Each part ends at a **checkpoint**: a git tag where the reference implementation works and its tests pass. "Builds" says what the lesson adds to the project.
+109 lessons in 11 parts (0 to 10). Each part ends at a **checkpoint**: a commit where the reference implementation works and its tests pass. The part's last lesson links to it. "Builds" says what the lesson adds to the project.
 
 Lesson ids are `P.N` (part, number). Lesson files live at `course/part-P-<slug>/NN-<slug>.qmd`.
 
@@ -68,7 +68,7 @@ Parts 1 to 8 and Part 10 end with a **Review and practice** lesson: mixed exerci
 
 ## Part 4: Building APIs with FastAPI (20)
 
-This part absorbs the original 17-chapter FastAPI tutorial (tag `posts-api-v1`), retargeted from "posts" to Atlas's resources. Its depth pass (decision D22, `docs/context/08-depth-pass.md`) makes lessons failure-first and test-first from 4.5, and adds "Attack it" sections to the security lessons.
+This part absorbs the original 17-chapter FastAPI tutorial ([as it was](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/e5b9f60)), retargeted from "posts" to Atlas's resources. Its depth pass (decision D22, `docs/context/08-depth-pass.md`) makes lessons failure-first and test-first from 4.5, and adds "Attack it" sections to the security lessons.
 
 | Id | Lesson | Builds |
 |---|---|---|
@@ -206,6 +206,6 @@ An advanced part, for after the main course. Part 8 built the agent and a test f
 6. A quiz (3 questions with explanations)
 7. A guided exercise with a hidden solution
 8. A stretch challenge with a hidden solution
-9. "What changed in the project" (files touched, link to the diff between checkpoints)
+9. "What changed in the project" (files touched, and in a part's last lesson, links to the checkpoint and to the changes since the one before)
 
 Review and practice lessons use their own template. Both templates are in [06-conventions.md](06-conventions.md).

@@ -84,7 +84,7 @@ Same steps as AnswersFailing. It can wait until morning if answers work.
 
 1. `docker compose ps -a db-replica` and `docker compose logs --tail 20 db-replica`.
 2. Stopped: `docker compose --profile app up -d db-replica`. It catches up by itself.
-3. The log says `requested WAL segment ... has already been removed`: it was away too long and has to be copied again (lesson 7.5). To take it out of use meanwhile, stop it. The API reads from the main database.
+3. The log says `requested WAL segment ... has already been removed`: it was away too long and has to be copied again. Its status is `healthy` all the same. Remove the old copy, and only that, with `docker compose rm --stop --force db-replica` and `docker volume rm atlas_atlas-replica`, then step 2. It makes a new one. To take it out of use meanwhile, stop it. The API reads from the main database.
 
 ## BackupsFailing
 

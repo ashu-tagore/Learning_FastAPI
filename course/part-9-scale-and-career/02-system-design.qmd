@@ -346,6 +346,87 @@ One thing got worse. The alert on `up == 0` needs a target that doesn't answer. 
 - Write a design document of one page for a feature you'd like in Atlas. At least two alternatives, at least one assumption, and a number that says when to act. Give it to somebody, and ask only one question: "What is wrong with this?"
 - Send 50 equal hybrid searches at the same moment, with an empty cache. How often is the model asked? This is called a *cache stampede*. How would you let one request do the work while 49 wait?
 
+::: {.callout-tip collapse="true" title="Solution: a ring of servers"}
+```python
+import hashlib
+from bisect import bisect
+from collections import Counter
+
+
+def place(text: str) -> int:
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8])
+
+
+def make_ring(servers: list[str], points: int) -> list[tuple[int, str]]:
+    return sorted((place(f"{server}-point-{n}"), server) for server in servers for n in range(points))
+
+
+def server_for(ring: list[tuple[int, str]], key: str) -> str:
+    # Past the last point, the ring starts again at the first.
+    return ring[bisect(ring, (place(key), "")) % len(ring)][1]
+
+
+repos = [f"owner/repo-{n}" for n in range(10_000)]
+four = [f"server-{n}" for n in range(1, 5)]
+five = [*four, "server-5"]
+
+moved = sum(place(repo) % 4 != place(repo) % 5 for repo in repos)
+print(f"modulo: {moved / len(repos):.0%} move")
+for points in (1, 100):
+    before, after = make_ring(four, points), make_ring(five, points)
+    moved = sum(server_for(before, repo) != server_for(after, repo) for repo in repos)
+    sizes = Counter(server_for(after, repo) for repo in repos)
+    print(f"ring, {points} points: {moved / len(repos):.0%} move; sizes {sorted(sizes.values())}")
+```
+
+With 10,000 repositories, going from four servers to five:
+
+| How a repository finds its server | Have to move | Sizes of the five servers |
+|---|---|---|
+| `hash % number of servers` | 81% | about equal |
+| Ring, 1 point each | 4% | 388, 586, 1,271, 1,692, 6,063 |
+| Ring, 100 points each | 18% | 1,812, 1,887, 2,074, 2,082, 2,145 |
+
+With one point, the gaps between the points are a matter of luck, and one server gets more than half of everything. That only 4% moved is no success: the new server landed in a small gap and hardly helps. With 100 points, each server owns many small pieces, and their sum is close to a fair share. The ideal is 20% that move, exactly what the fifth server should get.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: judge your own design document"}
+There's no model answer here, but you can check yours:
+
+- **Does the first paragraph name a problem**, and not a technology? "People wait 20 seconds for the first word" is one. "We need Kafka" isn't.
+- **Is one of the alternatives "do nothing"?** What does it cost to wait for half a year?
+- **Would somebody choose the alternative you rejected?** If nobody would, it's only there to make your choice look good.
+- **Can the assumption turn out to be wrong**, and would you notice? "We'll grow" can't. "Fewer than 50 repositories until the summer" can.
+- **Is the number that says when to act already measured?** If no dashboard shows it, nobody will act on it.
+
+And the answer to your one question: if all you hear is "looks good", ask somebody who would have to run it at night.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: one works while 49 wait"}
+Of 50 equal searches, 36 asked the model, and the guard refused the other 14, which fell back to keywords. All 50 were answered after 1.77 seconds. The cache didn't help, because it was still empty for all of them.
+
+The first one starts a task, and the others wait for the same task:
+
+```python
+questions_running: dict[str, asyncio.Task[list[list[float]]]] = {}
+
+
+async def embed_once(guard: Guard, embedder: Embedder, question: str) -> list[float]:
+    """Everybody who asks the same question at the same time waits for one call."""
+    task = questions_running.get(question)
+    if task is None:
+        task = asyncio.create_task(guard.run(embedder.embed, [question], "query"))
+        questions_running[question] = task
+        task.add_done_callback(lambda _: questions_running.pop(question))
+    # A visitor who leaves must not cancel the call for the others.
+    return (await asyncio.shield(task))[0]
+```
+
+Now there was **one** call for 50 answers, none of them fell back to keywords, and it took 0.59 seconds.
+
+There's no lock, and none is needed: between `get` and the line that stores the task there is no `await`, so nothing else in this process can run. With four processes you get up to four calls. That's good enough, and much simpler than a lock in Redis that somebody has to release when its owner dies.
+:::
+
 ## What changed in the project
 
 New `balancer.conf`, and the services `api-scaled` and `balancer` under the profile `scale`; `LOADTEST_TARGET` for the load test; CI sends visitors through the balancer too. `storage.py`: semantic search goes on until it has enough chunks of the right repository, whatever pgvector's default is. New `docs/design/0001-a-thousand-projects.md`. Commit: `feat: Added a load balancer for several API processes, and a first design document`.

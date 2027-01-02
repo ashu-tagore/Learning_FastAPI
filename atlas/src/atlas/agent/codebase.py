@@ -89,6 +89,23 @@ class ProjectFiles:
             # A folder has no content.
             return found.read().decode(errors="replace") if found is not None else None
 
+    def missing(self, pieces: list[str], also_in: str = "") -> list[str]:
+        """The pieces of code that are in no file of the project, nor in this text. Spaces and
+        line breaks don't matter."""
+        wanted = {piece: "".join(piece.split()) for piece in pieces}
+        seen = "".join(also_in.split())
+        wanted = {piece: code for piece, code in wanted.items() if code not in seen}
+        if not wanted:
+            return []
+        with tarfile.open(fileobj=io.BytesIO(self.archive), mode="r:gz") as files:
+            for member in files:
+                found = files.extractfile(member)
+                if found is None:
+                    continue
+                text = "".join(found.read().decode(errors="replace").split())
+                wanted = {piece: code for piece, code in wanted.items() if code not in text}
+        return list(wanted)
+
     def test_files(self) -> dict[str, str]:
         """Every test file with its text, read in one pass: opening the archive is the slow part."""
         texts = {}

@@ -150,4 +150,4 @@ You're ready for Part 4 when you can, **without notes**:
 
 ## What changed in the project
 
-`atlas` stores repositories, documents, chunks and issues in Postgres; `atlas find` searches with ranking; `atlas issue-stats` summarises issues. **Checkpoint 3 is complete.** Commit, push, and compare with the reference at tag `checkpoint-03`. Next, Part 4: putting a web API in front of all of this with FastAPI.
+`atlas` stores repositories, documents, chunks and issues in Postgres; `atlas find` searches with ranking; `atlas issue-stats` summarises issues. **Checkpoint 3 is complete.** Commit, push, and compare with [the reference at checkpoint 3](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/17c25b5/atlas), or see [everything that changed since checkpoint 2](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/2bbfe3b...17c25b5). Next, Part 4: putting a web API in front of all of this with FastAPI.

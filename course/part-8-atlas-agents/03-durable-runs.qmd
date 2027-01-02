@@ -151,7 +151,7 @@ return changed is not None
 
 `claim_run` takes the oldest waiting run, or one whose lease is over, with `FOR UPDATE SKIP LOCKED`: a second worker doesn't wait for the first one's choice, it takes the next. **Postgres is the queue here**, not Redis. Runs are few and long, the row has to exist anyway, and asking every two seconds costs nothing. Jobs stay in Redis.
 
-What comes next is a property of the loaded run:
+What comes next can be worked out from the loaded run, so it's a property (lesson 1.8):
 
 ```python
 @property
@@ -246,6 +246,14 @@ done, 2 turns, 1353 tokens, 19.0 s of working time
 Steps 1 and 2 weren't repeated. Why ten minutes? The lease has to be longer than the slowest step, and a model may take five. A worker that is stopped politely (SIGTERM, as in a deploy) doesn't make anyone wait: it hands the run over at once.
 
 The answer itself was poor. The small model named the right file, `ignite/metrics/rec_sys/hitrate.py`, and then wrote that it's "unclear why the crash occurs", after one search and without reading the file. Durable isn't clever. Better questions (8.5), running code (8.6) and measuring (8.9) are for that.
+
+## Trade-offs *(deep dive)*
+
+**An agent service by a model's provider.** Then the loop isn't yours to keep alive. But it works with that provider's models only, and Atlas has to run with a free local one. You also couldn't look at the loop, and that's what this part is about.
+
+**Postgres as the queue.** Workers ask every two seconds if there's something to do. That's fine for a few long runs. For thousands of short jobs a second, the asking and the locked rows would become the work, and the Redis queue from lesson 5.1 is the better tool.
+
+**Steps that never change.** The table only grows, and a mistake in a step stays there. What you get for it: any run can be replayed, compared and audited later. Part 10 lives on that.
 
 ## Common mistakes
 

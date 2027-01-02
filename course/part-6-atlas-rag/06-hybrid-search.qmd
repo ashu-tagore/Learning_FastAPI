@@ -346,7 +346,10 @@ With `[[1, 2, 3], [3, 1]]` and weights `[1.0, 0.0]` the result is `[(1, 0.01639.
 
 ## Stretch
 
-Test the deep-dive claim about fusion by score. Write `min_max_fusion(rankings)` that scales each list's scores to 0..1 (`(score - lowest) / (highest - lowest)`) and adds them, then run the ten questions through both fusions with the same candidates. Our run:
+Test the deep-dive claim about fusion by score. Write `min_max_fusion(rankings)` that scales each list's scores to 0..1 (`(score - lowest) / (highest - lowest)`) and adds them, then run the ten questions through both fusions with the same candidates.
+
+::: {.callout-tip collapse="true" title="Solution: fusion by score"}
+Our run:
 
 ```text
 save the model every few epochs                           #1       #2
@@ -363,6 +366,7 @@ found in the top 5                                       8/10     8/10
 ```
 
 (RRF first, min-max second.) A tie: each wins one question by a place. On ten questions, that is no evidence either way, which is the point. RRF stays in Atlas because it needs no scores at all and has no scale to get wrong when a model or ranking function changes; whether score fusion is better for Atlas is a question for lesson 6.8's larger evaluation set.
+:::
 
 ## What changed in the project
 

@@ -209,7 +209,7 @@ The first run on GitHub, for this lesson's pull request (timestamps from the job
 02:29:35  Cache saved with key: ollama-qwen3:1.7b-nomic-embed-text
 ```
 
-The same 4,631 chunks and the same retrieval scores as on the authoring machine: the pinned commit and the same embedding model make retrieval reproducible across machines. Embedding took 33 minutes, answering and judging 25; the whole job just under an hour. The models (1.55 GB with Ollama's files) were downloaded once and cached for later runs. `correctly_refused` was 0.6, the lowest of any run: since the three everyday questions never reach a model, the two answered must be Kubernetes and Core ML. The threshold held, for the reason explained under "Variation and thresholds" below.
+The same 4,631 chunks and the same retrieval scores as on the authoring machine. (Almost reproducible, that is: the next section shows how much it moves.) Embedding took 33 minutes, answering and judging 25; the whole job just under an hour. The models (1.55 GB with Ollama's files) were downloaded once and cached for later runs. `correctly_refused` was 0.6, the lowest of any run: since the three everyday questions never reach a model, the two answered must be Kubernetes and Core ML. The threshold held, for the reason explained under "Variation and thresholds" below.
 
 ## What the measurements found
 
@@ -352,6 +352,32 @@ The thresholds, in `evals/thresholds.json`, sit below the worst of the three run
 
 All three runs pass them. Retrieval's margin is one case (0.64 to 0.60), because retrieval doesn't vary: a drop there is always a real change. `correctly_refused` is set at 0.6, three of the five questions to decline: exactly the three everyday ones, which the similarity gate declines without asking a model, so they're declined in every run. The threshold can't fail because a model had a bad day, only because the gate broke; whether the model also declines Kubernetes and Core ML is reported, not gated. `answers.supported` has no threshold, for the reasons above.
 
+### Keeping the scores
+
+A threshold answers one question: is it bad *today*? It can't see a slow slide, one point a month, that stays above the line all the time. For that you need the scores of every run next to each other. The report in the artifact doesn't help, because GitHub deletes artifacts after 90 days.
+
+So after each evaluation of `main`, a second job adds one row to a file, `history.csv`, on a branch of its own called `eval-history`. GitHub shows a CSV file as a table: [see ours](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/blob/eval-history/history.csv). Three decisions are behind it:
+
+- **Why not on `main`?** Then a robot would commit to the branch that everybody builds on, and each commit could start the next evaluation.
+- **Why a second job?** It needs permission to write to the repository. The first job runs downloaded packages and a model, so it shouldn't have that. The second runs one script, `evals/keep_scores.py`, which uses only the standard library.
+- **What if two runs finish together?** Both read the file, both add a row, and the second push is refused, because the branch has moved on. The script then starts again from the new state. You know this pattern from lesson 3.7: read, change, and write only if nobody was faster.
+
+We added this late and filled in the first 30 rows from old job logs. Six of them, all from one afternoon:
+
+```text
+finished_at       commit   recall_at_5  cites_expected
+2026-12-26 15:08  76710b1  0.68         0.6
+2026-12-26 15:12  bf46718  0.64         0.52
+2026-12-26 15:16  aa7764a  0.64         0.56
+2026-12-26 15:25  a29ef2e  0.64         0.56
+2026-12-26 15:37  d241dba  0.64         0.56
+2026-12-26 15:52  4033678  0.68         0.64
+```
+
+Look at the first column of scores. Retrieval uses no sampling, so it should give the same number every time. It doesn't. Over all 30 runs, `recall_at_5` was 0.68 thirteen times and 0.64 seventeen times, back and forth. 0.04 is exactly one of the 25 questions: a file that sits on the border between place 5 and 6. Our best guess is that GitHub's runners have different processors, which round the numbers in a vector slightly differently. We haven't proved it.
+
+What you can take from the table without any guess: **a change of 0.04 in one run means nothing here.** If you had seen only the runs at 15:08 and 15:12, you'd have searched for the commit that "broke" retrieval.
+
 ## Trade-offs *(deep dive)*
 
 **How many cases.** With 25 answerable cases, one case is 4 percentage points: a change that moves `cites_expected` from 0.48 to 0.52 might be one lucky answer. Hundreds of cases make small differences meaningful, at the cost of writing and checking them, and of longer runs.
@@ -362,7 +388,7 @@ All three runs pass them. Retrieval's margin is one case (0.64 to 0.60), because
 
 **Strict expected files.** Many "misses" cited examples rather than the library: `examples/mnist/mnist_with_tensorboard_logger.py` for the TensorBoard question, a reasonable answer. Accepting more files per case would raise the score; it would also make it easier to pass by citing anything nearby. The strictness is a choice; write it down and keep it fixed.
 
-**Evaluation data in the database.** The architecture once planned `eval_cases` and `eval_results` tables. Cases and grades are files instead, reviewed in pull requests like code, and each run's report is a CI artifact (decision D30).
+**Evaluation data in the database.** The architecture once planned `eval_cases` and `eval_results` tables. Cases and grades are files instead, reviewed in pull requests like code, each run's report is a CI artifact, and the scores of `main` are rows in a CSV file (decisions D30 and D66).
 
 ## Common mistakes
 
@@ -445,7 +471,10 @@ answers.correctly_refused: 1.0 -> 0.8 (-0.200)
 
 ## Stretch
 
-Use the retrieval part of the evaluation, which takes seconds, to test a choice from lesson 6.6: reciprocal rank fusion's constant `k = 60`. Replace `storage.reciprocal_rank_fusion` with `functools.partial(original, k=k)` (search looks the function up each time it runs, so the replacement takes effect) and score hybrid retrieval for several values:
+Use the retrieval part of the evaluation, which takes seconds, to test a choice from lesson 6.6: reciprocal rank fusion's constant `k = 60`. Replace `storage.reciprocal_rank_fusion` with `functools.partial(original, k=k)` (search looks the function up each time it runs, so the replacement takes effect), score hybrid retrieval for values from 1 to 1,000, and decide whether 60 was a good choice.
+
+::: {.callout-tip collapse="true" title="Solution: does k matter?"}
+For several values:
 
 ```text
 k=1     {'recall_at_5': 0.64, 'recall_at_10': 0.68, 'mrr': 0.436}
@@ -457,7 +486,8 @@ k=1000  {'recall_at_5': 0.64, 'recall_at_10': 0.72, 'mrr': 0.442}
 ```
 
 From 30 up, nothing changes; very small values cost a little. The paper's 60 is safely on the flat part, and there's nothing to tune here: a result worth having, because it means time is better spent elsewhere (the 36% of questions retrieval misses). Being able to answer "does this setting matter?" in seconds is the point of having the evaluation.
+:::
 
 ## What changed in the project
 
-`atlas/evals.py` (`load_cases`, `retrieval_scores`, `evaluate_retrieval`, `judge_answer`, `answer_case`, `answer_scores`, `run_eval`, `below_thresholds`, `judge_agreement`); `atlas eval`; `evals/ignite.jsonl` (30 cases), `evals/hand_grades.jsonl` (10 graded answers), `evals/thresholds.json`; `.github/workflows/evals.yml`; the citation rule without an example sentence; `tests/test_evals.py`. Decision D30. Commits: `feat: Added the evaluation runner, the Ignite cases and the evals workflow`, `fix: Kept the citation rule's example from leaking into answers, and added hand grades for the judge`.
+`atlas/evals.py` (`load_cases`, `retrieval_scores`, `evaluate_retrieval`, `judge_answer`, `answer_case`, `answer_scores`, `run_eval`, `below_thresholds`, `judge_agreement`); `atlas eval`; `evals/ignite.jsonl` (30 cases), `evals/hand_grades.jsonl` (10 graded answers), `evals/thresholds.json`; `.github/workflows/evals.yml`, `evals/keep_scores.py` and the branch `eval-history`; the citation rule without an example sentence; `tests/test_evals.py`. Decision D30. Commits: `feat: Added the evaluation runner, the Ignite cases and the evals workflow`, `fix: Kept the citation rule's example from leaking into answers, and added hand grades for the judge`.

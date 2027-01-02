@@ -179,4 +179,4 @@ If two or more are shaky, redo the exercises from those lessons before moving on
 
 ## What changed in the project
 
-`atlas` now has two commands, `search` and `stats`, with tests. **Checkpoint 1 is complete.** Commit, push, and compare with the reference at tag `checkpoint-01`. Next, Part 2: what actually happens when one computer talks to another, and fetching real issues from GitHub.
+`atlas` now has two commands, `search` and `stats`, with tests. **Checkpoint 1 is complete.** Commit, push, and compare with [the reference at checkpoint 1](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/245b3c9/atlas). Next, Part 2: what actually happens when one computer talks to another, and fetching real issues from GitHub.

@@ -428,6 +428,73 @@ Starting from the slot is what keeps the row there: a slot exists whether or not
 - Read-your-own-writes *with* a replica: after a write, keep `pg_current_wal_lsn()` for that user in Redis, and use the replica only once its `pg_last_wal_replay_lsn()` has passed it. Which routes could then move?
 - Stop `db`, then run `SELECT pg_promote()` on the replica and write to it. Now start `db` again. You have two servers that both believe they are the primary. What would you need, before a real failover, to make that impossible? (Afterwards, start over: remove both containers and the `atlas-replica` volume, drop the slot, and copy again.)
 
+::: {.callout-tip collapse="true" title="Solution: how late is too late"}
+`pg_last_xact_replay_timestamp()` is the time of the last *change* the replica has replayed. If nobody writes, it stands still, and the "delay" grows with the clock:
+
+```text
+after     now() - last replayed   received = replayed
+  0 s     0:00:00.0                true
+ 15 s     0:00:15.0                true
+ 30 s     0:00:30.0                true
+ 55 s     0:00:55.0                true
+```
+
+After five quiet seconds, the check would send every search to the primary, although the replica has everything. At night it would be useless all the time.
+
+The second column is the repair. If the replica has replayed all it has received, it isn't late:
+
+```sql
+SELECT CASE
+    WHEN pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() THEN interval '0'
+    ELSE now() - pg_last_xact_replay_timestamp()
+END;
+```
+
+One hole is left. A replica whose *connection* is broken also has replayed all it received. So look at `pg_stat_wal_receiver` too: no row there means that it isn't following at all. Atlas has an alert for that, `ReplicaNotFollowing` (lesson 7.8).
+:::
+
+::: {.callout-tip collapse="true" title="Solution: read your own writes from a replica"}
+After the write, ask the primary how far its log is, and keep the answer for that user. Before a read, ask the replica whether it has got that far:
+
+```python
+mark = primary.execute("SELECT pg_current_wal_lsn()").fetchone()[0]
+...
+caught_up = replica.execute(
+    "SELECT pg_last_wal_replay_lsn() >= %s::pg_lsn", (mark,)
+).fetchone()[0]
+```
+
+A thousand times, each time a write and at once a read:
+
+```text
+without the check: 453 reads missed the row just written
+with the check:    0 missed; 73 reads had to go to the primary
+```
+
+Fewer went to the primary than missed before, because the check itself takes a moment, and the replica uses that moment. It was never more than 1.6 ms behind here.
+
+Now everything that shows a user's *own* data could move: `GET /issues/{id}/notes`, the saved issues, `/users/me/fits`. In return, each write costs one more query and a write to Redis, and each read a look into Redis and a question to the replica. For Atlas's small queries that's more work than the query itself. It pays off when the reads are heavy and the primary is full.
+
+Ask for the mark *after* the commit. Before it, your change isn't in the log yet, and the check says yes too early.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: two primaries"}
+```text
+db:          in recovery: f   rows: "from db"
+db-replica:  in recovery: f   rows: "written on the new primary", "from db-replica"
+```
+
+Both answer, both accept writes, and neither knows of the other. This is called a **split brain**. From now on they hold different truths, and no tool can merge them for you: both may have given the number 4711 to different notes.
+
+To make it impossible, you need three things:
+
+- **One place that decides** who is the primary, which can't itself be split. Usually that's a small group of at least three servers that vote, such as etcd. Two aren't enough: if they lose each other, each of them is alone with its opinion.
+- **Certainty that the old one is off** before the new one starts. This is called **fencing**: cut its power or its network, or let it stop by itself when it loses contact with the group. "It doesn't answer" isn't certainty. Lesson 9.1 shows a worker that didn't answer and came back.
+- **One address** for the applications that always leads to the current primary.
+
+Tools such as Patroni do all three, and hosted databases have it built in. That's a good reason to let somebody else run it. To use the old primary again, don't just start it: `pg_rewind` or a new copy turns it into a replica of the new one.
+:::
+
 ## What changed in the project
 
 `compose.yml`: a `db-replica` service (profiles `replica` and `app`), and `db` accepts replication and limits kept WAL. New `postgres/` folder: `pg_hba.conf` and `start-replica.sh`. `config.py`: `REPLICA_DATABASE_URL`, optional. `deps.py`: `get_replica_session`, which falls back to the main database; `GET /search` and `GET /issues` use it. `timeouts.py`: `REPLICA_LIMITS`, and `is_worth_retrying` (was `hit_time_limit`) also covers queries cancelled by replication. The suite has 282 tests. Commit: `feat: Added a read replica for search and the issue list`.

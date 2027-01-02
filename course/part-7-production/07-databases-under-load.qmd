@@ -417,6 +417,70 @@ Two deploys. The lesson: check first whether a constant default is enough. It of
 - Break transaction mode on purpose: through port 6432, open two connections with `psql`, run `SET statement_timeout = '1ms'` in one, and queries in the other. Make the damage visible, then explain why Atlas is safe from it.
 - Extend `blocking_indexes` to a second rule: `SET NOT NULL` on an existing table, unless the same SQL validated a constraint for it. What does the test need to know that the SQL alone doesn't say?
 
+::: {.callout-tip collapse="true" title="Solution: how large should the pool be?"}
+In `/issues`, nothing changes at all. Two rounds with 160 clients:
+
+```text
+default_pool_size     2      5      20     60
+answered in 10 s    2445   2589   2486   2409
+                    2432   2629   2399   2439
+```
+
+Is the pooler useless, then? No: Postgres isn't what's busy. One API process works on one core, and that core is full of Python (lesson 7.12 looks inside). It also never has more than 15 connections open itself, so 20 or 60 can't make a difference.
+
+To see the database's own limit, leave the API out. `pgbench` comes with Postgres and sends one query from 160 connections through the pooler:
+
+```text
+default_pool_size     2        5        20       60
+queries per second  20,668   37,123   49,240   43,809
+```
+
+Now it has a shape. From 2 to 5 it almost doubles, from 5 to 20 there's a third more, and 60 is *slower*. Our machine has 4 cores. More connections than that help a little, because some of them wait for something at any time. Beyond that, they only take turns.
+
+Start with two to four times the number of cores, and measure. And before you tune a part, make sure it's the one that's full.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: breaking transaction mode"}
+`psql` in two terminals works. A script shows it more clearly:
+
+```python
+careless = psycopg.connect(POOLER, autocommit=True)
+careless.execute("SET statement_timeout = '1ms'")
+stranger = psycopg.connect(POOLER, autocommit=True)
+print("stranger's limit:", stranger.execute("SHOW statement_timeout").fetchone()[0])
+```
+
+```text
+stranger's limit: 1ms
+stranger: canceling statement due to statement timeout
+after the careless one has left: 1ms
+```
+
+The stranger never asked for that limit, and got it. They were lent the same connection to Postgres, with everything the previous client had set. It stays even after the careless client has gone. With `SET ROLE` or a search path in place of a timeout, the stranger would see the wrong data.
+
+Atlas is safe because it sets nothing that outlives a transaction. Search uses `SET LOCAL`, which ends with the transaction. The limits are set by PgBouncer itself when it opens a connection, so they're the same for everyone. Run `RECONNECT` in PgBouncer's console to get rid of the damage.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: a rule for `SET NOT NULL`"}
+```python
+def blocking_not_null(sql: str) -> list[str]:
+    """Statements that read a whole table under the strongest lock to look for NULLs."""
+    new_tables = set(re.findall(r"CREATE TABLE (\w+)", sql))
+    checks = re.findall(r"ADD CONSTRAINT (\w+) CHECK \((\w+) IS NOT NULL\) NOT VALID", sql)
+    proven = {column for name, column in checks if f"VALIDATE CONSTRAINT {name}" in sql}
+    found = re.findall(r"(ALTER TABLE (\w+) ALTER COLUMN (\w+) SET NOT NULL)", sql)
+    return [
+        statement
+        for statement, table, column in found
+        if table not in new_tables and column not in proven
+    ]
+```
+
+Test four cases: an existing table (refused), a new table (fine), a validated constraint (fine), and a constraint that was added and never validated (refused). Atlas's migrations pass.
+
+What doesn't the SQL say? **How large the table is**, and that decides everything. On `digests` with 2,000 rows, a plain `SET NOT NULL` takes less than a millisecond, and the rule still complains. It also can't know whether the constraint was validated by an *earlier* migration that isn't in this text, or in which transaction a statement runs. A rule like this is a smoke detector: it may ring when somebody makes toast. So leave a way to say "I've checked this one", for example a list of exceptions with a reason for each.
+:::
+
 ## What changed in the project
 
 `compose.yml`: a `pgbouncer` service (profiles `pooler` and `app`), which the `api` service connects through. `postgres/`: `pgbouncer.ini` and `pgbouncer-users.txt`. `storage.py`: a sync asks for the savers of changed issues only. `models.py` and migration `0014_index_saved_issues_by_issue`: an index on `saved_issues.issue_id`, built concurrently. `migrations/env.py`: one transaction per migration. New `tests/test_schema_changes.py`. The suite has 288 tests. Commit: `feat: Added a connection pooler and schema changes that don't block`.

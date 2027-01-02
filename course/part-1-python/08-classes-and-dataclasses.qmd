@@ -96,6 +96,31 @@ error: cannot assign to field 'line_number'
 - Two dataclass objects with equal fields are `==`, which makes them easy to test (lesson 1.11).
 - `Path` is the standard library's type for file paths. It's the star of lesson 1.9; here it's just "a path".
 
+### A value that is worked out: `@property`
+
+Some facts about a record follow from its fields. A **property** is a method that you read like a field, without parentheses:
+
+```python
+@dataclass(frozen=True)
+class Place:
+    path: str
+    start_line: int
+    end_line: int
+
+    @property
+    def length(self) -> int:
+        return self.end_line - self.start_line + 1
+
+
+place = Place("ignite/engine/engine.py", 441, 480)
+print(place.length)
+```
+```text
+40
+```
+
+Why not a third field, `length`? Because then somebody could create a place whose length doesn't fit its lines. What can be worked out shouldn't be stored twice. Keep properties quick: a reader of `place.length` doesn't expect it to open a file.
+
 Use a plain class when the object has meaningful behaviour and changing state (like `Counter`). Use a dataclass when it's mostly named data (like `Match`).
 
 ## Composition over inheritance

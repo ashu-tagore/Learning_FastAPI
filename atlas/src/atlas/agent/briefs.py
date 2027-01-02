@@ -2,7 +2,8 @@
 
 The model fills in a form. What can be checked without believing it is checked before the
 form is accepted: files, lines and quotes have to exist, and the reproduction is taken from
-what the sandbox showed, not from what the model says about it. A brief never contains a fix.
+what the sandbox showed, not from what the model says about it. A brief never contains a fix:
+it may quote code that exists, and describes everything else in words.
 """
 
 import re
@@ -94,8 +95,11 @@ def reproduction_in(conversation: list[Message]) -> Reproduction | None:
 NO_ADDRESSES = "Leave out web addresses, and say what you found in your own words."
 
 
-def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:
-    """Raise a ToolError that lists everything that can be shown to be wrong."""
+def check_draft(draft: BriefDraft, files: ProjectFiles, script: str = "") -> None:
+    """Raise a ToolError that lists everything that can be shown to be wrong.
+
+    `script` is the run's reproduction. It fails, so quoting from it can't be a fix.
+    """
     problems = [problem for place in draft.code for problem in problems_with_place(place, files)]
     for rule in draft.conventions:
         text = files.read(rule.path)
@@ -109,11 +113,18 @@ def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:
     if files.read(draft.test_file) is None:
         problems.append(f"There is no test file {draft.test_file}.")
     prose = [draft.summary, draft.why_actionable, *draft.approach, *draft.open_questions]
+    prose += [place.why for place in draft.code]
     # The person needs no address from the model: Atlas makes the links to the code.
-    if any(has_address(text) for text in [*prose, *(place.why for place in draft.code)]):
+    if any(has_address(text) for text in prose):
         problems.append(NO_ADDRESSES)
     if any(looks_like_code(text) for text in prose):
         problems.append("Describe the approach in words. The person writes the code.")
+    new_code = files.missing([code for text in prose for code in code_in(text)], also_in=script)
+    if new_code:
+        problems.append(
+            f"This code isn't in the project: {'; '.join(new_code)}. Quote only code that is "
+            "there, and describe a change in words. The person writes the code."
+        )
     if problems:
         raise ToolError("The brief was not accepted. " + " ".join(problems))
 
@@ -149,9 +160,29 @@ def is_quoted(quote: str, text: str) -> bool:
 
 
 def looks_like_code(text: str) -> bool:
+    """Whether whole lines of it are code."""
     is_block = "```" in text or "diff --git" in text or "@@ -" in text
     statement = r"^\s*(def |class |import |from \S+ import |return |(if|for|while) .*:\s*$)"
-    return is_block or re.search(statement, text, re.MULTILINE) is not None
+    assignment = r"^\s*[\w.\[\]]+ [-+*/]?= \S"
+    return is_block or re.search(f"{statement}|{assignment}", text, re.MULTILINE) is not None
+
+
+# The (?!...) leaves out a plural in a sentence, such as "the argument(s)".
+CALL_WITH_ARGUMENTS = re.compile(r"[\w.]+\((?!e?s\))(?:[^()]|\([^()]*\))+\)")
+# A name alone, such as `top_k` or `compute()`, says where something is, not what to write.
+DOES_SOMETHING = re.compile(r"=|^(return|raise|del|not) |\s([-+*/%<>|&]|and|or|if)\s")
+ERROR_MESSAGE = re.compile(r"^\w*(Error|Exception|Warning): ")
+
+
+def code_in(text: str) -> list[str]:
+    """The pieces of code inside sentences, with or without `backticks` around them."""
+    code = []
+    for piece in re.findall(r"`([^`]+)`", text):
+        does_something = DOES_SOMETHING.search(piece) or CALL_WITH_ARGUMENTS.search(piece)
+        if does_something and not ERROR_MESSAGE.search(piece):
+            code.append(piece)
+    unmarked = re.sub(r"`[^`]+`", " ", text)
+    return code + CALL_WITH_ARGUMENTS.findall(unmarked)
 
 
 # ---------- What the person adds ----------
@@ -187,6 +218,7 @@ def as_markdown(run: AgentRun, brief: IssueBrief, approval: Approval | None) -> 
     draft = BriefDraft.model_validate(brief.sections)
     issue_url = f"https://github.com/{repo}/issues/{run.issue_number}"
 
+    labels = plain(", ".join(run.issue_labels)) or "none recorded"
     places = []
     for place in draft.code:
         url = github_url(repo, run.commit, place.path, place.start_line, place.end_line)
@@ -204,6 +236,7 @@ def as_markdown(run: AgentRun, brief: IssueBrief, approval: Approval | None) -> 
         [
             f"# Issue Brief: {plain(run.issue_title)}",
             f"Issue: [{repo}#{run.issue_number}]({issue_url})  \n"
+            f"Labels: {labels}  \n"
             f"Commit: `{run.commit}`  \n"
             f"Run {run.id}, {brief.created_at:%Y-%m-%d}",
             f"## Summary\n\n{plain(draft.summary)}",

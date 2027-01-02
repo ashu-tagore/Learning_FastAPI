@@ -370,6 +370,42 @@ The route also needs to turn the error into a clear 503 instead of a 500. And if
 - `docker compose restart api` finishes running answers now, but new visitors get "connection refused" in the meantime. What would you need so that nobody notices a deployment? Sketch it for two API containers behind a proxy.
 - Freeze Redis instead (`docker compose pause redis`). Lesson 5.5 made the limiter and the cache "fail open". How much time does that cost each request, and is it still a good answer?
 
+::: {.callout-tip collapse="true" title="Solution: watch the guard open"}
+A panel of type *Time series* with this query, and the legend `{{dependency}} {{outcome}}`:
+
+```promql
+sum by (dependency, outcome) (rate(atlas_dependency_calls_total[1m])) * 60
+```
+
+After `docker compose pause ollama` I sent hybrid searches one after the other. The first five took 5.0 seconds each and were counted as `failed`. From the sixth on, each took 7 to 9 milliseconds and was counted as `refused`. All of them were answered, by keywords.
+
+On the panel, a short hill of `failed` is followed by a plateau of `refused`. Every half minute the guard lets one call through to see if Ollama is back, so a little `failed` returns each time.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: nobody notices a deployment"}
+This is a sketch, so nothing was run for it. You need at least two containers, and a proxy in front that visitors talk to.
+
+1. Start a container with the new version, next to the two old ones.
+2. Wait until its `/ready` answers 200. Only then does the proxy send it visitors.
+3. Tell the proxy to send nothing new to the first old container.
+4. Stop that container with SIGTERM. It finishes its running answers, as in this lesson.
+5. Do the same with the second one.
+
+If step 2 never succeeds, stop there: the old version is still running, and nobody has noticed anything.
+
+One condition is easy to miss. For a while, **both versions work on one database**. So a migration must suit the old code as well (lesson 7.7): add a column in one deployment, and remove the old one in a later deployment.
+
+You'll build the proxy with several API processes in lesson 9.2. Hosts such as Render do these steps for you.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: what a frozen Redis costs"}
+With Redis *stopped*, a search took 0.018 seconds: the connection is refused at once. With Redis *paused*, it took 1.52 seconds instead of about 0.01. Three questions go to Redis during a search, and each one waits for its limit of half a second. `GET /issues`, which doesn't ask Redis, was as fast as before.
+
+Failing open is still right: a slow search is better than none. But paying three times for the same news isn't. You could give Redis a guard like the one around Ollama. After a few failures in a row, the limiter and the cache stop asking for half a minute.
+
+I also found something less pleasant. `POST /repos/1/sync` answered **500 after 5.5 seconds**. It uses the other Redis client, the one for the queue, which still waits for the library's five seconds. The job isn't lost: its row was already saved, and the scheduler sends it again later (lesson 5.2). But the visitor is told that it failed. Better would be to log the error, and answer 202.
+:::
+
 ## What changed in the project
 
 New `atlas/api/guard.py`: a bulkhead and a circuit breaker for the model server, used by `routes/search.py` and `routes/ask.py`. `llm/ollama.py`: short timeouts where a person waits, no retry after a timeout, random waits between the others. `github_oauth.py`: 10 seconds for the whole sign-in, and a clear error for every failure. Migration `0015`: `jobs.due_at`. `worker.py`: the scheduler re-sends overdue retries and abandoned jobs. `Dockerfile` and `compose.yml`: time to finish before stopping. `monitoring/alerts.yml`: `SearchDegraded`, with a test. New `tests/test_reliability.py`, and three tests in `tests/test_worker.py`. Commit: `feat: Contained slow dependencies and finished requests before stopping`.

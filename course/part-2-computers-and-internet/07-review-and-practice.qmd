@@ -142,4 +142,4 @@ You're ready for Part 3 when you can, **without notes**:
 
 ## What changed in the project
 
-`atlas` now has four commands: `search`, `stats`, `issues` and `commits`. **Checkpoint 2 is complete.** Commit, push, and compare with the reference at tag `checkpoint-02`. Next, Part 3: storing Atlas's data in a real database.
+`atlas` now has four commands: `search`, `stats`, `issues` and `commits`. **Checkpoint 2 is complete.** Commit, push, and compare with [the reference at checkpoint 2](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/2bbfe3b/atlas), or see [everything that changed since checkpoint 1](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/245b3c9...2bbfe3b). Next, Part 3: storing Atlas's data in a real database.

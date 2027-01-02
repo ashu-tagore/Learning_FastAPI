@@ -21,7 +21,7 @@
 └── .github/workflows/      ci.yml, site.yml, evals.yml, agent-evals.yml, sandbox-images.yml
 ```
 
-Learners write their own code in their own repository, `my-atlas` (created in lesson 1.1), and compare with `atlas/` at the matching checkpoint tag.
+Learners write their own code in their own repository, `my-atlas` (created in lesson 1.1), and compare with `atlas/` at the matching checkpoint. A part's last lesson links to that commit and to the changes since the checkpoint before (the commits are in [05-roadmap.md](05-roadmap.md)).
 
 ## Code style
 
@@ -76,12 +76,17 @@ description: "One sentence on what the learner can do after this lesson."
 ## Theory
 ## Diagram          (mermaid, when a picture beats words)
 ## In the project   (code with "why" comments; files touched)
+## Trade-offs       (optional deep dive: what was rejected, and when it would be right)
 ## Common mistakes
 ## Check yourself   (3 questions; answers in collapsed callouts)
 ## Exercise         (guided; solution in a collapsed callout)
 ## Stretch          (harder; solution in a collapsed callout)
-## What changed     (files, link to diff between checkpoints)
+## What changed     (files, commit)
 ```
+
+A stretch task always has a solution: what we did, and real output. Say so where something wasn't run. Tasks whose result belongs to the learner (the capstone 9.5, telling your story 9.6) have none. If the task is an opinion or a document, give a list to check it against.
+
+A core lesson has 2,500 to 4,000 words (`08-depth-pass.md`), without the hidden solutions. Plan a longer one as two. The few published ones that are longer stay as they are (D67).
 
 Review and practice lessons (the last lesson of Parts 1 to 8 and Part 10) use this template instead:
 
@@ -91,6 +96,7 @@ Review and practice lessons (the last lesson of Parts 1 to 8 and Part 10) use th
 ## Build it alone   (a small feature defined only by acceptance tests and a short spec)
 ## From earlier parts (quiz questions revisiting older parts, for spaced repetition)
 ## Self-check       (a rubric: what you should now be able to do without notes)
+## What changed     (files, and links to the checkpoint and to the changes since the last one)
 ```
 
 Writing rules for lessons:

@@ -450,6 +450,28 @@ The second push changed only a lesson file, nothing under `atlas/`, so every lay
 - Push a one-line change to a Python file and measure the Build step again. Where does it land between 9 and 61 seconds, and why?
 - Actions caches are scoped: not every run can read every cache. Look up in GitHub's documentation on dependency caching which caches a pull request's run may restore. What does that mean for the first run of every new pull request, and what would the `push` trigger's runs on `main` change?
 
+::: {.callout-tip collapse="true" title="Solution: a push that changes Python"}
+In ten pushes to our own pull requests that changed files under `atlas/src`, between 13 and 30 seconds, and mostly about 22. Pushes that changed only lessons usually took 6 to 14.
+
+The dependency layer still comes from the cache, because it depends on `uv.lock` and not on your code. What's rebuilt are the last layers, which copy Atlas's own code and install it. They're small, but to run `uv sync` on top of the dependency layer, the builder first has to fetch and unpack that layer. So you pay for 185 MB of transport, and not for the work of installing it.
+
+The order of the lines in the `Dockerfile` is what you're seeing here. If `COPY src` came before the installation of the packages, each of these pushes would take a minute.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: who may read which cache"}
+A run on a pull request may restore caches from three places: the pull request itself, its base branch, and the repository's default branch. It can't see the caches of *other* pull requests. What it saves belongs to the pull request's own reference, `refs/pull/21/merge`, and no other branch can read it.
+
+So the first run of a new pull request is slow, unless `main` has a cache. That's the use of the `push` trigger: each run on `main` leaves one that every new pull request can start from.
+
+The separation is also a protection. Without it, a stranger's pull request could store a prepared "dependency" layer, and the next release from `main` would build it in. This is called **cache poisoning**.
+
+You can look at your own caches, with the reference each one belongs to:
+
+```bash
+gh cache list
+```
+:::
+
 ## What changed in the project
 
 `.github/workflows/ci.yml`: runs on every pull request, weekly and on demand; read-only token; cancels superseded runs; a dependency audit with pip-audit; a migration check on seeded data; a new `image` job that builds with layer caching, checks imports, the user and git, and fails on fixable high or critical vulnerabilities. `tests/seed.py` and `tests/test_seed.py`. Unused loop variables fixed in two workflows (actionlint). Commits: `feat: Added a dependency audit, an image build and scan, and a migration check on data to CI`, `ci: Ran CI on every pull request so its checks can be required`.
