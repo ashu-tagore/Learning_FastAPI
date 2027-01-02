@@ -453,7 +453,10 @@ atlas:api-only {'HIGH': 51, 'LOW': 81, 'MEDIUM': 101, 'UNKNOWN': 7}
 
 ## Stretch
 
-Lint the Dockerfile with **hadolint**, a Dockerfile linter that runs as a container:
+Lint the Dockerfile with **hadolint**, a Dockerfile linter. What does it complain about, and would you follow its advice?
+
+::: {.callout-tip collapse="true" title="Solution: hadolint's one warning"}
+It runs as a container:
 
 ```text
 $ docker run --rm -i hadolint/hadolint:v2.14.0 < Dockerfile
@@ -461,6 +464,7 @@ $ docker run --rm -i hadolint/hadolint:v2.14.0 < Dockerfile
 ```
 
 One warning: pin `git` to an exact version. Pinning makes builds repeatable, and conflicts with `apt-get upgrade`, which exists to *not* stay on old versions. Decide which you want, and if you keep the upgrade, silence the warning on that line with a comment `# hadolint ignore=DL3008` and the reason. A linter's rule is a question to answer, not an order.
+:::
 
 ## What changed in the project
 

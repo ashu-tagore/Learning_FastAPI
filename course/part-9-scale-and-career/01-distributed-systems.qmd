@@ -412,6 +412,58 @@ Six copies. A copy needs a lost reply *and* a restart before the retry, so it's 
 - `RedisQueue` still uses each worker's own clock for its deadlines. Which mistakes can a fast clock cause there, and why doesn't any of them do harm? Then ask Redis for the time instead (its `TIME` command), and decide whether the change is worth it.
 - Read the documentation of any database that calls itself "distributed", and find out which side it takes during a partition, by default and with other settings.
 
+::: {.callout-tip collapse="true" title="Solution: a worker that wakes up too late"}
+I froze worker A in the middle of its clone, ended the lease, ran the scheduler for a moment, and started worker B. After B had finished the job, I killed A's `git` and woke A up. Its log, shortened:
+
+```text
+05:00:48  B  job handled                     job 5  succeeded
+05:01:05  A  job failed                      job 5  sync_repo  CalledProcessError
+05:01:05  A  job taken over by another worker  job 5
+05:01:05  A  job handled                     job 5  lost
+```
+
+And the row, before A woke up and after:
+
+```text
+5 | succeeded | 2
+5 | succeeded | 2
+```
+
+A believes that the job failed and wants to put it back into the queue. Its `UPDATE` names attempt 1, and the row is at attempt 2, so it changes nothing. A is told that it lost the job, and goes on with the next one.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: the queue's clocks"}
+I gave one of two workers a clock that is ten minutes ahead:
+
+- The first worker takes a job. The fast one believes that its deadline has passed, and **gets the same job again at once**.
+- A job that should wait for 300 seconds is **handed out immediately**.
+- The fast worker sets a delay of 300 seconds. For the others, that's **900**.
+
+So jobs come twice, too early, or too late. None of it does harm, because the queue was never trusted with the truth. Before a worker starts, it claims the row in Postgres, and only one can have it. That is also what makes "at least once" bearable.
+
+Asking Redis is short:
+
+```python
+def redis_clock() -> float:
+    seconds, microseconds = client.time()
+    return seconds + microseconds / 1_000_000
+
+queue = RedisQueue(client, clock=redis_clock)
+```
+
+It costs one more round trip for each use, 0.1 ms here. I'd still leave it out. Servers synchronise their clocks, usually to within milliseconds, and the limits here are minutes. It's worth it once you can't trust the clocks of the machines your workers run on.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: which side a database takes"}
+An example: MongoDB, with what [its page on defaults](https://www.mongodb.com/docs/manual/reference/mongodb-defaults/) says.
+
+- **Writing:** since version 5.0, a write normally counts as done when a *majority* of the servers have it. During a partition, the smaller side can't reach a majority, so it can't confirm writes. That side chooses consistency and isn't available.
+- **Reading:** the default is `local`. You get what the server you ask has, and the page warns that this data may be rolled back later. Here the default chooses to answer.
+- **Other settings:** with the write concern `w: 1`, one server is enough. That's faster, and a confirmed write can disappear when another server takes over. Up to version 4.4, this was the default. With the read concern `majority`, you only see what can't be rolled back.
+
+So "which side does this database take?" has no single answer. It depends on the setting, and on whether you read or write. Look for three things in any such documentation: how many servers must confirm a write, whom a read asks, and what the defaults are.
+:::
+
 ## What changed in the project
 
 `atlas/jobs.py`: `finish_attempt` and `JobLost`; every ending of a job checks the attempt's number, and a worker that lost its job reports `"lost"`. Leases are decided by the database's clock, in `worker.py` too. New `tests/test_late_workers.py`. Commit: `fix: Kept late workers from overwriting jobs that others took over`.

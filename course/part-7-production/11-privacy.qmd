@@ -338,6 +338,62 @@ But no test tells you about the wrong column. That one ages whatever column the 
 - Write the inventory of a service you use or work on. Which line has no answer in the column "until when"?
 - Add a "delete my account" button to the web interface. What should the text next to it say about backups?
 
+::: {.callout-tip collapse="true" title="Solution: notice that nothing is forgotten"}
+"Did the job run?" is the wrong question, because a job can run and delete nothing. Ask about the result: **how long has the most overdue row been kept past its time?** The rules are already in a list, so a few lines answer it:
+
+```python
+def oldest_overdue_seconds(session: Session) -> float:
+    """How long the most overdue row has been kept past its time; 0 if there is none."""
+    now = datetime.now(UTC)
+    overdue = [0.0]
+    for rule in RULES:
+        oldest = session.scalar(select(func.min(rule.since)))
+        if oldest is not None:
+            overdue.append((now - rule.keep - oldest).total_seconds())
+    return max(overdue)
+```
+
+I added a notification that was 93 days old, to a table whose limit is 90. The function gave 3.0 days, and 0 again after `apply_retention`. Put the value into a gauge next to the one for waiting jobs, in `observe_waiting_work`, and write the rule:
+
+```yaml
+- alert: NothingIsForgotten
+  expr: atlas_oldest_overdue_row_seconds > 2 * 86400
+  for: 1h
+  labels:
+    severity: ticket
+  annotations:
+    summary: "Personal data is kept {{ $value | humanizeDuration }} longer than promised"
+    first_step: docker compose logs scheduler, then atlas retention --dry-run
+```
+
+Two days, because the work is done once a day and may fail once. This catches a scheduler that is off, a job that crashes, and a job that deletes the wrong rows. It doesn't catch a table that nobody wrote a rule for. Only the inventory helps there.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: an inventory of something else"}
+An example, for a small club that takes registrations with an online form:
+
+| Data | Where | Why | Until when |
+|---|---|---|---|
+| Name, email address | The form's table | To send the invitation | The day after the event |
+| Food allergies | The same table | For the kitchen | The day after the event |
+| The same rows, exported | A file on the organiser's laptop | To print the list | **Nobody knows** |
+| Confirmation emails | The club's mailbox | Sent automatically | **Nobody knows** |
+
+The lines without an answer are nearly always *copies*: exports, mailboxes, logs, backups. Nobody decided to keep them, so nobody decided when they go. They also show what to do first. The allergies are the most sensitive data here, and the export holds them, too.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: the text beside the button"}
+Say what happens now, what happens later, and what can't be undone:
+
+> **Delete my account.** Your profile, notes, questions and agent runs are deleted at once. This can't be undone. Our backups still contain them for up to 30 days, and then those are deleted, too. If we have to restore a backup before that, we delete your account again.
+
+The last sentence is only true because Atlas does it: `account_deletions` remembers the id, and `atlas retention` runs after every restore. Don't promise "immediately and completely". It's shorter, and false.
+
+The 30 days depend on a person who removes old backups, as the inventory in this lesson says. Once you print the number beside a button, check that somebody does.
+
+The button itself sends `POST /users/me/deletion` with the password. Ask for it in the same form. Somebody at an unlocked computer shouldn't be able to delete an account with one click.
+:::
+
 ## What changed in the project
 
 New `personal_data.py`: export, account deletion and retention rules. New routes `GET /users/me/export` and `POST /users/me/deletion`, a table `account_deletions` (migration `0016`), and the command `atlas retention`, which the scheduler also runs daily. `notifier.py`: events about deleted users are harmless. `app.py`, `cli.py`, `logs.py` and `compose.yml`: values and row details stay out of logs, and logs have a maximum size. `tests/seed.py` covers every table about people. New `tests/test_personal_data.py` and `docs/context/10-personal-data.md`. Commit: `feat: Added account deletion, data export and a daily retention job`.

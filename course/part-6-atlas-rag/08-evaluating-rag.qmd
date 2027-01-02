@@ -471,7 +471,10 @@ answers.correctly_refused: 1.0 -> 0.8 (-0.200)
 
 ## Stretch
 
-Use the retrieval part of the evaluation, which takes seconds, to test a choice from lesson 6.6: reciprocal rank fusion's constant `k = 60`. Replace `storage.reciprocal_rank_fusion` with `functools.partial(original, k=k)` (search looks the function up each time it runs, so the replacement takes effect) and score hybrid retrieval for several values:
+Use the retrieval part of the evaluation, which takes seconds, to test a choice from lesson 6.6: reciprocal rank fusion's constant `k = 60`. Replace `storage.reciprocal_rank_fusion` with `functools.partial(original, k=k)` (search looks the function up each time it runs, so the replacement takes effect), score hybrid retrieval for values from 1 to 1,000, and decide whether 60 was a good choice.
+
+::: {.callout-tip collapse="true" title="Solution: does k matter?"}
+For several values:
 
 ```text
 k=1     {'recall_at_5': 0.64, 'recall_at_10': 0.68, 'mrr': 0.436}
@@ -483,6 +486,7 @@ k=1000  {'recall_at_5': 0.64, 'recall_at_10': 0.72, 'mrr': 0.442}
 ```
 
 From 30 up, nothing changes; very small values cost a little. The paper's 60 is safely on the flat part, and there's nothing to tune here: a result worth having, because it means time is better spent elsewhere (the 36% of questions retrieval misses). Being able to answer "does this setting matter?" in seconds is the point of having the evaluation.
+:::
 
 ## What changed in the project
 

@@ -34,7 +34,8 @@ def test_the_commands_name_services_that_exist() -> None:
     # the line, or with ", then".
     commands = re.findall(r"docker compose [^`\n,]+", RUNBOOKS + ALERTS)
     wanted = (
-        r"(?:exec|restart|run --rm|ps -a|ps|logs(?: --tail \d+)?|up -d(?: --wait)?) ([a-z][a-z-]*)"
+        r"(?:exec|restart|rm --stop --force|run --rm|ps -a|ps|logs(?: --tail \d+)?"
+        r"|up -d(?: --wait)?) ([a-z][a-z-]*)"
     )
     named = [name for command in commands for name in re.findall(wanted, command)]
 

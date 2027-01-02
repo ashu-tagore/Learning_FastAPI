@@ -247,6 +247,16 @@ Steps 1 and 2 weren't repeated. Why ten minutes? The lease has to be longer than
 
 The answer itself was poor. The small model named the right file, `ignite/metrics/rec_sys/hitrate.py`, and then wrote that it's "unclear why the crash occurs", after one search and without reading the file. Durable isn't clever. Better questions (8.5), running code (8.6) and measuring (8.9) are for that.
 
+## Trade-offs *(deep dive)*
+
+**A framework for durable execution.** Tools such as Temporal do what this lesson built: save each step, and go on elsewhere after a crash. They also bring timers, retries and a page that shows every run. In exchange you get a service to operate, and rules for how your code has to be written. Atlas has one kind of workflow and two tables. With ten kinds, the framework would be the cheaper choice.
+
+**An agent service by a model's provider.** Then the loop isn't yours to keep alive. But it works with that provider's models only, and Atlas has to run with a free local one. You also couldn't look at the loop, and that's what this part is about.
+
+**Postgres as the queue.** Workers ask once a second if there's something to do. That's fine for a few long runs. For thousands of short jobs a second, the asking and the locked rows would become the work, and the Redis queue from lesson 5.1 is the better tool.
+
+**Steps that never change.** The table only grows, and a mistake in a step stays there. What you get for it: any run can be replayed, compared and audited later. Part 10 lives on that.
+
 ## Common mistakes
 
 - **Saving at the end.** The one moment a crash can't wait for.

@@ -76,12 +76,17 @@ description: "One sentence on what the learner can do after this lesson."
 ## Theory
 ## Diagram          (mermaid, when a picture beats words)
 ## In the project   (code with "why" comments; files touched)
+## Trade-offs       (optional deep dive: what was rejected, and when it would be right)
 ## Common mistakes
 ## Check yourself   (3 questions; answers in collapsed callouts)
 ## Exercise         (guided; solution in a collapsed callout)
 ## Stretch          (harder; solution in a collapsed callout)
 ## What changed     (files, commit)
 ```
+
+A stretch task always has a solution: what we did, and real output. Say so where something wasn't run. Tasks whose result belongs to the learner (the capstone 9.5, telling your story 9.6) have none. If the task is an opinion or a document, give a list to check it against.
+
+A core lesson has 2,500 to 4,000 words (`08-depth-pass.md`), without the hidden solutions. Plan a longer one as two. The few published ones that are longer stay as they are (D67).
 
 Review and practice lessons (the last lesson of Parts 1 to 8 and Part 10) use this template instead:
 

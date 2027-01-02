@@ -258,6 +258,16 @@ Five scripts, five crashes. A weaker check, "the script failed", would have acce
 
 But the answer is still wrong: the bug is real, and the script in the list above shows it in three lines. So read the two verdicts differently. "Fails as described" is evidence. "Could not reproduce" says only that *this* agent couldn't. A stronger model gets further with the same loop; lesson 8.9 measures how far.
 
+## Trade-offs *(deep dive)*
+
+**Rules or a second model.** A model could read the output and judge whether it fits the issue. It would understand cases that our rules refuse. But it costs a call each time, it can be talked into a yes by the same text that misled the first model, and nobody can say why it decided as it did. A rule can be wrong too, but you can test it: these were tried on six real bugs, before and after the fix.
+
+**Strict or lenient.** Every rule refuses some honest scripts. We accept that, because the two mistakes don't cost the same. A refused script costs the model another turn. A false "reproduced" costs a person an evening.
+
+**Only errors count.** "It fails with this exception" can be checked. "It's too slow" or "the plot looks wrong" can't, so Atlas reports such issues as not reproduced. That's a limit of the product, and the brief says so openly.
+
+**Twice, not ten times.** Two runs find most scripts that fail by chance, but not one that fails nine times of ten. More runs would find more, for three seconds each.
+
 ## Common mistakes
 
 - **Asking the model whether it worked.** It says yes.

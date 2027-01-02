@@ -335,6 +335,76 @@ Does this tell an attacker too much? For a public repository, no: the code is th
 - One office or one phone network often shares one IPv4 address. With IPv6 it's the other way round: one household has a whole block of addresses (a /64) and can use a new one for every request. Change `client_address` so that it counts an IPv6 block as one visitor.
 - Rent the smallest server you can find for a month, and run `compose.yml` on it. List everything you had to do that Render did for you.
 
+::: {.callout-tip collapse="true" title="Solution: let CI finish the job"}
+`/health` doesn't name a commit yet, so that comes first. CI gives the hash to the image when it builds it (`build-args: COMMIT=...`), and the `Dockerfile` keeps it:
+
+```dockerfile
+ARG COMMIT=unknown
+ENV ATLAS_COMMIT=$COMMIT
+```
+
+Put these lines near the end, next to the other `ENV`. The value is new in every build, so every layer after it is built again. Then `/health` returns `{"status": "ok", "commit": os.environ.get("ATLAS_COMMIT", "unknown")}`, and the `deploy` job gets one more step, with your site's address in `SITE`:
+
+```bash
+deadline=$((SECONDS + ${LIMIT:-1200}))
+until curl --silent --max-time 10 "$SITE/health" | grep --quiet "\"$GITHUB_SHA\""; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo "The site still doesn't name $GITHUB_SHA. The old version is probably still running."
+    exit 1
+  fi
+  sleep 5
+done
+docker run --rm atlas:ci atlas check-site "$SITE"
+```
+
+I tried the loop with a small server that changes its answer after 12 seconds, and with one that never does. It ended after 15 seconds with success, and after its limit with an error. I haven't run it against a real Render account.
+
+How long to wait? [Render gives up](https://render.com/articles/how-render-handles-deploy-failures.md) on a version that doesn't pass its health check after 15 minutes, and leaves the old one running. So 20 minutes means "it failed", while 5 could mean "it's slow today". The minute that a sleeping free service needs is small against that.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: one household, one visitor"}
+```python
+def one_visitor(address: str) -> str:
+    """One name for everybody behind one connection: an IPv4 address, or an IPv6 /64 block."""
+    try:
+        parsed = ip_address(address)
+    except ValueError:
+        return address
+    if not isinstance(parsed, IPv6Address):
+        return address
+    if parsed.ipv4_mapped is not None:
+        return str(parsed.ipv4_mapped)
+    return str(ip_network((parsed, 64), strict=False))
+```
+
+All three names come from Python's `ipaddress`. `client_address` passes what it found through this function before returning it. The cases worth a test:
+
+| First address | Second address | Same visitor? |
+|---|---|---|
+| `2001:db8:1:2::1` | `2001:db8:1:2:ffff::9` | yes |
+| `2001:db8:1:2::1` | `2001:db8:1:3::1` | no |
+| `203.0.113.1` | `203.0.113.2` | no |
+| `203.0.113.1` | `::ffff:203.0.113.1` | yes |
+| `unnamed` | `unnamed` | yes |
+
+The fourth row is an IPv4 address written as an IPv6 one, which some servers do. Without the line for it, *all* IPv4 visitors of such a server would fall into one block and share one limit.
+
+It doesn't make the limit perfect. Some providers give a customer a /56, which is 256 blocks. That's why logins are also counted per account.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: what Render did for you"}
+I haven't rented one for this lesson. This is the list to compare yours with:
+
+- **The machine:** updates of the operating system, restarts for a new kernel, a firewall, and logins with a key and not with a password.
+- **The address:** a DNS entry, an HTTPS certificate, and its renewal.
+- **The database:** `compose.yml` has one, but on the same disk as everything else. Backups have to go to another machine, and you have to try the restore.
+- **Secrets:** the passwords in `compose.yml` are public, they're in this repository. Every one needs a new value, and a place that isn't Git.
+- **Deployments:** something that fetches the new image, waits for `/ready`, and goes back if it doesn't come.
+- **Being told:** monitoring that runs on *another* machine. One that runs on the same server dies with it.
+
+Check also which ports are open to the world. Docker publishes ports past many firewalls, which is why `compose.yml` writes `127.0.0.1:` in front of each.
+:::
+
 ## What changed in the project
 
 New `render.yaml`, and a `deploy` job in `ci.yml` that is off until you switch it on. Runs on `main` now wait for each other instead of cancelling. The Dockerfile can include the web interface. `config.py`: `client_address_header` and `serve_metrics`; `limits.py` uses the first. New `site_check.py` with the command `atlas check-site`, and `tests/test_deployed.py`. Commit: `feat: Added an optional deploy to a free host and a check for the real site`.

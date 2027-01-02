@@ -46,6 +46,7 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 - **Compose services are pinned by tag**, not by hash. They run on a laptop with invented data.
 
 - **An issue can raise its own fit score** with a small model (8.8). The person sees a wrong order in a list.
+- **The API reads a request's whole body before it checks anything**, however big it is. 300 MB with a wrong signature took the process from 181 to 735 MB, so a few at once can end it. nginx in front refuses more than 1 MB (9.2). The fix, a limit in the API itself, is a solution in lesson 7.10.
 - **Whoever owns the tables can remove the trigger** that keeps the history.
 
 ## If a secret leaks

@@ -330,6 +330,103 @@ The second line is the answer to `DROP TABLE users`. Start the API with `DATABAS
 - Switch on Dependabot for GitHub Actions in your fork, and read its first pull request. What would you check before merging it?
 - Go through the threat model's table and attack one row that this lesson didn't touch. If you get through, you know the format by now: failing test, fix, one more line in the table.
 
+::: {.callout-tip collapse="true" title="Solution: an alert for password guessing"}
+```yaml
+- alert: PasswordsGuessed
+  expr: |
+    sum(increase(atlas_request_seconds_count{route="/auth/login", status="429"}[10m])) > 20
+  labels:
+    severity: ticket
+  annotations:
+    summary: "{{ $value | humanize }} logins were refused in ten minutes"
+    first_step: Count the client addresses of refused logins in the API's log
+```
+
+The normal value is 0, or a few when somebody forgot a password: who types by hand rarely gets to 429 at all. Above 20 in ten minutes, it's probably a program.
+
+It's a ticket and not a page, because the limit already does its work. `first_step` asks for the addresses, since they decide what comes next. One address can be blocked at the proxy. Thousands mean that somebody works through a list of leaked passwords, and then the next question is whether any login *succeeded*.
+
+Two tests for `promtool`, as in lesson 7.8: five refusals a minute must fire, three in total must not. Both pass.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: before merging Dependabot's pull request"}
+I haven't switched it on for this repository, so this is what to check, not what I found. Dependabot changes the commit hash, and the version in the comment next to it. Before you merge:
+
+- **Does the hash belong to the version?** Open the action's own repository, and look at which commit the tag names. The comment alone proves nothing.
+- **What changed?** Read the release notes, and the difference between the two versions. Look for new network calls and new inputs.
+- **Which permissions does the job have?** A new version of an action in the `deploy` job deserves more care than one in a job that can only read.
+- **Is it very new?** A stolen release is usually noticed within days. Waiting a week costs little, unless the update closes a hole.
+- **Is CI green?** For an action, the run is the test.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: an attack that got through"}
+I took the row "Webhook". A missing signature, a wrong one, and one that isn't ASCII were all answered with 401. Sending a correctly signed message twice gave the same job both times. The event's name isn't covered by the signature, so somebody who has recorded one message can turn a `push` into an `issues`. That only starts a different sync of the same repository.
+
+Then I sent 300 MB with a wrong signature. The answer was 401, as it should be. But to check a signature, Atlas first reads *the whole body*, so the memory of the API process grew from 181 MB to **735 MB**. A stranger who does that a few times at once ends the process. And it isn't only the webhook: every route with a body reads it to its end before anything is checked.
+
+The failing test first, for two routes:
+
+```python
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.mark.parametrize("path", ["/webhooks/github", "/auth/register"])
+async def test_a_huge_request_is_not_read_to_its_end(client: httpx.AsyncClient, path: str) -> None:
+    pieces_sent = 0
+
+    async def ten_megabytes() -> AsyncIterator[bytes]:
+        nonlocal pieces_sent
+        for _ in range(100):
+            pieces_sent += 1
+            yield b"0" * 100_000
+
+    headers = {"X-GitHub-Event": "push", "Content-Type": "application/json"}
+    response = await client.post(path, content=ten_megabytes(), headers=headers)
+
+    assert response.status_code == 413
+    assert pieces_sent < 20
+```
+
+Before the fix, the answers are 401 and 422. The fix counts what arrives, and stops at one megabyte:
+
+```python
+from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+MAX_BODY_BYTES = 1_000_000
+
+
+class BodyLimit:
+    """Stops reading a request once it's bigger than anything Atlas has a use for."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        received = 0
+
+        # Counts what arrives. A Content-Length header is only what the sender claims.
+        async def receive_up_to_the_limit() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > MAX_BODY_BYTES:
+                raise HTTPException(413, "The request is too large")
+            return message
+
+        await self.app(scope, receive_up_to_the_limit, send)
+```
+
+Add it in `create_app` with `app.add_middleware(BodyLimit)`, **before** the other middleware. What is added first is innermost, and there the app's own error handler still turns the exception into a proper answer. Added last, it gave a 500 when I tried it.
+
+Now the 300 MB are answered with 413, and the process stays at 181 MB. The reference project doesn't have this yet: the threat model lists it under "Accepted for now", and you can remove that line when you build it. Behind nginx (lesson 9.2) you're already protected, since it refuses more than one megabyte by default.
+:::
+
 ## What changed in the project
 
 `storage.py`: links in repositories are never followed. `schemas.py`: a stricter `RepoFullName`. `routes/auth.py`: limits on logins, per account and per address, and on registrations. `app.py`: security headers on every response, and a content security policy for the web interface. `compose.yml`: only the API gets `SECRET_KEY`. Workflows: a `security` job with gitleaks and zizmor, actions pinned by commit, smaller permissions. New `.gitleaksignore`, `tests/test_security.py` and `docs/context/09-threat-model.md`. Commit: `feat: Closed the holes that a threat model of the whole system found`.

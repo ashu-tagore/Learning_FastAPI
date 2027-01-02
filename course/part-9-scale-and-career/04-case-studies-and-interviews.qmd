@@ -345,6 +345,71 @@ Keep the page. In lesson 9.6, you'll need two or three texts that show how you t
 - Rebuild the "congestive collapse" of case 1: 1,000 leases of 10 seconds each, and a worker that renews 50 a second. What happens after a break of a minute if it works on all of them in turn? What if it takes only as many as it can finish in time?
 - Read the postmortem you wrote in lesson 7.13 with the six questions. Which one did you not answer?
 
+::: {.callout-tip collapse="true" title="Solution: the changed condition"}
+There's no right answer to compare with. Here are conditions worth asking for, each of which breaks a different decision: "ten times as many users, but nobody pays for more servers", "the data must not leave the country", "one customer is as big as all the others together", "it may be down for an hour at night".
+
+Watch the first two sentences you say. Good ones name what *stays*: "the queue stays, but the single database doesn't". Starting again from zero is the sign that you had learned a solution and not the reasons for it.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: a small congestive collapse"}
+Everybody whose lease has run out asks for a renewal, waits five seconds, and asks again:
+
+```python
+"""1,000 leases, one worker, and the minute after a break."""
+
+from collections import deque
+
+LEASES, LEASE_SECONDS, RENEWALS_PER_SECOND = 1_000, 10, 50
+# Whoever asks for a renewal stops waiting after this time and asks again.
+PATIENCE = 5
+
+
+def valid_leases(takes_only_what_it_can_finish: bool) -> list[int]:
+    """How many leases are valid at the end of each second after the break."""
+    ends = [0.0] * LEASES
+    waiting = deque((0.0, lease) for lease in range(LEASES))
+    valid = []
+    for second in range(60):
+        for _ in range(RENEWALS_PER_SECOND):
+            while waiting and takes_only_what_it_can_finish and second - waiting[0][0] >= PATIENCE:
+                waiting.popleft()
+            if not waiting:
+                break
+            asked_at, lease = waiting.popleft()
+            # Work for somebody who has given up takes as long as any other.
+            if second - asked_at < PATIENCE:
+                ends[lease] = second + LEASE_SECONDS
+        # Everybody without a valid lease asks again when their patience is over.
+        if (second + 1) % PATIENCE == 0:
+            waiting.extend((second + 1.0, n) for n in range(LEASES) if ends[n] <= second + 1)
+        valid.append(sum(end > second + 1 for end in ends))
+    return valid
+
+
+for name, is_careful in (("all in turn", False), ("only what it can finish", True)):
+    print(f"{name:>24}:", valid_leases(is_careful)[4::5])
+```
+
+The number of valid leases, every five seconds:
+
+```text
+             all in turn: [250, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+ only what it can finish: [250, 450, 450, 450, 450, 450, 450, 450, 450, 450, 450, 450]
+```
+
+In turn, it ends at **zero**, and stays there. After ten seconds, every request the worker takes from the queue is from somebody who has already given up. It works at full speed, and nothing it does is of use. Adding time doesn't help, since the queue grows faster than it shrinks.
+
+The careful worker throws away what is too old, and keeps 450 leases alive. It can't reach 1,000: with 50 renewals a second and leases of 10 seconds, 500 is the most there can be. But 450 customers are served, and not none. To get the others back, you need longer leases or more workers.
+
+That's the same idea as the guard in lesson 7.9: refusing early is what keeps a full system useful.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: the question you didn't answer"}
+In the postmortem of lesson 7.13, the one most often missing is why it took so long to *notice*. The cause is interesting to look for, so it gets a page. The minutes before anybody looked get one line.
+
+If yours has no gap, check whether each answer names evidence, such as a log line or a time on a graph. "We probably noticed it at ten" is a gap, too.
+:::
+
 ## What changed in the project
 
 Nothing in Atlas. If the sixth question found something, that's your own change.

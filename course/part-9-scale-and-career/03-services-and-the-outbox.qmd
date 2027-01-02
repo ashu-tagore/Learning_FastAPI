@@ -288,6 +288,99 @@ This only works because published events are kept for a week. How long you keep 
 - An event is also a promise about its *form*. Write a test that fails if somebody renames `run_id` in the event. Who should own this test, Atlas or `courier`?
 - Measure what the outbox costs: the time of 1,000 calls of `change_status` with and without `add_event`.
 
+::: {.callout-tip collapse="true" title="Solution: the script with eight writers"}
+```python
+"""Eight writers, one reader that remembers the last id, one that asks for a mark."""
+
+import random
+import sys
+import threading
+import time
+
+import psycopg
+
+URL = "postgresql://atlas:atlas-dev-password@localhost:5432/atlas"
+WRITERS, EVENTS_EACH = 8, 250
+pause = float(sys.argv[1])
+
+with psycopg.connect(URL, autocommit=True) as db:
+    for table in ("by_id", "by_mark"):
+        db.execute(f"DROP TABLE IF EXISTS {table}")
+        db.execute(f"CREATE TABLE {table} (id bigserial PRIMARY KEY, published bool DEFAULT false)")
+
+
+def write() -> None:
+    with psycopg.connect(URL) as db:
+        for _ in range(EVENTS_EACH):
+            db.execute("INSERT INTO by_id DEFAULT VALUES")
+            db.execute("INSERT INTO by_mark DEFAULT VALUES")
+            time.sleep(random.uniform(0, 2 * pause))  # the rest of the transaction's work
+            db.commit()
+
+
+writers = [threading.Thread(target=write) for _ in range(WRITERS)]
+for writer in writers:
+    writer.start()
+
+last_id = seen_by_id = seen_by_mark = 0
+with psycopg.connect(URL, autocommit=True) as db:
+    while True:
+        # Asked first: what was committed before this moment is read in this round.
+        is_last_round = not any(writer.is_alive() for writer in writers)
+        new = db.execute("SELECT id FROM by_id WHERE id > %s ORDER BY id", (last_id,)).fetchall()
+        seen_by_id += len(new)
+        last_id = new[-1][0] if new else last_id
+        mark = "UPDATE by_mark SET published = true WHERE NOT published"
+        seen_by_mark += db.execute(mark).rowcount
+        if is_last_round:
+            break
+
+total = WRITERS * EVENTS_EACH
+print(f"pause {pause * 1000:>4.0f} ms: by id, {total - seen_by_id} of {total} missed; "
+      f"by mark, {total - seen_by_mark}")
+```
+
+With more and more time between writing and committing:
+
+```text
+pause    0 ms: by id, 277 of 2000 missed; by mark, 0
+pause    1 ms: by id, 426 of 2000 missed; by mark, 0
+pause    5 ms: by id, 1118 of 2000 missed; by mark, 0
+pause   20 ms: by id, 1269 of 2000 missed; by mark, 0
+```
+
+The longer a transaction stays open, the more often another one with a *higher* id commits first, and the reader has moved on. The numbers change from run to run. But even without any pause, they aren't zero. This mistake never shows with one writer, which is how most people test.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: who owns the promise"}
+Both, each for its own side, and both tests read *the same file*. It's `courier/contract/event.json`, an example of an event:
+
+- **Atlas** checks that what it really sends has this form. That's `test_the_answer_and_the_event_look_as_promised` in `tests/test_internal.py`. You'll meet it again in lesson 9.5.
+- **`courier`** feeds the same file to its consumer in its own tests.
+
+I renamed `run_id` to `id` in `change_status`, and the test on Atlas's side failed:
+
+```text
+E       AssertionError: assert {'id': <class...<class 'str'>} == {'run_id': <c...<class 'str'>}
+```
+
+It has to be a test of Atlas, because there somebody makes the change. If only `courier` had one, it would fail later, in another team's CI, or not at all. Comparing names and types is enough. If the test compared values, it would fail for changes that nobody has to know about.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: what the outbox costs"}
+1,000 calls, each with its own commit, three times in turn:
+
+```text
+with 2.76 s, without 1.75 s
+with 2.46 s, without 1.83 s
+with 2.77 s, without 1.95 s
+```
+
+So it's about 0.8 ms for each change, for one more `INSERT` in the same transaction. In percent that's a lot, around 45%. In practice it's nothing: an agent run changes its status a handful of times and works for minutes.
+
+It would be a different question for a table with thousands of changes a second. There, an event for each change would nearly double the writing, and a tool that reads the changes from Postgres's own log (change data capture) might be worth its effort.
+:::
+
 ## What changed in the project
 
 New `atlas/outbox.py`, the table `outbox` (migration 0022) and the process `atlas relay`, also in `compose.yml`. `change_status` adds an event to every change of a run. The metric `atlas_oldest_waiting_event_seconds`, the alert `EventsWaiting` and its runbook. Published events are deleted after seven days. Commit: `feat: Added an outbox that publishes every change of a run`.

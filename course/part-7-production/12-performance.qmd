@@ -357,6 +357,66 @@ I left it as it was. Fifteen connections per process that are always open cost m
 - Run a test at 60 visits a second for ten minutes instead of twelve seconds. Which problems appear only over time? Watch memory in `docker stats`.
 - Write an alert that fires *before* the knee (lesson 7.8). Latency is a poor choice, as the table shows. What would you measure instead?
 
+::: {.callout-tip collapse="true" title="Solution: hybrid search under load"}
+Twelve seconds at each rate:
+
+| Visits a second | Search, p95 | What happened |
+|---|---|---|
+| 5 | 73 ms | |
+| 10 | 71 ms | |
+| 20 | 138 ms | |
+| 40 | 1.65 s | 125 of about 480 searches answered by keywords only |
+
+With keywords alone, 40 visits a second gave a p95 of 12 ms. So on the same machine, where the knee is otherwise near 100 (see the last solution), it has moved to between 20 and 40. What's full is the **model server**: it turned about 15 questions a second into vectors, and had no more to give. Atlas's own process was nearly idle, and `/issues` stayed at 13 ms.
+
+The guard is why nobody saw an error. It lets only a few questions wait for the model at once, refuses the others right away, and those visitors get results by words. All answers had status 200. That's also the danger: the error rate shows nothing. Only `atlas_dependency_calls_total` with `outcome="refused"` tells you that a quarter of the searches are worse than they should be.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: ten minutes at 60 visits a second"}
+Start with the good news: 108,003 requests, none failed, and a p95 of 8 ms in the tenth minute as in the first. I wrote down a few numbers every minute:
+
+| After | API memory | Redis memory | Keys in Redis | Connections to Postgres | Open files of the API |
+|---|---|---|---|---|---|
+| 0 min | 179 MB | 1.5 MB | 0 | 6 | 28 |
+| 1 min | 179 MB | 2.3 MB | 696 | 7 | 329 |
+| 3 min | 179 MB | 3.2 MB | 893 | 6 | 329 |
+| 5 min | 179 MB | 3.2 MB | 894 | 6 | 329 |
+| 9 min | 178 MB | 3.2 MB | 894 | 6 | 329 |
+| The end | 178 MB | 3.2 MB | 892 | 6 | 28 |
+
+What you look for is a line that **climbs and never turns**. Memory that grows by 2 MB a minute is invisible in a test of twelve seconds, and ends the process after a night. Here Redis climbs for three minutes, and then old keys expire as fast as new ones arrive. The open files are the visitors' connections, and they go back to 28 afterwards, so none is forgotten.
+
+What else appears only with time: a table that grows faster than `VACUUM` cleans it (lesson 7.3), a disk full of logs, a token that runs out after 15 minutes, and a job that runs once an hour just when everybody is there. Ten minutes still can't show the last two. Such a test is called a *soak test*, and teams that depend on it let it run for a day.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: an alert before the knee"}
+Measure what gets full, which is the processor time of the API process. `prometheus_client` already counts it, and its rate is the share of one core that is busy:
+
+| Visits a second | Busy | `/issues`, p95 |
+|---|---|---|
+| 20 | 25% | 6 ms |
+| 40 | 45% | 6 ms |
+| 60 | 65% | 6 ms |
+| 80 | 83% | 6 ms |
+| 100 | 98% | 49 ms |
+| 120 | 119% | 3.25 s |
+
+This run was on a faster machine than the table in the lesson, so its knee is at 100. The busy share climbs evenly all the way, while latency says nothing until it's too late. (More than 100% is possible, because a few libraries work in threads of their own.)
+
+```yaml
+- alert: ApiNearlyFull
+  expr: rate(process_cpu_seconds_total{job="atlas-api"}[5m]) > 0.7
+  for: 10m
+  labels:
+    severity: ticket
+  annotations:
+    summary: "An API process is busy {{ $value | humanizePercentage }} of the time"
+    first_step: Start with more --workers, before the next busy hour
+```
+
+Two tests with `promtool`: 80% fires, 45% doesn't. It's a ticket, because nobody suffers yet, and ten minutes long, because a short burst isn't growth. With several workers in one container, each process counts only itself (lesson 7.8), so start more containers or sum over them.
+:::
+
 ## What changed in the project
 
 New `loadtest/visits.js` and a `loadtest` service in `compose.yml`. `routes/search.py`: the cache is checked before the embedding model, no connection is held while the model works, and fallback answers aren't stored. `routes/issues.py`: one query fewer. CI starts the whole system from the image and visits it. New `tests/test_performance.py`. Commit: `perf: Checked the search cache before the model and added a load test`.

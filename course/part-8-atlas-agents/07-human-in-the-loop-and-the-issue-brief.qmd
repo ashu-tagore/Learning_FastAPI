@@ -308,6 +308,16 @@ The file is right. The line is right: exactly the one that Ignite changed in its
 
 That's what the last step is for. Try to explain this issue in your own words with only the brief in front of you. You'll get stuck at "is not a callable", open line 78, and understand it. The gate worked, and it worked on you.
 
+## Trade-offs *(deep dive)*
+
+**One approval or many.** Atlas could ask before every script. People would click "yes" without reading after the third time, and the sandbox already makes each step harmless. One question at the end, which takes an effort to answer, is worth more than twenty that take none. It would be different if a step could do damage outside. Then ask before that step.
+
+**Checking the explanation.** The rule looks at length and at copied words, so somebody can get past it with a hundred characters of nonsense. A model as examiner would notice that. It would also refuse good explanations now and then, and couldn't give a reason you can argue with. Whoever wants to cheat here mostly cheats themselves.
+
+**No code, even when it's right.** The rule from this lesson refuses honest sentences, and a stronger model could write a good fix. Atlas gives up that usefulness on purpose: the contribution has to be yours, and projects such as Ignite ask for exactly that.
+
+**A form or free text.** A form can be checked, and its parts can be shown separately. It also decides what may be said. An important thought that fits into no field gets lost, or ends up in the wrong one.
+
 ## Common mistakes
 
 - **Asking for approval at every step.** People stop reading. Make steps harmless, and ask once.

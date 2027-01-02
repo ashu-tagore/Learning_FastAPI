@@ -26,7 +26,13 @@ def git(*args: str) -> str:
 def keep(tmp_path: Path, commit: str) -> None:
     report = tmp_path / "report.json"
     report.write_text(json.dumps({"scores": SCORES}))
-    script = [sys.executable, EVALS / "keep_scores.py", report, commit, tmp_path / "remote"]
+    script = [
+        sys.executable,
+        str(EVALS / "keep_scores.py"),
+        str(report),
+        commit,
+        str(tmp_path / "remote"),
+    ]
     subprocess.run(script, check=True, capture_output=True)
 
 

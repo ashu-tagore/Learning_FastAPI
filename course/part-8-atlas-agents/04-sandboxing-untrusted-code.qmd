@@ -230,6 +230,16 @@ On Linux, put your group into `.env`:
 echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" >> .env
 ```
 
+## Trade-offs *(deep dive)*
+
+**Limits inside Python.** It's tempting to forbid `import os` and a few dangerous functions, and then to run the script in the worker. Every such list has been incomplete, because Python offers too many ways to reach the same thing. The limit has to come from outside the language.
+
+**A hosted sandbox.** Several companies rent them. You save the whole lesson, and the isolation is probably better than ours. It costs money and an account, and the project's code leaves your machine.
+
+**A stronger wall.** Containers share the host's kernel. gVisor puts a second kernel in between, and a small virtual machine brings its own. Both start more slowly and need more setup. For strangers' code as a business you need one of them. For scripts that a model wrote about a public project, on your own machine, a container with everything switched off is a fair level.
+
+**An image per project, not per commit.** The dependencies are in the image, and the files of the run's commit are copied in. An image per commit would be exact in its dependencies, too, but every run would begin with a build. The price: when a project changes its dependencies, somebody has to rebuild the image.
+
 ## Common mistakes
 
 - **`subprocess.run` with a timeout.** That limits time, and nothing else.

@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D67. Long lessons stay, and every stretch task gets its solution (2027-01-02)
+**Decision:** lessons of more than about 3,500 words, most of them in Parts 5, 6, 7 and 9, stay in one piece. Every stretch task has a solution in a collapsed callout, except in 9.5 and 9.6, where the result is the learner's own. Lessons 8.3, 8.4, 8.6 and 8.7 got the trade-offs that were only logged here (D45, D46, D48, D49).
+**Why:** an audit on 2027-01-02 compared the course with its first rules. The long lessons are long because of the depth pass and are marked with deep dives a reader can skip; splitting them would change numbers that other lessons link to. 23 lessons had stretch tasks without a solution, against our own template.
+**Rejected:** splitting lessons after the fact; solutions without running them (where that wasn't possible, the text says so).
+
 ### D66. The scores of `main` are kept as rows on a branch of their own (2027-01-02)
 **Decision:** after each evaluation of `main`, the job `keep-scores` adds a row to `history.csv` on the branch `eval-history`. It is the only CI job on `main` that may write to the repository, runs one script of the standard library, and starts from 30 rows read from old job logs. Agent evaluations stay manual (D51, D58); their results are in the lessons. Extends D30.
 **Why:** the vision asks for scores over time, and artifacts are deleted after 90 days. The 30 rows showed at once that `recall_at_5` moves between 0.64 and 0.68 without any change to retrieval.
