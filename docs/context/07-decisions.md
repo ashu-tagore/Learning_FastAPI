@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D65. A brief may quote code that exists, and no other (2027-01-02)
+**Decision:** every piece of code in a brief's sentences, the "why" of a place included, has to be in the project's files at the run's commit or in the script that reproduced the issue. Blocks of code, diffs and lines of code stay refused. Names alone are free. The header shows the issue's labels from when the run started (migration `0026`). Extends D12 and D49.
+**Why:** an audit on 2027-01-02 got three fixes past the old check: an assignment, a replacement inside a sentence, and a `return` in a "why" field. Of 185 different briefs saved in Part 10 (tuning half), compared with Ignite's release 0.5.5, the new rule refuses 19.
+**Rejected:** refusing all code (most of it quotes the faulty line, the brief's most useful sentence); code from the issue's text as a source (reporters suggest fixes there); a model as judge (it can't explain a refusal). A fix described in words can't be caught, and still has to be understood to be written. The agent's published scores (D63) were measured with the old check and not repeated.
+
 ### D64. What a request may only do once is decided by the database, in one step (2026-12-28)
 **Decision:** a refresh token is marked used by one conditional `UPDATE ... RETURNING`; requests with an `Idempotency-Key` take turns by locking the user's row, and a key is bound to a hash of the body as well (migration `0025`); a second copy of a repository is refused by the unique constraint, not by a check before it. The Redis queue releases messages with a small Lua script and gives a deadline to any in-flight id that has none. A value Postgres can't hold gives 422 `invalid_value`. If `CLIENT_ADDRESS_HEADER` is set and missing from a request, all such requests share one login limit.
 **Why:** the review of the whole course on 2026-12-28 found that each of these did "look, decide, write" in separate steps, or fell back to something a visitor can write. Four refreshes at once with one token gave three sessions. The tests sent one request at a time, so none of them noticed; `test_simultaneous_requests.py` does now.

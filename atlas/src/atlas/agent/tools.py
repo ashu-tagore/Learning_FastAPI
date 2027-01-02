@@ -67,12 +67,13 @@ def make_tools(
         has_sandbox = image is not None
 
         def submit(draft: BriefDraft) -> str:
-            if has_sandbox and reproduction_in(run.conversation) is None:
+            shown = reproduction_in(run.conversation)
+            if has_sandbox and shown is None:
                 raise ToolError(
                     "No script has failed as described yet. Use run_in_sandbox first, or "
                     "report_not_actionable if the problem can't be reproduced."
                 )
-            check_draft(draft, files)
+            check_draft(draft, files, shown.script if shown else "")
             return "Accepted. A person reads it now."
 
         def report(reason: NotActionable) -> str:

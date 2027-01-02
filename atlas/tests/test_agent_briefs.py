@@ -22,7 +22,7 @@ from atlas.agent.workbench import REPRODUCED
 from atlas.api.routes import runs as run_routes
 from atlas.llm import Message, ToolCall, tool_result, user
 from atlas.llm.ollama import OllamaChat
-from atlas.models import AgentRun, Approval, Issue, IssueBrief, Repo, User
+from atlas.models import AgentRun, Approval, Issue, IssueBrief, Label, Repo, User
 from atlas.sandbox import as_tar
 from tests.conftest import sign_up
 from tests.fake_llm import FakeEmbeddings, FakeOllama, asks_for
@@ -79,6 +79,17 @@ def changed(**changes: Any) -> dict[str, Any]:
         ({"test_file": "tests/test_basket.py"}, "no test file tests/test_basket.py"),
         ({"approach": ["```python\nreturn 0\n```"]}, "The person writes the code"),
         ({"approach": ["Write this:\n    if not prices:\n        return 0"]}, "writes the code"),
+        ({"approach": ["Write this:\ncount = len(prices) or 1"]}, "writes the code"),
+        (
+            {"approach": ["Replace `len(prices)` with `max(len(prices), 1)`."]},
+            "isn't in the project: max(len(prices), 1)",
+        ),
+        ({"approach": ["Divide by `len(prices) or 1`."]}, "isn't in the project: len(prices) or 1"),
+        ({"approach": ["Divide by max(len(prices), 1) instead."]}, "isn't in the project: max("),
+        (
+            {"code": [{**DRAFT["code"][0], "why": "It should `return 0` for an empty list."}]},
+            "isn't in the project: return 0",
+        ),
     ],
 )
 def test_a_brief_that_can_be_shown_to_be_wrong_is_sent_back(
@@ -92,6 +103,22 @@ def test_a_brief_that_can_be_shown_to_be_wrong_is_sent_back(
 
 def test_a_correct_brief_is_accepted() -> None:
     check_draft(BriefDraft.model_validate(DRAFT), ProjectFiles(ARCHIVE))
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "The faulty part is `sum(prices) / len(prices)`, in `total()`.",
+        "It calls len(prices)\nwithout asking whether the argument(s) are empty.",
+        "`total([])` from the script should give a number.",
+        "Decide in `shop/cart.py` what `prices` may be. A `TypeError: must be int or float` "
+        "helps nobody.",
+    ],
+)
+def test_a_brief_may_quote_code_that_exists(step: str) -> None:
+    draft = BriefDraft.model_validate(changed(approach=[step]))
+
+    check_draft(draft, ProjectFiles(ARCHIVE), script=SCRIPT)
 
 
 def a_state(conversation: list[Message]) -> RunState:
@@ -126,6 +153,9 @@ def start_run(session: Session, email: str) -> int:
         created_at=func.now(),
     )
     session.add_all([owner, issue])
+    session.flush()
+    names = ("metrics", "bug")
+    issue.labels = [Label(repo_id=issue.repo_id, name=name) for name in names]
     session.flush()
     return create_run(session, owner.id, issue, RunLimits()).id
 
@@ -268,6 +298,7 @@ async def test_the_document_has_its_sections_in_order_and_its_evidence(
         "Open questions",
         "Your explanation",
     ]
+    assert "Labels: bug, metrics" in text
     assert f"https://github.com/a/shop/blob/{COMMIT}/shop/cart.py#L1-L2" in text
     assert "**Fails as described**" in text and "ZeroDivisionError" in text
     assert "You write the code" in text

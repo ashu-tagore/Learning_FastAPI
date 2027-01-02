@@ -97,6 +97,10 @@ The numbers have another use. Server-Sent Events let each event carry an `id`. A
         ({"conventions": [{"path": "AGENTS.md", "quote": "Always write docs."}]}, "this quote"),
         ({"test_file": "tests/test_basket.py"}, "no test file tests/test_basket.py"),
         ({"approach": ["```python\nreturn 0\n```"]}, "The person writes the code"),
+        (
+            {"approach": ["Replace `len(prices)` with `max(len(prices), 1)`."]},
+            "isn't in the project: max(len(prices), 1)",
+        ),
         ...
     ],
 )
@@ -112,8 +116,11 @@ def test_a_brief_that_can_be_shown_to_be_wrong_is_sent_back(changes, problem):
 `BriefDraft` is a Pydantic model like the arguments of every other tool, so the model gets its schema, and mistakes go back as text (lesson 8.2). `check_draft` in `atlas/agent/briefs.py` adds what a schema can't know:
 
 ```python
-def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:
-    """Raise a ToolError that lists everything that can be shown to be wrong."""
+def check_draft(draft: BriefDraft, files: ProjectFiles, script: str = "") -> None:
+    """Raise a ToolError that lists everything that can be shown to be wrong.
+
+    `script` is the run's reproduction. It fails, so quoting from it can't be a fix.
+    """
     problems = [problem for place in draft.code for problem in problems_with_place(place, files)]
     for rule in draft.conventions:
         text = files.read(rule.path)
@@ -124,6 +131,12 @@ def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:
     ...
     if any(looks_like_code(text) for text in prose):
         problems.append("Describe the approach in words. The person writes the code.")
+    new_code = files.missing([code for text in prose for code in code_in(text)], also_in=script)
+    if new_code:
+        problems.append(
+            f"This code isn't in the project: {'; '.join(new_code)}. Quote only code that is "
+            "there, and describe a change in words. The person writes the code."
+        )
     if problems:
         raise ToolError("The brief was not accepted. " + " ".join(problems))
 ```
@@ -131,6 +144,18 @@ def check_draft(draft: BriefDraft, files: ProjectFiles) -> None:
 It collects *all* problems before it answers. One at a time would cost a model call each.
 
 Asking for quotes is a cheap trick with a large effect. "Follows the project's conventions" can't be checked. A sentence copied word for word can.
+
+### Quoting code, but not writing it
+
+The last rule took us two attempts. The first version only refused blocks of code and lines such as `return 0`. That's easy to get around without meaning to: *"Replace `len(prices)` with `max(len(prices), 1)`"* is a sentence, and the whole fix.
+
+The obvious answer is to refuse all code. We looked at the briefs our own agent had written, and it would have been wrong. Most code in them is a **quotation**: "The line `_, indices = torch.topk(y_pred, k=max_k, dim=-1)` fails if..." That's the most useful sentence in the brief.
+
+So the rule isn't "no code" but "**no new code**", and that can be checked: what a brief quotes has to be in the project's files at the run's commit. `code_in` finds the pieces of code in a sentence, and `missing` looks for them in the snapshot, without minding spaces. Names such as `top_k` or `compute()` may always be written. The reproduction counts as a source, too: a script that fails can't be the fix. The issue's text doesn't count, because people often suggest a fix there.
+
+We ran the new rule over 185 different briefs saved from our experiments. It refuses 19. Some hold a real fix, such as `y_pred = (y_pred >= 0.5).long()`. Others are honest sentences that write a condition in code, like `len(y) == len(y_pred)`. Those cost the model one more round, in which it has to say it in words.
+
+What it can't catch is a fix in plain words: "take the smaller of k and the size of the last dimension". No rule can, and it's a smaller problem. You still have to write the code, and for that you have to understand the sentence.
 
 ### Where the reproduction comes from
 
@@ -165,6 +190,8 @@ with ctx.session_factory() as session, session.begin():
 ```
 
 If they were separate, a crash in between would leave a run that has submitted its brief and goes on working.
+
+The brief's header also names the labels that the issue had when the run started. They're copied into the run like its title (migration `0026`), because the issue's own row disappears when the issue closes.
 
 Migration `0020` adds the tables `issue_briefs` and `approvals`, one row per run at most, and the new states. The old column `answer` stays for one more release, unused, because the old version of the code still writes it during a deployment (lesson 7.7).
 
@@ -334,4 +361,4 @@ Not in the agent worker's `end_run`: it would send mail inside a transaction, an
 
 ## What changed in the project
 
-`atlas/agent/briefs.py` (the form, its check, the document), `atlas/agent/projects.py`; the tools `submit_brief` and `report_not_actionable`, reminders; `issue_briefs`, `approvals` and three states (migration 0020); `POST /runs/{id}/approve` and `/reject`, `GET /runs/{id}/events`, `GET /briefs/{id}` and `/briefs/{id}.md`; the Runs tab. Commit: `feat: Added Issue Briefs that a person has to explain before they count`.
+`atlas/agent/briefs.py` (the form, its check, the document), `atlas/agent/projects.py`; the tools `submit_brief` and `report_not_actionable`, reminders; `issue_briefs`, `approvals` and three states (migration 0020), `agent_runs.issue_labels` (migration 0026); `POST /runs/{id}/approve` and `/reject`, `GET /runs/{id}/events`, `GET /briefs/{id}` and `/briefs/{id}.md`; the Runs tab. Commit: `feat: Added Issue Briefs that a person has to explain before they count`.

@@ -520,6 +520,9 @@ class AgentRun(Base):
     # By number, like a note: the issue's own row goes when the issue closes.
     issue_number: Mapped[int]
     issue_title: Mapped[str] = mapped_column(Text)
+    issue_labels: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     # The code it looks at and runs. The project may move on meanwhile (lesson 8.6).
     commit: Mapped[str] = mapped_column(String(40), server_default="")
     status: Mapped[str] = mapped_column(String(20), default="queued", server_default="queued")
