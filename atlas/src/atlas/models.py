@@ -65,6 +65,9 @@ class Repo(Base):
     embedded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The commit the stored index reflects; the next sync indexes only what changed since.
     indexed_commit: Mapped[str | None] = mapped_column(String(40))
+    # When that commit was last found to be the newest (lesson 6.7). indexed_at only moves when
+    # the code changes, so it can't tell a quiet project from a broken sync.
+    code_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Conditional requests (lesson 5.3): GitHub's etag for the last issues poll, and the
     # newest `updated_at` seen so far, which is where the next poll starts.
     issues_etag: Mapped[str | None] = mapped_column(String(200))
@@ -364,9 +367,15 @@ class LlmCall(Base):
     """One request to a language model: what it was for, its size, time and cost (6.2)."""
 
     __tablename__ = "llm_calls"
-    __table_args__ = (Index("ix_llm_calls_created", "created_at"),)
+    __table_args__ = (
+        Index("ix_llm_calls_created", "created_at"),
+        Index("ix_llm_calls_user_created", "user_id", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # Who caused it, for their usage page and daily limit (lesson 8.3). Null from the command
+    # line, and once the account is deleted: the bill stays, the name goes.
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     provider: Mapped[str] = mapped_column(String(20))
     model: Mapped[str] = mapped_column(String(100))
     purpose: Mapped[str] = mapped_column(String(50))

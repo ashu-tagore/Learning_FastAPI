@@ -279,8 +279,16 @@ def score_fits(ctx: WorkerContext, job: Job, repo: Repo) -> None:
         learners = session.scalars(select(User).where(User.skills_profile != "")).all()
         for learner in learners:
             left = SCORING_SECONDS - (time.monotonic() - started)
-            summary = score_user_issues(session, ctx.chat, learner, repo.full_name, seconds=left)
-            if summary.remaining:
+            summary = score_user_issues(
+                session,
+                ctx.chat,
+                learner,
+                repo.full_name,
+                seconds=left,
+                daily_limit_usd=ctx.settings.daily_limit_usd,
+            )
+            # Queued again, it would only meet the same limit: the next schedule is soon enough.
+            if summary.remaining and not summary.limit_reached:
                 raise MoreWorkRemains(f"{summary.remaining} issues remain for a learner")
     with ctx.session_factory() as session, session.begin():
         mark_succeeded(session, job)
@@ -308,6 +316,7 @@ def sync_repo(ctx: WorkerContext, job: Job, repo: Repo) -> None:
             # First sync, or history was rewritten upstream: nothing to diff against.
             storage.index_folder(session, repo.full_name, path)
         repo.indexed_commit = head
+        repo.code_synced_at = func.now()
         mark_succeeded(session, job)
 
 

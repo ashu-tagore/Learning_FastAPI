@@ -29,7 +29,7 @@ def phase_after(*exchanges: list[Message], has_sandbox: bool = True) -> Phase:
 
 def run_after(*exchanges: list[Message]) -> RunState:
     conversation = [TASK, *(message for exchange in exchanges for message in exchange)]
-    return RunState(1, "running", "a/shop", "c" * 40, conversation, 0, 15, 0, 1000, 0.0, 60, 1)
+    return RunState(1, "running", "a/shop", "c" * 40, conversation, 0, 15, 0, 1000, 0.0, 60, 1, 1)
 
 
 def did(tool: str, answer: str, is_error: bool = False) -> list[Message]:

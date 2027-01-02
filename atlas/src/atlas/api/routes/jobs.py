@@ -1,5 +1,8 @@
 """Background jobs as seen through the API: queue them, then watch them (lesson 5.2)."""
 
+import logging
+
+import redis
 from fastapi import APIRouter, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +14,8 @@ from atlas.api.schemas import JobOut
 from atlas.jobs import create_job
 from atlas.models import Job
 from atlas.queue import JobQueue
+
+logger = logging.getLogger("atlas.api")
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -37,9 +42,13 @@ async def queue_jobs(
             new_job_ids.append(job_id)
     await session.commit()
 
-    for job_id in new_job_ids:
-        # The Redis client is synchronous; a thread keeps it from blocking the event loop.
-        await run_in_threadpool(queue.send, job_id)
+    try:
+        for job_id in new_job_ids:
+            # The Redis client is synchronous; a thread keeps it from blocking the event loop.
+            await run_in_threadpool(queue.send, job_id)
+    except redis.RedisError:
+        # Not the visitor's problem: the jobs are saved, and the scheduler sends them later.
+        logger.warning("couldn't send jobs to the queue", exc_info=True)
     return list(await session.scalars(select(Job).where(Job.id.in_(job_ids)).order_by(Job.id)))
 
 

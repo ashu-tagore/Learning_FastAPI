@@ -7,9 +7,12 @@ from typing import Any
 
 import httpx
 import pytest
+import redis
+from fastapi import FastAPI
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from atlas.api.deps import get_queue
 from atlas.models import Job
 from tests.conftest import RecordingQueue, sign_up
 from tests.test_api_resources import admin_headers
@@ -44,6 +47,33 @@ async def test_adding_a_repository_queues_its_first_sync(
     await add_ignite(client, async_session)
 
     assert len(sent_jobs.sent) == 2
+
+
+class SilentQueue(RecordingQueue):
+    """Redis hangs: every command runs into its time limit."""
+
+    def send(self, job_id: int, delay_seconds: float = 0) -> None:
+        super().send(job_id)
+        raise redis.TimeoutError("Timeout reading from socket")
+
+
+async def test_a_job_that_cant_be_sent_is_saved_and_not_an_error(
+    api_app: FastAPI, client: httpx.AsyncClient, async_session: AsyncSession
+) -> None:
+    repo_id = await add_ignite(client, async_session)
+    admin = await admin_headers(client, async_session)
+    await async_session.execute(update(Job).values(status="succeeded"))
+    await async_session.commit()
+    silent = SilentQueue()
+    api_app.dependency_overrides[get_queue] = lambda: silent
+
+    response = await client.post(f"/repos/{repo_id}/sync", headers=admin)
+
+    assert response.status_code == 202
+    # The scheduler sends what waits in the table (lesson 5.2).
+    assert [job["status"] for job in response.json()["jobs"]] == ["queued", "queued"]
+    # One wait is enough: the second job would only meet the same silence.
+    assert len(silent.sent) == 1
 
 
 async def test_sync_now_reuses_pending_jobs_and_sends_nothing_new(

@@ -4,6 +4,7 @@ Nothing else in Atlas reads os.environ. Each setting is typed and validated here
 so a missing or malformed value fails at startup with a clear message.
 """
 
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -51,6 +52,9 @@ class Settings(BaseSettings):
     # Embeddings for semantic search (lesson 6.4). Changing the model means re-embedding
     # everything, and a model with other dimensions needs a migration of the vector column.
     embedding_model: str = "nomic-embed-text"
+    # What one person's model calls may cost in a day, in dollars (lesson 8.3). Unset: no limit.
+    # With one, a model whose price Atlas doesn't know is refused. Local models cost nothing.
+    daily_limit_usd: Decimal | None = Field(default=None, gt=0)
     # What one agent run may use (lesson 8.3). Copied into the run when it starts, so a
     # change is for new runs only.
     agent_max_turns: int = Field(default=15, ge=1)

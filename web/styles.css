@@ -99,3 +99,8 @@ mark { background: color-mix(in srgb, var(--accent) 25%, transparent); color: in
 .steps pre, .brief { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
 .brief { border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem; }
 #new-conversation { margin-top: 0.75rem; }
+table.usage { width: 100%; border-collapse: collapse; display: block; overflow-x: auto; }
+table.usage th, table.usage td { padding: 0.4rem 0.75rem 0.4rem 0; text-align: left; border-bottom: 1px solid var(--border); }
+/* Numbers of one kind are only comparable at a glance when their digits line up. */
+table.usage :is(th, td):nth-child(n + 3) { text-align: right; font-variant-numeric: tabular-nums; }
+table.usage td { white-space: nowrap; }

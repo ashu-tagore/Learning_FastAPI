@@ -182,6 +182,7 @@ document.querySelectorAll("[role=tab]").forEach((tab) => {
     if (tab.dataset.tab === "fits") loadFits();
     if (tab.dataset.tab === "saved") loadSaved();
     if (tab.dataset.tab === "runs") loadRuns();
+    if (tab.dataset.tab === "usage") loadUsage();
   });
 });
 
@@ -343,6 +344,25 @@ $("#new-conversation").addEventListener("click", () => {
   $("#exchanges").replaceChildren();
   $("#new-conversation").hidden = true;
 });
+
+// How old the code is that answers come from. The commit alone wouldn't tell: a quiet project
+// and a broken sync look the same.
+async function showFreshness() {
+  const repos = (await api("/repos")).filter((repo) => repo.indexed_commit);
+  const lines = repos.map((repo) => {
+    const checked = repo.code_synced_at ? `last checked ${timeAgo(repo.code_synced_at)}` : "never checked";
+    return `${repo.full_name} at commit ${repo.indexed_commit.slice(0, 7)}, ${checked}`;
+  });
+  $("#freshness").textContent = lines.join(" · ");
+}
+
+function timeAgo(moment) {
+  const minutes = Math.round((Date.now() - new Date(moment)) / 60_000);
+  const inWords = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  if (minutes < 60) return inWords.format(-minutes, "minute");
+  if (minutes < 48 * 60) return inWords.format(-Math.round(minutes / 60), "hour");
+  return inWords.format(-Math.round(minutes / 60 / 24), "day");
+}
 
 // ---------- Search (offset pagination) ----------
 
@@ -609,6 +629,42 @@ $("#download-brief").addEventListener("click", () => {
   URL.revokeObjectURL(link.href);
 });
 
+// ---------- Usage ----------
+
+// Costs arrive as text, so that no digit is lost. They are only shown here, never added up.
+function dollars(cost) {
+  if (cost === null) return "unknown";
+  return Number(cost) === 0 ? "$0" : `$${Number(cost).toFixed(4)}`;
+}
+
+function usageRow(row) {
+  const cells = [
+    row.day,
+    row.purpose,
+    row.calls.toLocaleString("en"),
+    row.input_tokens.toLocaleString("en"),
+    row.output_tokens.toLocaleString("en"),
+    dollars(row.cost_usd),
+  ];
+  const line = document.createElement("tr");
+  for (const text of cells) {
+    const cell = document.createElement("td");
+    cell.textContent = text;
+    line.append(cell);
+  }
+  return line;
+}
+
+async function loadUsage() {
+  const usage = await api("/usage");
+  const spent = `Today: ${dollars(usage.cost_today_usd)}`;
+  const hasLimit = usage.daily_limit_usd !== null;
+  $("#usage-today").textContent = hasLimit
+    ? `${spent} of $${usage.daily_limit_usd}. The day ends at midnight UTC.`
+    : `${spent}. There is no daily limit.`;
+  $("#usage-rows").replaceChildren(...usage.days.map(usageRow));
+}
+
 // ---------- Profile ----------
 
 $("#profile-form").addEventListener("submit", async (event) => {
@@ -637,6 +693,7 @@ async function start() {
     $("#signin").hidden = true;
     $("#app").hidden = false;
     $("#account").hidden = false;
+    showFreshness().catch(() => {}); // a missing line must not sign anybody out
   } catch {
     tokens.clear();
   }

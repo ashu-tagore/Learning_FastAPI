@@ -155,7 +155,7 @@ Everything runs locally in Docker (D35): no cloud account and no cost.
 |---|---|---|
 | 8.1 | What an agent is: the loop, tools, stopping, and when not to build one | Minimal loop |
 | 8.2 | Designing tools: strict schemas, errors as data, MCP | Tool registry |
-| 8.3 | Durable runs: a state machine in Postgres, the agent worker, pause, resume, cancel | `agent_runs`, `run_steps` |
+| 8.3 | Durable runs: a state machine in Postgres, the agent worker, pause, resume, cancel; what it costs, and a daily limit | `agent_runs`, `run_steps`, `GET /usage` |
 | 8.4 | Sandboxing untrusted code: per-repo images, no network, resource limits | `sandbox/`, Ignite image |
 | 8.5 | Issue scouting: syncing good first issues, fit scoring against a skills profile | Ranked issues |
 | 8.6 | The reproduction loop: write, run, verify, run the project's checks, bounded iterations | Repro step |

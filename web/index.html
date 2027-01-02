@@ -40,6 +40,7 @@
         <button role="tab" data-tab="fits">For you</button>
         <button role="tab" data-tab="saved">Saved</button>
         <button role="tab" data-tab="runs">Runs</button>
+        <button role="tab" data-tab="usage">Usage</button>
         <button role="tab" data-tab="profile">Profile</button>
       </nav>
 
@@ -48,6 +49,7 @@
           <input id="question" placeholder="e.g. How do I stop training early?" aria-label="Your question" maxlength="1000" required>
           <button type="submit">Ask</button>
         </form>
+        <p id="freshness" class="meta"></p>
         <button id="new-conversation" type="button" class="secondary" hidden>New conversation</button>
         <div id="exchanges"></div>
       </div>
@@ -103,6 +105,17 @@
           <button type="button" id="download-brief" hidden>Download as Markdown</button>
           <p id="run-message" class="message" role="status"></p>
         </section>
+      </div>
+
+      <div data-panel="usage" class="panel" hidden>
+        <p id="usage-today" role="status"></p>
+        <table class="usage">
+          <thead>
+            <tr><th>Day (UTC)</th><th>Feature</th><th>Calls</th><th>Tokens read</th><th>Tokens written</th><th>Cost</th></tr>
+          </thead>
+          <tbody id="usage-rows"></tbody>
+        </table>
+        <p class="meta">A token is a word or a piece of one. Models that run on Atlas's own machine cost nothing.</p>
       </div>
 
       <div data-panel="profile" class="panel" hidden>

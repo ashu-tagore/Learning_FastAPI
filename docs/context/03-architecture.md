@@ -62,7 +62,7 @@ class EmbeddingProvider(Protocol):
 | `OllamaChat` | Default chat (decision D28) | Ollama's HTTP API via `httpx`. Default model `qwen3:1.7b`, configurable. |
 | `OllamaEmbeddings` | Default embeddings | Local, free. `nomic-embed-text` (768 dimensions), configurable. |
 
-Every call is logged to `llm_calls` (provider, model, purpose, input and output tokens, cost, latency, run id). Cost and rate limits are enforced from that table.
+Every call is logged to `llm_calls` (who caused it, provider, model, purpose, input and output tokens, cost, latency). The daily limit per person (`DAILY_LIMIT_USD`, off by default, D68) is enforced from that table; rate limits are in Redis.
 
 `ChatRequest`, `ChatResult` and `ChatEvent` are deliberately thin neutral types at the boundary. Inside each implementation we use that provider's own SDK types.
 
@@ -186,7 +186,7 @@ erDiagram
 | `run_steps` | run_id, ordinal (unique together), kind (task, model, tool), content, tool_name, arguments, tool_calls, provider_content, llm_call_id |
 | `approvals` | run_id (one per run), user_id, decision, explanation, decided_at |
 | `issue_briefs` | run_id (one per run), sections (JSON, as submitted), script and output of the reproduction; the Markdown is rendered when read |
-| `llm_calls` | provider, model, purpose, tokens in, cached and out, cost_usd, latency_ms, stop_reason |
+| `llm_calls` | user_id (null from the command line, and after the account is deleted), provider, model, purpose, tokens in, cached and out, cost_usd, latency_ms, stop_reason |
 
 Tables that only one feature uses (`refresh_tokens`, `notifications`, `digests`, `outbox_events`, `account_deletions`) are left out here; `atlas/src/atlas/models.py` has them all.
 
@@ -215,5 +215,5 @@ The full threat model, with accepted risks and how to change each secret, is in 
 - GitHub token: fine-grained, read-only, public repositories only.
 - Issue and repository text is untrusted. It is delimited in prompts, and the agent's tools have no outward side effects, so injected instructions cannot cause harm beyond a bad brief.
 - Short-lived JWT access tokens plus rotating refresh tokens; Argon2 password hashing; optional GitHub sign-in with identity scopes only; `admin` role for repository management.
-- Per-user rate limits and LLM spend limits.
+- Per-user rate limits and an optional daily limit on the cost of model calls. Requests of more than 1 MB are refused while they arrive.
 - Every agent step and approval is in an append-only audit trail.

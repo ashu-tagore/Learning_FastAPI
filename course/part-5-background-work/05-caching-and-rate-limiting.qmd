@@ -106,7 +106,7 @@ sliding window log  allowed 60 of 120 requests made within 0.2 seconds
 
 ### Failing open
 
-If Redis is down, what should the limiter do? **Failing closed** (reject everything) turns a Redis outage into a search outage. **Failing open** (allow everything) keeps search working without limits for a while. For a search limit, availability wins: Atlas fails open and logs a warning. A limit that protected money (Part 6's LLM spend limit) would fail closed.
+If Redis is down, what should the limiter do? **Failing closed** (reject everything) turns a Redis outage into a search outage. **Failing open** (allow everything) keeps search working without limits for a while. For a search limit, availability wins: Atlas fails open and logs a warning. A limit that protects money, such as the daily one in lesson 8.3, fails closed.
 
 ```{mermaid}
 flowchart TD

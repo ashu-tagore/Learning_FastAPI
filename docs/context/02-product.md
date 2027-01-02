@@ -86,7 +86,7 @@ All JSON unless noted. Auth is a bearer JWT except where marked public.
 | Ask | `POST /ask` (Server-Sent Events stream), `GET /conversations`, `GET /conversations/{id}`, `POST /answers/{id}/feedback`, `POST /explain` (one file, streamed like an answer) |
 | Runs | `POST /runs`, `GET /runs`, `GET /runs/{id}`, `GET /runs/{id}/events` (SSE), `POST /runs/{id}/approve`, `POST /runs/{id}/reject`, `POST /runs/{id}/cancel` |
 | Briefs | `GET /briefs/{id}`, `GET /briefs/{id}.md` |
-| Usage | `GET /usage` (tokens and cost per day, per feature) |
+| Usage | `GET /usage?days=` (my tokens and cost per day, per feature, and today's limit) |
 | Webhooks | `POST /webhooks/github` (HMAC-verified, public) |
 | Ops | `GET /health` (liveness, public), `GET /ready` (readiness, public) |
 

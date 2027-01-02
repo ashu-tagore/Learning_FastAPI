@@ -122,7 +122,7 @@ def test_a_brief_may_quote_code_that_exists(step: str) -> None:
 
 
 def a_state(conversation: list[Message]) -> RunState:
-    return RunState(1, "running", "a/shop", COMMIT, conversation, 0, 9, 0, 999, 0.0, 60, 1)
+    return RunState(1, "running", "a/shop", COMMIT, conversation, 0, 9, 0, 999, 0.0, 60, 1, 1)
 
 
 def test_only_the_sandbox_can_say_that_something_was_reproduced() -> None:

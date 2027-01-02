@@ -92,10 +92,10 @@ def test_deleting_an_account_empties_every_table(session: Session, person: int) 
     delete_account(session, person)
     session.flush()
 
-    left = {name: rows_in(session, name) for name in tables_about_people()}
+    left = {name: rows_in(session, name) for name in tables_about_people() - {"llm_calls"}}
     assert left == dict.fromkeys(left, 0)
     # What answers cost stays known; it no longer leads to anybody.
-    assert session.scalar(select(func.count()).select_from(LlmCall)) == 1
+    assert session.scalars(select(LlmCall.user_id)).all() == [None]
 
 
 def test_an_id_can_be_deleted_twice(session: Session, person: int) -> None:

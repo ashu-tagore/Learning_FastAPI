@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from atlas import __version__
+from atlas.api.body_limit import BodyLimit
 from atlas.api.deps import SessionDep, SessionFactoryDep
 from atlas.api.errors import ApiError
 from atlas.api.guard import Guard
@@ -45,6 +46,7 @@ from atlas.api.routes import (
     repos,
     runs,
     search,
+    usage,
     users,
     webhooks,
 )
@@ -193,7 +195,10 @@ def create_app(
             if replica_engine is not None:
                 trace_queries(replica_engine)
         # Connects lazily, on the first send: the API starts even while Redis is down.
-        redis_client = redis.Redis.from_url(settings.redis_url)
+        # Short limits: a visitor waits for it, and the scheduler sends what didn't arrive.
+        redis_client = redis.Redis.from_url(
+            settings.redis_url, socket_timeout=0.5, socket_connect_timeout=0.5
+        )
         app.state.queue = RedisQueue(redis_client)
         # Creating the client makes no network call; nor does signing a download link.
         app.state.snapshots = SnapshotStore(make_s3_client(settings), settings.snapshot_bucket)
@@ -233,6 +238,9 @@ def create_app(
     # answers perhaps from Claude (lesson 7.9).
     app.state.embedding_guard = Guard("embeddings")
     app.state.chat_guard = Guard("chat")
+
+    # Added first, so it's the innermost: its refusal becomes a normal answer, with an id.
+    app.add_middleware(BodyLimit)
 
     @app.middleware("http")
     async def add_headers(
@@ -353,6 +361,7 @@ def create_app(
         ask,
         runs,
         briefs,
+        usage,
         internal,
     ):
         app.include_router(module.router)

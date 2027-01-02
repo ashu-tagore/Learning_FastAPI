@@ -115,7 +115,7 @@ def _rows(session: Session, statement: Select[Any]) -> Rows:
 
 
 def delete_account(session: Session, user_id: int) -> None:
-    """Delete the person; every table that points at them follows (ON DELETE CASCADE).
+    """Delete the person; what points at them follows, except that model calls only lose the name.
 
     What stays is a number and a time. If a backup from before is ever restored, that is
     how Atlas knows whom to delete again.

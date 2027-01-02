@@ -282,6 +282,8 @@ I saw each of them fail once, on a copy of the code with the protection taken ou
 
 **When not to bother.** A tool that five colleagues use needs no export endpoint. The inventory is worth it even there: it's one page, and it's how you notice what your logs contain.
 
+**The bill stays, the name goes.** The log of model calls is the one table that isn't emptied. From lesson 8.3 on, each call names the person who caused it, for their usage page and their daily limit. When the account is deleted, `ON DELETE SET NULL` removes only that name. What a month has cost must still add up afterwards, and a number of tokens without a person tells nobody anything.
+
 ## Common mistakes
 
 - **Treating a soft delete as a deletion.** The row is hidden from your users, not from you, a leak, or a backup.

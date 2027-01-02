@@ -75,6 +75,25 @@ def test_sync_repo_clones_and_indexes(worker: WorkerContext, upstream: Path) -> 
     assert indexed_paths(worker) == ["README.md", "engine.py"]
 
 
+def test_a_sync_without_news_still_says_when_it_looked(
+    worker: WorkerContext, upstream: Path
+) -> None:
+    repo_id = add_repo(worker)
+    run_job(worker, queue_job(worker, "sync_repo", repo_id))
+    long_ago = datetime(2026, 1, 1, tzinfo=UTC)
+    with worker.session_factory() as session, session.begin():
+        repo = session.get_one(Repo, repo_id)
+        indexed_at = repo.indexed_at
+        repo.code_synced_at = long_ago
+
+    run_job(worker, queue_job(worker, "sync_repo", repo_id))
+
+    with worker.session_factory() as session:
+        repo = session.get_one(Repo, repo_id)
+        assert repo.code_synced_at is not None and repo.code_synced_at > long_ago
+        assert repo.indexed_at == indexed_at
+
+
 def test_second_sync_indexes_only_what_changed(worker: WorkerContext, upstream: Path) -> None:
     repo_id = add_repo(worker)
     run_job(worker, queue_job(worker, "sync_repo", repo_id))

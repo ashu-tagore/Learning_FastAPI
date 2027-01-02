@@ -11,6 +11,7 @@ Everything Atlas knows about people, why, and when it goes (lesson 7.11). Update
 | Skills profile, issue scores | Ranking issues for the person | The account is deleted |
 | Saved issues, notes, conversations, feedback | The person's own work | They or their account are deleted |
 | Agent runs, their steps, Issue Briefs, approvals with explanations | The person's own work, and what the agent did | The account is deleted |
+| Model calls (`llm_calls`): who caused them, purpose, size and cost, never text | The usage page and the daily limit | The name goes with the account; size and cost stay, for the bill |
 | Notifications, digests | Telling the person what changed | 90 days |
 | Refresh tokens (hashes) | Staying signed in, noticing theft | They expire (30 days) |
 | Idempotency keys, with a copy of the answer | Safe retries | 1 day |
@@ -19,7 +20,7 @@ Everything Atlas knows about people, why, and when it goes (lesson 7.11). Update
 | Deleted accounts: number and time only | Deleting them again after a restore | 90 days |
 | Authors and texts of public GitHub issues | Shown with the issue | The issue closes on GitHub |
 
-Model calls (`llm_calls`) hold sizes and costs, never text or a user.
+Calls from before migration `0027`, and calls from the command line, name nobody.
 
 ## Outside the database
 
