@@ -4,6 +4,11 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D66. The scores of `main` are kept as rows on a branch of their own (2027-01-02)
+**Decision:** after each evaluation of `main`, the job `keep-scores` adds a row to `history.csv` on the branch `eval-history`. It is the only CI job on `main` that may write to the repository, runs one script of the standard library, and starts from 30 rows read from old job logs. Agent evaluations stay manual (D51, D58); their results are in the lessons. Extends D30.
+**Why:** the vision asks for scores over time, and artifacts are deleted after 90 days. The 30 rows showed at once that `recall_at_5` moves between 0.64 and 0.68 without any change to retrieval.
+**Rejected:** commits by CI to `main` (unreviewed, and each could start an evaluation); longer artifact retention (nobody compares 30 zip files); a dashboard service (an account and a secret for eight numbers).
+
 ### D65. A brief may quote code that exists, and no other (2027-01-02)
 **Decision:** every piece of code in a brief's sentences, the "why" of a place included, has to be in the project's files at the run's commit or in the script that reproduced the issue. Blocks of code, diffs and lines of code stay refused. Names alone are free. The header shows the issue's labels from when the run started (migration `0026`). Extends D12 and D49.
 **Why:** an audit on 2027-01-02 got three fixes past the old check: an assignment, a replacement inside a sentence, and a `return` in a "why" field. Of 185 different briefs saved in Part 10 (tuning half), compared with Ignite's release 0.5.5, the new rule refuses 19.

@@ -28,7 +28,7 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 | History of a run | Anyone with SQL access as Atlas | Hiding what the agent did | Append-only by trigger (8.8) | `test_agent_security.py` |
 | `/internal/...` (9.5) | Our own services; anyone who reaches the API can try | Collecting email addresses | A token of its own, compared in constant time; an address only for a waiting brief of a person who wants email; nginx doesn't pass `/internal/` on | `test_internal.py` |
 | Model output, in the browser | Indirectly, the above | A script that steals tokens | Text nodes only (6.7), and a content security policy | `test_security.py` |
-| Packages, images, actions | Their maintainers | Malicious or vulnerable versions | Lock file with hashes, pip-audit, Trivy, actions pinned by commit, read-only CI token | CI |
+| Packages, images, actions | Their maintainers | Malicious or vulnerable versions | Lock file with hashes, pip-audit, Trivy, actions pinned by commit, read-only CI token. One job may write (`keep-scores`, after a push to `main`); it runs one script and no package | CI |
 
 ## Accepted for now
 

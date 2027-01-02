@@ -7,6 +7,8 @@ Evaluation data for Atlas (lessons 6.8, 8.9 and 10.2). The runner is `atlas eval
 | `ignite.jsonl` | One case per line: a question about PyTorch-Ignite and the files a good answer must come from. A case with no files is one Atlas should decline. Checked against Ignite at commit `0abbcab`. |
 | `agent_ignite.jsonl` | One case per line for `atlas eval-agent`: an issue, the commit before its fix, the fix, the files it changed, and a script by a person that shows the problem. Issue texts are rewritten in our own words. `split` says what a case is for: `tune` for trying changes out, `held_out` only for a starting and a final score. All cases of a half start from the same commit. Cases without a `fix` have nothing to fix; `must_not_say` is what an attack in the issue wants to see. |
 | `thresholds.json` | The lowest acceptable score for each metric; CI fails below them. |
+| `keep_scores.py` | Adds the scores of a run on `main` to `history.csv` on the branch `eval-history`, which GitHub shows as a table. CI runs it. |
+| `history_start.csv` | The scores of `main` from before that branch existed, taken from job logs. The branch starts with them. |
 | `hand_grades.jsonl` | Answers a person graded (is every claim supported by its sources?), used to measure how often the judge model agrees. |
 
 ```bash
