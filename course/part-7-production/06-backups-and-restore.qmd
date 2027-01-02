@@ -376,6 +376,96 @@ Nothing was lost while it was broken: Postgres kept the files, and archived them
 - Copy each finished backup and WAL file to the SeaweedFS bucket with a separate process, and restore from there. Why is it better not to upload inside `archive_command` itself?
 - Measure how restore time grows: re-index Ignite 50 times after a backup and restore to the end. How often would you take a base backup to stay under an RTO of one minute?
 
+::: {.callout-tip collapse="true" title="Solution: cleaning up safely"}
+```bash
+set -euo pipefail
+KEPT=7
+DRY_RUN="${1:-}"
+cd /backups/base
+
+old=$(ls -d 2* | head --lines=-"$KEPT")
+oldest_kept=$(ls -d 2* | tail --lines="$KEPT" | head --lines=1)
+# The label says "START WAL LOCATION: 1/51000028 (file 000000010000000100000051)".
+first_needed=$(sed --quiet 's/^START WAL LOCATION.*(file \(.*\))$/\1/p' "$oldest_kept/backup_label")
+echo "keeping $oldest_kept and newer, which need the WAL from $first_needed on"
+echo "not needed any more:" ${old:-no backup}
+
+if [ "$DRY_RUN" = "-n" ]; then
+    pg_archivecleanup -n -x .gz /backups/wal "$first_needed" | wc --lines
+    exit
+fi
+# Backups first. Stopped halfway, this leaves WAL that nobody needs, which is harmless.
+if [ -n "$old" ]; then
+    rm --recursive $old
+fi
+pg_archivecleanup -x .gz /backups/wal "$first_needed"
+```
+
+Save it as `clean.sh` and run it with the `backup` service, first with `-n`:
+
+```text
+$ docker compose run --rm -T -v ./clean.sh:/clean.sh --entrypoint bash backup /clean.sh -n
+keeping 20270102T043738Z and newer, which need the WAL from 000000010000000100000053 on
+not needed any more: 20270102T043733Z 20270102T043735Z
+2
+```
+
+On another occasion, after a large import, cleaning took our WAL folder from 1.2 GB to 728 kB.
+
+And the other way round? If you remove the WAL first and the script stops there, the two old backups are still in the list, and can't be restored: the WAL they need is gone. They look like backups, and aren't. Delete in the order in which each stop leaves something that works.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: a copy somewhere else"}
+The important idea is which files are finished. Both scripts of this lesson write under another name first, and rename at the end. So everything that matches `wal/*.gz` and `base/2*` is complete and may be copied:
+
+```python
+pages = s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET)
+there = {item["Key"] for page in pages for item in page.get("Contents", [])}
+
+for wal in sorted(folder.glob("wal/*.gz")):
+    key = f"wal/{wal.name}"
+    if key not in there:
+        s3.upload_file(str(wal), BUCKET, key)
+for backup in sorted(folder.glob("base/2*")):
+    key = f"base/{backup.name}.tar.gz"
+    if key not in there:
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            tar.add(backup, arcname=backup.name)
+        s3.put_object(Bucket=BUCKET, Key=key, Body=archive.getvalue())
+```
+
+You can run it again at any time, because it copies only what isn't there yet. (A backup of many gigabytes doesn't fit into memory; write the archive to a file then.)
+
+Then the proof. We downloaded everything into an empty folder and started `start-restored.sh` with it, without the original volume:
+
+```text
+restoring backup 20270102T043936Z, then WAL up to the end of the archive
+LOG:  archive recovery complete
+```
+
+All 4,596 chunks were there.
+
+Why not upload inside `archive_command`? Because Postgres keeps every WAL file until the command succeeds. If the storage is unreachable for a day, the files pile up on the database's own disk, and when it's full, the database stops (lesson 7.13 stages that). An outage of your backups would become an outage of Atlas.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: how restore time grows"}
+We restored to the end of the archive after a fresh backup, and again after 25 and 50 re-indexings:
+
+```text
+re-indexings   WAL files replayed   restore
+ 0              2                   2.1 s
+25             19                   5.1 s
+50             36                   8.6 s
+```
+
+A straight line: 2 seconds for copying the backup, then a little under 0.2 seconds for each WAL file of 16 MB. With that, one minute is enough for about 300 files, or 5 GB of WAL.
+
+So the answer isn't a time but an amount: take a base backup before 5 GB of WAL have collected since the last one. Atlas writes far less in a day, and a daily backup is plenty.
+
+Be careful with this number. The database here has 67 MB, and copying it takes no time. With 100 GB, copying alone may take ten minutes, and no amount of base backups brings you under one. Then you need a replica that takes over (lesson 7.5).
+:::
+
 ## What changed in the project
 
 `compose.yml`: `db` archives WAL to a new `atlas-backups` volume; new services `backup` (run once a day) and `db-restored` (a second server made from the backups, on port 5434). `postgres/`: `start-db.sh`, `archive-wal.sh`, `backup.sh`, `start-restored.sh`. CI: a `restore-drill` job that recovers a deleted note on every change. Commit: `feat: Added backups, point-in-time recovery and a restore drill`.

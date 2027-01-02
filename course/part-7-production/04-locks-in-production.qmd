@@ -501,6 +501,93 @@ ERROR:  canceling statement due to user request
 - `atlas init-db` retries when a *lock* times out. Read the Postgres documentation on `deadlock_detected` and decide whether a migration that loses a deadlock should be retried too. Write the test first.
 - Write a test that fails if anyone adds an engine without limits: search `src/atlas` for `create_engine(` and `create_async_engine(` and check that each call passes `connect_args`. What does this kind of test cost, and when is it worth it?
 
+::: {.callout-tip collapse="true" title="Solution: seeing the waits in the log"}
+```text
+LOG:  process 1362 still waiting for AccessExclusiveLock on relation 18706 of database 18481 after 1000.121 ms
+STATEMENT:  ALTER TABLE digests ADD COLUMN x int
+LOG:  process 1369 still waiting for AccessShareLock on relation 18706 of database 18481 after 1000.126 ms
+STATEMENT:  select count(*) from digests
+LOG:  process 1362 acquired AccessExclusiveLock on relation 18706 of database 18481 after 2999.687 ms
+LOG:  process 1369 acquired AccessShareLock on relation 18706 of database 18481 after 2505.062 ms
+```
+
+That's the lock queue of this lesson, written down by Postgres itself: the `ALTER` waits, and the harmless `SELECT` waits behind it. What's missing is the culprit, the transaction that holds the lock. For that you still need `pg_blocking_pids` while it happens.
+
+The table is a number. `SELECT 18706::regclass`, in the right database, gives its name. (The second is the value of `deadlock_timeout`: after that time, Postgres looks for a deadlock, and logs the wait while it's at it.)
+
+In production, send these lines to the place where the API's log goes, so that you see both next to each other. Don't make an alert of each line. One wait of a second is normal. Many in a minute are a signal.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: retry after a deadlock?"}
+Yes. Postgres ends a deadlock by cancelling one of the two transactions. If it's the migration, everything it did is rolled back, and the other side can now finish. Trying again is safe for the same reason as after a lock timeout, and it will probably work.
+
+The test needs no real deadlock, only the error:
+
+```python
+def test_a_migration_that_loses_a_deadlock_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    attempts = []
+
+    def upgrade(config: object, revision: str) -> None:
+        attempts.append(revision)
+        if len(attempts) == 1:
+            raise OperationalError("ALTER TABLE issues ...", {}, DeadlockDetected())
+
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setattr(cli, "MIGRATION_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(cli.alembic_command, "upgrade", upgrade)
+
+    assert cli.main(["init-db"]) == 0
+    assert len(attempts) == 2
+```
+
+It fails with `DeadlockDetected`. The change in `timeouts.py` is one name:
+
+```python
+def hit_lock_timeout(error: OperationalError) -> bool:
+    return isinstance(error.orig, LockNotAvailable | DeadlockDetected)
+```
+
+The function's name is then wrong, so rename it, for example to `lost_a_lock`. We left Atlas as it is. Its migrations touch one table each, and a deadlock needs two.
+:::
+
+::: {.callout-tip collapse="true" title="Solution: a test that reads the code"}
+Searching the text with a regular expression breaks as soon as a call is spread over several lines. Python can read its own code with the module `ast`:
+
+```python
+ENGINE_MAKERS = {"create_engine", "create_async_engine"}
+
+
+def engines_without_limits(source: str) -> list[int]:
+    """Lines that create an engine and pass no connect_args."""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        is_engine = isinstance(node, ast.Call) and getattr(node.func, "id", "") in ENGINE_MAKERS
+        if is_engine and "connect_args" not in {keyword.arg for keyword in node.keywords}:
+            lines.append(node.lineno)
+    return lines
+
+
+def test_every_engine_has_limits() -> None:
+    package = Path(atlas.__file__).parent
+    missing = {
+        str(path.relative_to(package)): lines
+        for path in package.rglob("*.py")
+        if (lines := engines_without_limits(path.read_text()))
+    }
+    assert missing == {}
+```
+
+Remove the limits from `cli.py`, and it says where to look:
+
+```text
+AssertionError: assert {'cli.py': [290]} == {}
+```
+
+What does it cost? It checks how the code is *written*, not what it does. It can't see whether the limits are sensible, and it complains about a correct engine whose arguments come from a variable. Such a test is worth it when three things are true: the mistake is easy to make, nothing else notices it, and it's expensive. A forgotten limit is all three. Code style isn't; that's a job for a linter.
+:::
+
 ## What changed in the project
 
 New `timeouts.py`: lock and statement limits for the API, the worker and command line, and migrations, passed to every engine. `app.py`: a statement stopped by a limit is answered with 503 `database_busy` and `Retry-After`. `cli.py`: `atlas init-db` steps aside and retries when a table is in use. `jobs.py`: every handler does its outside work first, then opens one transaction for its results and its "succeeded". `embedding.py`, `routes/ask.py`, `evals.py`: no transaction is open while a model works. The suite has 276 tests. Commit: `feat: Added timeouts on every connection and moved slow work out of transactions`.
