@@ -291,3 +291,5 @@ Without notes, you should be able to:
 **Checkpoint 8: Atlas Agents produces verified Issue Briefs.** The only thing left to do with a brief is the real work, and that's yours: understand it, write the change, and talk to the maintainers.
 
 New in this lesson: the tool `find_tests` (`agent/codebase.py`) and `tests/test_find_tests.py`; two tests that were missing, for quotes and for open transactions; and the sandbox tests no longer fail because of containers that an interrupted run left behind. Commit: `feat: Added a tool that finds the tests of a file`.
+
+Compare your project with [the reference at checkpoint 8](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/00cee88/atlas), or see [everything that changed since checkpoint 7](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/a50c3fa...00cee88).

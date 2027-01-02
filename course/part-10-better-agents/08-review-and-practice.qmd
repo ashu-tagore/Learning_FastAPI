@@ -299,3 +299,5 @@ Without notes, you should be able to:
 **Checkpoint 10: the agent is measured on issues it was never tuned on, and every change to it was kept or dropped by a measurement.** The score is 4 of 36, and it isn't measurably better than at the start. You can say that sentence about your own work now, with numbers. Most people who build agents can't.
 
 New in this lesson: `atlas replay` (`atlas/agent/replay.py`) with `tests/test_agent_replay.py`, and three tests that were missing: for the lease, for the friendly advice, and for the time of a copied run. Commit: `feat: Added atlas replay, which asks today's tools what a saved run asked`.
+
+Compare your project with [the reference at checkpoint 10](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/8bce892/atlas), or see [everything that changed since checkpoint 9](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/b969417...8bce892).

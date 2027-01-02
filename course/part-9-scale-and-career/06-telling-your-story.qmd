@@ -269,6 +269,8 @@ This was the last lesson of the main course. In lesson 0.2, you opened a termina
 
 (If you want to go on with Atlas: [Part 10](../part-10-better-agents/index.qmd) is an advanced part about making its agent better. Contributions to Ignite come first.)
 
+Checkpoint 9 is complete. Compare your project with [the reference at checkpoint 9](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/b969417/atlas), or see [everything that changed since checkpoint 8](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/00cee88...b969417).
+
 **Sources** (read on 27 December 2026):
 
 - Google Summer of Code: [timeline](https://developers.google.com/open-source/gsoc/timeline), [questions and answers](https://developers.google.com/open-source/gsoc/faq), [guidance on AI tools](https://developers.google.com/open-source/gsoc/resources/ai_guidance), [guide to writing a proposal](https://google.github.io/gsocguides/student/writing-a-proposal), [presentation for 2027](https://developers.google.com/open-source/gsoc/resources/downloads/GSoC2027Presentation.pdf)

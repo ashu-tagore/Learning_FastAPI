@@ -377,7 +377,7 @@ $ curl -s "http://localhost:8000/users/me?access_token=$TOKEN"
 INFO:     127.0.0.1:59458 - "GET /users/me?access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4IiwidHlwZSI6ImFjY2VzcyIsImlhdCI6MTc5NTA3NDIzNiwiZXhwIjoxNzk1MDc1MTM2fQ.aTyYzRb4JzhEvx0hPDHvLql1... 401 Unauthorized
 ```
 
-The server's access log now holds a working token. URLs are also kept in browser history, proxy logs and analytics tools. Headers aren't written to any of those by default.
+The server's access log now holds a working token. URLs are also kept in browser history, analytics tools, and the logs of **proxies**: servers that stand between the browser and your server and pass requests on, like the one in many office networks. Headers aren't written to any of those by default.
 
 ### Where the web page keeps tokens
 

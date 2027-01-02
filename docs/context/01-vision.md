@@ -38,8 +38,8 @@ Details are in [02-product.md](02-product.md).
 
 - A public Quarto course site on GitHub Pages, 109 lessons in 11 parts (0 to 10), every lesson complete with exercises, and a review-and-practice lesson closing each part.
 - Atlas and Atlas Agents running from one production image with Postgres, checked by CI, observable, backed up and load-tested (D35); optionally live on a free host.
-- A reference implementation in this repo whose tests pass in CI at every checkpoint tag.
-- Measured quality: retrieval and agent evaluations run in CI with scores tracked over time.
+- A reference implementation in this repo whose tests pass in CI at every checkpoint.
+- Measured quality: retrieval and answer evaluations run in CI, with every score on `main` kept over time (D66). Agent evaluations take hours, so a person starts them (D51, D58).
 - The learner has built one service (the Part 9 capstone) from a spec without guidance.
 - The learner can explain every line, and has made real contributions to the target project **by hand**.
 

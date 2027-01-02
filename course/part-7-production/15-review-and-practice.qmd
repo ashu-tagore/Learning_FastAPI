@@ -391,7 +391,7 @@ A route that needs a signed-in user loads that user from the database first: the
 **3.** (Part 2) A killed container and a frozen one behave very differently for whoever calls them. What happens to the network connection in each case?
 
 ::: {.callout-tip collapse="true" title="Answer"}
-Killed: nobody listens on the port any more, so the kernel refuses new connections at once, and closes the old ones. The caller gets an error within milliseconds. Frozen: the process is stopped, but its kernel isn't. It still completes the TCP handshake and accepts bytes, and nobody ever reads them (lesson 2.2). The caller sees a perfect connection and silence. Only the caller's own timeout ends that.
+Killed: nobody listens on the port any more, so the **kernel** (the innermost part of the operating system, which runs every process and owns the network) refuses new connections at once, and closes the old ones. The caller gets an error within milliseconds. Frozen: the process is stopped, but its kernel isn't. It still completes the TCP handshake and accepts bytes, and nobody ever reads them (lesson 2.2). The caller sees a perfect connection and silence. Only the caller's own timeout ends that.
 :::
 
 **4.** (Part 6) With the model server frozen, search still answers and `/ask` doesn't. Why is that the right choice for both?
@@ -419,3 +419,5 @@ A good sign that you're there: you broke something in the game day, and you were
 ## What changed in the project
 
 Checkpoint 7: Atlas runs from one checked image, is watched, backed up and restorable, survives the failures you tried, and comes back after a crash. New in this lesson: `drill/gameday.sh`; restart policies in `compose.yml`; a time limit on the replica (`deps.py`, `timeouts.py`) and a shorter one on Redis (`app.py`); `atlas_oldest_waiting_job_seconds`, the alert `JobsWaiting` and its runbook; `tests/test_waiting_jobs.py`, and new tests for the replica, restarts and the drill itself. Commit: `feat: Added a game day, and the repairs it led to`.
+
+Compare your project with [the reference at checkpoint 7](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/a50c3fa/atlas), or see [everything that changed since checkpoint 6](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/20f12f4...a50c3fa).

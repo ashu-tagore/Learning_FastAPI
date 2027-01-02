@@ -313,4 +313,4 @@ It fails. Then the smallest fix, at the start of `build_pattern`: `query = query
 
 ## What changed in the project
 
-`my-atlas` has a `tests/` folder with fixtures and tests for search and the command line. `atlas search` works on a real codebase and is tested: that is the core of **Checkpoint 1**. The review lesson adds one more command, then you can compare your project with the course's reference code at tag `checkpoint-01`. Commit: `test: Covered search and the command line`.
+`my-atlas` has a `tests/` folder with fixtures and tests for search and the command line. `atlas search` works on a real codebase and is tested: that is the core of **Checkpoint 1**. The review lesson adds one more command, then you can compare your project with the course's reference code. Commit: `test: Covered search and the command line`.

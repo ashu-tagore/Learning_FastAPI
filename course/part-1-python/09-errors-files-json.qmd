@@ -170,7 +170,30 @@ You've been writing hints since lesson 1.4. The full vocabulary you need:
 | `tuple[str, ...]` | a tuple of any number of strings |
 | `int \| None` | an int or `None` |
 | `Iterator[Path]` | something that produces paths one at a time (a generator), from `collections.abc` |
+| `Callable[[str], int]` | a function that takes a string and returns an int, from `collections.abc` |
 | `-> None` | the function returns nothing |
+
+`Callable` needs a word more. You've passed functions to other functions since lesson 1.6 (`sorted(..., key=...)`), and this is the hint for such a parameter. In the brackets come first the types of its arguments, as a list, and then the type of its result:
+
+```python
+from collections.abc import Callable
+
+
+def longest(lines: list[str], measure: Callable[[str], int]) -> str:
+    return max(lines, key=measure)
+
+
+def count_words(line: str) -> int:
+    return len(line.split())
+
+
+print(longest(["self.state.epoch_length", "a b c"], len))
+print(longest(["self.state.epoch_length", "a b c"], count_words))
+```
+```text
+self.state.epoch_length
+a b c
+```
 
 Hints don't change how Python runs, but a **type checker** (mypy, set up in lesson 1.10) reads them and reports mistakes like passing a `str` where a `Path` is needed, before you run anything.
 

@@ -151,7 +151,7 @@ return changed is not None
 
 `claim_run` takes the oldest waiting run, or one whose lease is over, with `FOR UPDATE SKIP LOCKED`: a second worker doesn't wait for the first one's choice, it takes the next. **Postgres is the queue here**, not Redis. Runs are few and long, the row has to exist anyway, and asking every two seconds costs nothing. Jobs stay in Redis.
 
-What comes next is a property of the loaded run:
+What comes next can be worked out from the loaded run, so it's a property (lesson 1.8):
 
 ```python
 @property

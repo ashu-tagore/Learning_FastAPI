@@ -364,3 +364,5 @@ Without notes, you should be able to:
 ## What changed in the project
 
 Checkpoint 6: Atlas answers questions about PyTorch-Ignite with `file:line` citations at the indexed commit, streamed over SSE to the web page's Ask tab, and its retrieval and answers are measured on every pull request. New in this lesson: `POST /explain` (`answer.file_sources`, `explain_question`), `tests/test_explain.py`. Commit: `feat: Added explain this file`.
+
+Compare your project with [the reference at checkpoint 6](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/20f12f4/atlas), or see [everything that changed since checkpoint 5](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/da70441...20f12f4).

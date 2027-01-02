@@ -194,6 +194,8 @@ def configure_logging(level: str = "INFO") -> None:
     logging.setLogRecordFactory(record_with_request_id)
 ```
 
+`record_with_request_id` wraps the old factory. It takes whatever arguments come (`*args`, `**kwargs`, lesson 1.5) and passes them on, because only the old factory needs to know them.
+
 How it fits together, using Python's standard `logging` module:
 
 - A **logger** (`logging.getLogger("atlas.api")`) is what code calls: `logger.info("...")`. Loggers form a tree by name, so `atlas.api` passes its records up to `atlas`.

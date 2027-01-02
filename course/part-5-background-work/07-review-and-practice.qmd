@@ -310,3 +310,5 @@ Without notes, you should be able to:
 ## What changed in the project
 
 Checkpoint 5: Atlas syncs tracked repositories by itself (scheduler, webhooks, worker) with incremental code and issue sync, stores snapshots in S3-compatible storage, caches and rate-limits search, publishes `issue.updated` events to a Redis Stream read by the notifier, and builds a daily digest. Seven migrations, 191 tests with 91% coverage. New in this lesson: `atlas digest`, the `digests` table (migration `0007`), `GET /digests/latest`, and two crash tests from the review. Commits: `feat: Added the daily digest`, `test: Checked that a crashed worker or notifier leaves its message for another`.
+
+Compare your project with [the reference at checkpoint 5](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/da70441/atlas), or see [everything that changed since checkpoint 4](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/bee8067...da70441).

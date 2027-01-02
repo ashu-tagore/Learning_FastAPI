@@ -256,4 +256,6 @@ Without notes, you should be able to:
 
 ## What changed in the project
 
-Checkpoint 4: the Atlas API v1 (accounts, GitHub sign-in, issues, saved issues, notes, keyword search, live search) with the ready-made web UI at `/app`, migrations, stable error codes, JSON request logs, and 126 tests with 94% coverage. Tag: `checkpoint-04`.
+Checkpoint 4: the Atlas API v1 (accounts, GitHub sign-in, issues, saved issues, notes, keyword search, live search) with the ready-made web UI at `/app`, migrations, stable error codes, JSON request logs, and 126 tests with 94% coverage.
+
+Compare your project with [the reference at checkpoint 4](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/tree/bee8067/atlas), or see [everything that changed since checkpoint 3](https://github.com/ashu-tagore/Zero-to-Production-in-FastAPI/compare/17c25b5...bee8067).

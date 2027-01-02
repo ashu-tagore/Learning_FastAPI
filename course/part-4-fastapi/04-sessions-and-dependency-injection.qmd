@@ -223,7 +223,7 @@ $ curl -s http://localhost:8000/ready
 $ docker compose start db
 ```
 
-That's a 500, "the server is broken", when the truth is "I'm fine, but I can't serve yet": the status for that is **503 Service Unavailable**, which load balancers understand. Lesson 4.5 fixes it, test first. (This error body is Atlas's own format from lesson 4.14; at this point in the course you'd see FastAPI's plain `Internal Server Error`.)
+That's a 500, "the server is broken", when the truth is "I'm fine, but I can't serve yet": the status for that is **503 Service Unavailable**, which load balancers understand. (A **load balancer** is a program in front of several copies of a server. It hands each request to a copy that can answer; you'll run one in lesson 9.2.) Lesson 4.5 fixes it, test first. (This error body is Atlas's own format from lesson 4.14; at this point in the course you'd see FastAPI's plain `Internal Server Error`.)
 
 ### Creating the tables
 

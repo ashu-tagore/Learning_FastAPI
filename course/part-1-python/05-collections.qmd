@@ -91,6 +91,38 @@ metrics.py 1
 
 Dictionaries remember insertion order. You will see them everywhere: JSON from web APIs (lesson 2.5) arrives as dictionaries.
 
+### Arguments in bulk: `*args` and `**kwargs`
+
+Tuples and dictionaries also let a function take **any number of arguments**. Think of a bag at the door: whatever you hand over goes in, and the function looks inside.
+
+```python
+def add_labels(issue, *labels, **options):
+    print(issue, labels, options)
+
+
+add_labels(3859, "bug", "good first issue", color="red")
+```
+```text
+3859 ('bug', 'good first issue') {'color': 'red'}
+```
+
+One star collects the extra arguments into a tuple, two stars collect the named ones into a dictionary. In a **call**, the same stars do the opposite and take the bag apart again. Together they let a function pass on arguments that it knows nothing about:
+
+```python
+def run_twice(function, *args, **kwargs):
+    function(*args, **kwargs)
+    function(*args, **kwargs)
+
+
+run_twice(print, "syncing", "ignite", sep=" ... ")
+```
+```text
+syncing ... ignite
+syncing ... ignite
+```
+
+The names `args` and `kwargs` ("keyword arguments") are only a habit; the stars do the work. Two stars also copy a dictionary into a new one: `{**counts, "new.py": 1}`. Use `*args` when you pass things on, as here. For your own functions, named parameters are easier to read.
+
 ## Sets
 
 A **set** holds unique values, with no order:
