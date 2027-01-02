@@ -16,6 +16,8 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 | Entry point | Who controls it | Threat | Answer | Test |
 |---|---|---|---|---|
 | API requests | Anyone | Injection, reading others' data, forged tokens | Placeholders (3.8), ownership checks (4.11), pinned algorithm (4.8) | `test_api_*.py` |
+| Size of a request | Anyone | Filling the memory of the API | Reading stops at 1 MB with 413, before anything is checked (7.10) | `test_body_limit.py` |
+| Model calls | Anyone with an account | Running up the bill | Rate limits; a daily limit in dollars per person, if set (8.3). An answer that is broken off isn't recorded, so set a limit at the provider, too | `test_usage.py` |
 | Login | Anyone | Guessing passwords | Argon2; 20 requests a minute per address, 10 logins per account in 15 minutes | `test_security.py` |
 | Headers that name an address, behind a proxy | Anyone | Getting around limits per address | Only the header the platform overwrites is believed (7.14); `atlas check-site` tries the others. Behind our own balancer (9.2), nginx overwrites the header, and the processes that believe it have no port of their own | `test_deployed.py` |
 | Webhook | Anyone | Pretending to be GitHub | HMAC signature (5.2) | `test_api_jobs.py` |
@@ -46,7 +48,6 @@ What could go wrong with Atlas on purpose, and what stops it (lesson 7.10). Upda
 - **Compose services are pinned by tag**, not by hash. They run on a laptop with invented data.
 
 - **An issue can raise its own fit score** with a small model (8.8). The person sees a wrong order in a list.
-- **The API reads a request's whole body before it checks anything**, however big it is. 300 MB with a wrong signature took the process from 181 to 735 MB, so a few at once can end it. nginx in front refuses more than 1 MB (9.2). The fix, a limit in the API itself, is a solution in lesson 7.10.
 - **Whoever owns the tables can remove the trigger** that keeps the history.
 
 ## If a secret leaks

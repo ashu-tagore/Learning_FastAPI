@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -31,6 +32,7 @@ from atlas.agent.runs import (
     retry_later,
 )
 from atlas.llm import ChatProvider, ChatRequest, Message, ToolCall, tool_result, user
+from atlas.llm.usage import SpendingRefused, check_spending
 from atlas.models import IssueBrief
 
 logger = logging.getLogger("atlas.agent")
@@ -49,6 +51,8 @@ class AgentContext:
     chat: ChatProvider
     # What the model is told, reads and may use, at this point of a run.
     phase_for: Callable[[RunState], Phase]
+    # What one person may spend in a day, over all their runs and questions.
+    daily_limit_usd: Decimal | None = None
 
 
 def work(ctx: AgentContext, stop: threading.Event, stop_when_idle: bool = False) -> int:
@@ -155,6 +159,15 @@ def end_run(session: Session, state: RunState, call: ToolCall) -> None:
 
 
 def _ask_the_model(ctx: AgentContext, state: RunState) -> bool:
+    try:
+        with ctx.session_factory() as session:
+            check_spending(session, ctx.chat, state.user_id, ctx.daily_limit_usd)
+    except SpendingRefused as refusal:
+        # Paused, not failed: what it found is paid for, and tomorrow it can go on.
+        with ctx.session_factory() as session, session.begin():
+            change_status(session, state.id, "paused", f"{refusal} Resume the run after that.")
+        return False
+
     phase = ctx.phase_for(state)
     started = time.monotonic()
     # Minutes may pass here. No transaction is open meanwhile (lesson 7.4).

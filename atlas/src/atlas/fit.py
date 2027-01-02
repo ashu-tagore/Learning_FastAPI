@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import delete, select
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Session, selectinload, undefer
 from atlas import github
 from atlas.llm import ChatProvider, ChatRequest, ChatResult, Message, user
 from atlas.llm.calls import record
+from atlas.llm.usage import SpendingRefused, check_spending
 from atlas.models import Issue, IssueFit, Repo, User
 from atlas.untrusted import quoted
 
@@ -124,6 +126,8 @@ class FitSummary:
     unchanged: int
     # Left for the next time, because this one was out of time.
     remaining: int = 0
+    # Left because the learner may not spend more today (lesson 8.3).
+    limit_reached: bool = False
 
 
 def score_user_issues(
@@ -134,6 +138,7 @@ def score_user_issues(
     limit: int | None = None,
     seconds: float | None = None,
     clock: Callable[[], float] = time.monotonic,
+    daily_limit_usd: Decimal | None = None,
 ) -> FitSummary:
     """Score the repository's open issues for a learner, skipping scores still current.
 
@@ -173,9 +178,17 @@ def score_user_issues(
 
     scored = 0
     failed = 0
+    limit_reached = False
     for issue_id, issue in to_score:
         if seconds is not None and clock() - started > seconds:
             break
+        try:
+            check_spending(session, chat, learner_id, daily_limit_usd)
+        except SpendingRefused as refusal:
+            logger.info("fit scoring stopped", extra={"reason": str(refusal)})
+            limit_reached = True
+            break
+        session.commit()  # the check has opened a transaction
         fit: FitScore | None = None
         try:
             fit, calls = score_issue(chat, profile, issue)
@@ -183,7 +196,7 @@ def score_user_issues(
             logger.warning("fit scoring failed", extra={"issue": issue.number, "error": str(error)})
             calls = error.calls
         for call in calls:
-            record(session, call)
+            record(session, call, learner_id)
         session.execute(
             delete(IssueFit).where(IssueFit.user_id == learner_id, IssueFit.issue_id == issue_id)
         )
@@ -205,7 +218,7 @@ def score_user_issues(
         else:
             scored += 1
     remaining = len(to_score) - scored - failed
-    return FitSummary(scored, failed, unchanged, remaining)
+    return FitSummary(scored, failed, unchanged, remaining, limit_reached)
 
 
 def as_github_issue(issue: Issue) -> github.Issue:

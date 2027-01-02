@@ -95,6 +95,7 @@ class RunState:
     seconds_used: float
     max_seconds: int
     attempts: int
+    user_id: int
 
     @property
     def used_up(self) -> str | None:
@@ -309,6 +310,7 @@ def load_run(session: Session, run_id: int) -> RunState | None:
         seconds_used=run.seconds_used,
         max_seconds=run.max_seconds,
         attempts=run.attempts,
+        user_id=run.user_id,
     )
 
 
@@ -347,7 +349,7 @@ def add_step(
     step.finished_at = func.clock_timestamp()
     step.started_at = func.clock_timestamp() - timedelta(seconds=seconds)
     if reply is not None:
-        call = record(session, reply)
+        call = record(session, reply, state.user_id)
         session.flush()
         step.llm_call_id = call.id
     session.add(step)

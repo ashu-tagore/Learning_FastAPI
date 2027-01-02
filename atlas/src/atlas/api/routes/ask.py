@@ -46,7 +46,7 @@ from atlas.api.deps import (
     SessionDep,
 )
 from atlas.api.errors import ApiError
-from atlas.api.limits import limit_per_user
+from atlas.api.limits import limit_per_user, within_daily_limit
 from atlas.api.schemas import (
     AnswerDone,
     AskIn,
@@ -124,7 +124,7 @@ def turns(messages: list[Message]) -> list[Turn]:
 @router.post(
     "/ask",
     response_class=EventSourceResponse,
-    dependencies=[Depends(limit_per_user("ask", ASKS_PER_MINUTE))],
+    dependencies=[Depends(limit_per_user("ask", ASKS_PER_MINUTE)), Depends(within_daily_limit)],
     responses={404: {"description": "No such conversation, or the repository isn't indexed"}},
 )
 async def ask(
@@ -229,7 +229,7 @@ async def save_exchange(
 
     llm_call_id = None
     if result is not None:
-        call = await session.run_sync(lambda sync: record(sync, result))
+        call = await session.run_sync(lambda sync: record(sync, result, target.user_id))
         await session.flush()
         llm_call_id = call.id
     await session.flush()  # gives a new conversation its id
@@ -378,12 +378,16 @@ async def file_to_explain(body: ExplainIn, user: CurrentUser, session: SessionDe
 @router.post(
     "/explain",
     response_class=EventSourceResponse,
-    dependencies=[Depends(limit_per_user("explain", ASKS_PER_MINUTE))],
+    dependencies=[
+        Depends(limit_per_user("explain", ASKS_PER_MINUTE)),
+        Depends(within_daily_limit),
+    ],
     responses={404: {"description": "The file isn't indexed"}},
 )
 async def explain(
     body: ExplainIn,
     target: Annotated[FileToExplain, Depends(file_to_explain)],
+    user: CurrentUser,
     session: SessionDep,
     chat: ChatDep,
     chat_guard: ChatGuardDep,
@@ -411,7 +415,7 @@ async def explain(
         return
 
     assert result is not None  # a stream ends with its ChatResult
-    await session.run_sync(lambda sync: record(sync, result))
+    await session.run_sync(lambda sync: record(sync, result, user.id))
     await session.commit()
     cited, invalid = check_citations("".join(parts), sources)
     done = ExplainDone(

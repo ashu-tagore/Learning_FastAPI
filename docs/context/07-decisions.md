@@ -4,6 +4,12 @@ Newest first. Each entry: the decision, why, and what was rejected. Superseded e
 
 ---
 
+### D68. Model calls name the person who caused them, and a day's cost can be limited (2027-01-02)
+**Decision:** `llm_calls.user_id` links a call to a person (migration `0027`; older calls are not linked afterwards). `GET /usage` and the Usage tab show a person's own calls per day and feature. `DAILY_LIMIT_USD` limits what one person's calls may cost per day in UTC; it is off by default and never concerns local models. At the limit, questions get 429, runs are paused, and background scoring skips the person. A model without a known price is refused while a limit is set. `repos.code_synced_at` (migration `0028`) shows when the code was last compared with GitHub.
+**Why:** the product doc promised all three from the start, and the audit of 2027-01-02 found them missing. Ashutosh chose to build them instead of dropping the promises. Changes the earlier rule that the cost log names nobody (7.11); deleting an account removes the name.
+**Rejected:** reserving money before a call (nobody knows the length of an answer beforehand); a counter in Redis (a second truth that can be lost); failing a run at the limit (what it found is paid for).
+**Also repaired:** the API stops reading a request after 1 MB, and a hanging Redis no longer turns a saved job into a 500. Writing the solutions for 7.9 and 7.10 had found both.
+
 ### D67. Long lessons stay, and every stretch task gets its solution (2027-01-02)
 **Decision:** lessons of more than about 3,500 words, most of them in Parts 5, 6, 7 and 9, stay in one piece. Every stretch task has a solution in a collapsed callout, except in 9.5 and 9.6, where the result is the learner's own. Lessons 8.3, 8.4, 8.6 and 8.7 got the trade-offs that were only logged here (D45, D46, D48, D49).
 **Why:** an audit on 2027-01-02 compared the course with its first rules. The long lessons are long because of the depth pass and are marked with deep dives a reader can skip; splitting them would change numbers that other lessons link to. 23 lessons had stretch tasks without a solution, against our own template.

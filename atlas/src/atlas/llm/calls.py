@@ -49,6 +49,10 @@ def make_embeddings(settings: Settings) -> EmbeddingProvider:
     return OllamaEmbeddings(model=settings.embedding_model, base_url=settings.ollama_url)
 
 
+def price_is_known(provider: str, model: str) -> bool:
+    return provider == "ollama" or model in PRICES_PER_MILLION
+
+
 def cost_usd(result: ChatResult) -> Decimal | None:
     if result.provider == "ollama":
         return Decimal(0)
@@ -67,9 +71,14 @@ def cost_usd(result: ChatResult) -> Decimal | None:
     return (total / 1_000_000).quantize(Decimal("0.000001"))
 
 
-def record(session: Session, result: ChatResult) -> LlmCall:
-    """Add the call to the cost log, in the caller's transaction."""
+def record(session: Session, result: ChatResult, user_id: int | None) -> LlmCall:
+    """Add the call to the cost log, in the caller's transaction.
+
+    `user_id` has no default: a call that forgets its person would escape their daily limit.
+    None is for calls that nobody in particular caused, such as evaluations.
+    """
     call = LlmCall(
+        user_id=user_id,
         provider=result.provider,
         model=result.model,
         purpose=result.purpose,

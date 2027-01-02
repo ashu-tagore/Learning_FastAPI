@@ -641,7 +641,7 @@ def run_llm(args: argparse.Namespace) -> int:
     if settings.database_url is not None:
         engine = worker_engine(settings.database_url)
         with Session(engine) as session, session.begin():
-            record(session, result)
+            record(session, result, user_id=None)
     return 0
 
 
@@ -702,7 +702,7 @@ def run_ask(args: argparse.Namespace) -> int:
         except LLMError as error:
             print(f"atlas: {error}", file=sys.stderr)
             return 1
-        record(session, result)
+        record(session, result, user_id=None)
         session.commit()
 
     cited, invalid = answer.check_citations(result.text, sources)
@@ -733,6 +733,7 @@ def agent_context(settings: Settings) -> AgentContext | None:
                 settings.sandbox_images,
             )
         ),
+        settings.daily_limit_usd,
     )
 
 
@@ -1066,14 +1067,22 @@ def run_fit(args: argparse.Namespace) -> int:
     session = open_database()
     if session is None:
         return 1
-    chat = make_chat(Settings())
+    settings = Settings()
+    chat = make_chat(settings)
     # No session.begin(): scoring commits after every issue, on its own.
     with session:
         learner = session.scalar(select(User).where(User.email == args.email.lower()))
         if learner is None:
             print(f"atlas: no user with email {args.email}", file=sys.stderr)
             return 1
-        summary = fit.score_user_issues(session, chat, learner, args.repo, limit=args.limit)
+        summary = fit.score_user_issues(
+            session,
+            chat,
+            learner,
+            args.repo,
+            limit=args.limit,
+            daily_limit_usd=settings.daily_limit_usd,
+        )
         ranked = session.execute(
             select(IssueFit.score, Issue.number, Issue.title, IssueFit.reasons)
             .join(Issue, IssueFit.issue_id == Issue.id)
@@ -1088,6 +1097,8 @@ def run_fit(args: argparse.Namespace) -> int:
         f"{summary.scored} scored, {summary.failed} failed, {summary.unchanged} unchanged",
         file=sys.stderr,
     )
+    if summary.limit_reached:
+        print("stopped: this person's daily limit allows no more calls", file=sys.stderr)
     return 0
 
 

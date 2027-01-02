@@ -8,7 +8,7 @@ Part 8 · Lesson 3 · About 3.5 hours
 :::
 
 ::: {.callout-tip title="Minimum path"}
-Do the two tables, `take_step` and `change_status`, then the `kill -9` experiment. The limits can wait until a run costs you money.
+Do the two tables, `take_step` and `change_status`, then the `kill -9` experiment. The limits and the usage page can wait until a run costs you money.
 :::
 
 ::: {.callout-note title="Analogy: the shift book in a hospital"}
@@ -88,6 +88,8 @@ A tool that was running when the worker died runs again. That's *at least once*.
 | Unfinished runs per user (3) | one person who fills the queue |
 
 Working time counts only steps. A run that was paused overnight hasn't used any.
+
+These limit one run. They don't limit a person, who can start the next run, and the next. With a model that costs money, you want one more: **dollars per person per day**, over runs, questions and everything else together.
 
 ### Do you need a framework for this?
 
@@ -213,6 +215,58 @@ curl -X POST localhost:8000/runs -H "Authorization: Bearer $TOKEN" -H "Content-T
 
 `POST /runs` inserts a row and answers `201` at once. `POST /runs/{id}/pause`, `resume` and `cancel` call `change_status`, and answer `409 wrong_status` if the change isn't allowed. The API never runs an agent, and in Compose only `agent-worker` does. That matters in the next lesson, when it gets a power that the API must never have.
 
+## What does it cost me?
+
+Lesson 6.2 writes the price of every model call into `llm_calls`. But it doesn't say whose call it was. Migration `0027` adds `user_id`, and `record` now asks for it without a default: whoever forgets it gets an error from mypy, and not a call that escapes the limit.
+
+Old rows stay without a name. Until now, the inventory of personal data (lesson 7.11) said that this table knows nobody, and it would be wrong to change that for the past.
+
+### The limit
+
+`DAILY_LIMIT_USD=2.00` switches it on. Without the setting there is none, because local models cost nothing. The rule is in `atlas/llm/usage.py`:
+
+```python
+is_free = chat.provider == "ollama"
+if limit_usd is None or is_free:
+    return
+if not price_is_known(chat.provider, chat.model):
+    raise CostUnknown(f"There is a daily limit, but Atlas has no price for {chat.model}.")
+spent = cost_today(session, user_id)
+if spent is None:
+    raise CostUnknown("There is a daily limit, but one of today's calls has no known price.")
+if spent >= limit_usd:
+    raise DailyLimitReached(
+        f"Today's limit of ${limit_usd} is used up. It starts again at midnight UTC."
+    )
+```
+
+Three decisions are in there:
+
+- **An unknown price is a no.** `SUM` in SQL skips nulls. A call without a price would count as free, and the limit would never be reached. So the sum is only used if every call has a price. Limits that protect money fail closed (lesson 5.5).
+- **It looks back, not ahead.** Nobody knows what an answer costs before it's written. The last call before the limit may go over it. And calls that run at the same moment don't see each other: three runs can each make one call too many. The limit is a brake, not a wall.
+- **A day is a day in UTC**, for everybody. The limit protects whoever pays the bill, and they have one calendar.
+
+One gap is left. A call is recorded when it ends. If somebody closes the page in the middle of an answer, the model has already worked, and nothing is written down. Keep a hard limit at your provider as well.
+
+### What happens at the limit
+
+| Where | What happens |
+|---|---|
+| `POST /ask`, `POST /explain` | 429 `daily_limit_reached`, with `Retry-After` until midnight |
+| A step of a run that needs the model | The run is **paused**, with the reason |
+| Scoring issues in the background (8.5) | It stops for this person, and goes on with the next one |
+| No price for the model | 503 `cost_unknown`: waiting won't help, somebody has to add the price |
+
+Why is the run paused, and not failed? What it has found is paid for. Tomorrow, *Resume* goes on from the last step, and that costs nothing to build, because pausing already exists. That's what a good state machine gives you.
+
+### The usage page
+
+`GET /usage` groups the table by day and purpose, for the last 30 days, and always for the person who asks. The Usage tab shows it:
+
+![The Usage tab, with invented calls to Claude. Today's cost is over the limit of two dollars, by the last call.](images/8-3-usage-page.png){fig-alt="The Atlas web page on its Usage tab. A line reads 'Today: $2.0350 of $2.00. The day ends at midnight UTC.' Below it, a table lists the day, the feature, the number of calls, tokens read, tokens written and the cost, for agent, answer, explain and fit."}
+
+The course runs on free models, so the calls in this picture are invented, and the limit is tested with a fake Claude. The order is what you should expect, though: an agent's run is the expensive line, because it reads its whole conversation again at each turn.
+
 ## Kill it
 
 An issue, a worker, and `kill -9` (no chance to clean up) as soon as three steps exist:
@@ -261,6 +315,7 @@ The answer itself was poor. The small model named the right file, `ignite/metric
 - **Storing "next step" next to the steps.** Two truths, and one day they differ.
 - **`if run.status == "running": run.status = "cancelled"`.** Between the two, somebody finished it.
 - **A lease shorter than the slowest step.** Two workers do the same work, all day.
+- **Adding up costs with a plain `SUM`.** It skips what it doesn't know, and looks complete.
 - **Limits only in the prompt.** "Use at most five searches" is a wish.
 - **Holding a transaction open for the whole run.** Nothing is visible until the end, and Postgres can't clean up (lesson 7.3).
 
@@ -330,4 +385,4 @@ If the provider has no such key, choose which mistake you prefer. Save "about to
 
 ## What changed in the project
 
-Tables `agent_runs` and `run_steps` (migration 0017); new `atlas/agent/runs.py` and `atlas/api/routes/runs.py`; `atlas/agent/loop.py` works in single steps; `atlas agent ISSUE --email` starts a run and shows it, `atlas agent-worker` works on all; the Compose service `agent-worker`; settings `AGENT_MAX_TURNS`, `AGENT_TOKEN_BUDGET`, `AGENT_MAX_MINUTES`; the account export includes steps; `tests/test_agent_runs.py`. Commit: `feat: Added durable agent runs with pause, resume and cancel`.
+Tables `agent_runs` and `run_steps` (migration 0017); new `atlas/agent/runs.py` and `atlas/api/routes/runs.py`; `atlas/agent/loop.py` works in single steps; `atlas agent ISSUE --email` starts a run and shows it, `atlas agent-worker` works on all; the Compose service `agent-worker`; settings `AGENT_MAX_TURNS`, `AGENT_TOKEN_BUDGET`, `AGENT_MAX_MINUTES`; the account export includes steps; `tests/test_agent_runs.py`. Costs per person: `llm_calls.user_id` (migration 0027), new `atlas/llm/usage.py` and `atlas/api/routes/usage.py`, the setting `DAILY_LIMIT_USD`, the Usage tab, `tests/test_usage.py`. Commit: `feat: Added durable agent runs with pause, resume and cancel`.

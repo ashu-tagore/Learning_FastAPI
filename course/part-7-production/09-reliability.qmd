@@ -403,7 +403,20 @@ With Redis *stopped*, a search took 0.018 seconds: the connection is refused at 
 
 Failing open is still right: a slow search is better than none. But paying three times for the same news isn't. You could give Redis a guard like the one around Ollama. After a few failures in a row, the limiter and the cache stop asking for half a minute.
 
-I also found something less pleasant. `POST /repos/1/sync` answered **500 after 5.5 seconds**. It uses the other Redis client, the one for the queue, which still waits for the library's five seconds. The job isn't lost: its row was already saved, and the scheduler sends it again later (lesson 5.2). But the visitor is told that it failed. Better would be to log the error, and answer 202.
+I also found something less pleasant. `POST /repos/1/sync` answered **500 after 5.5 seconds**. It uses the other Redis client, the one for the queue, which still waited for the library's five seconds. The job wasn't lost: its row was already saved, and the scheduler sends it again later (lesson 5.2). But the visitor was told that it failed.
+
+So the queue's client in the API now waits for half a second, too, and `queue_jobs` treats the silence as what it is, a delay:
+
+```python
+try:
+    for job_id in new_job_ids:
+        await run_in_threadpool(queue.send, job_id)
+except redis.RedisError:
+    # Not the visitor's problem: the jobs are saved, and the scheduler sends them later.
+    logger.warning("couldn't send jobs to the queue", exc_info=True)
+```
+
+The `try` is around the whole loop, because the second job would only wait for the same silence. With Redis frozen, the answer is now 202 after 1.1 seconds: half a second for the rate limit, and half for the queue. The worker's own client keeps its patience. It *wants* to wait for messages.
 :::
 
 ## What changed in the project

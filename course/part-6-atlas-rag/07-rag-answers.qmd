@@ -389,6 +389,14 @@ A network chunk can end in the middle of an event, so the last piece after split
 
 In this run the sources arrived after 0.14 seconds, the first words after 16, and the whole answer after 26. Read it closely, though: "if you want to save every 2 epochs, set `n_saved=2`". Ignite's documentation says `n_saved` is the "number of objects that should be kept on disk"; how often to save is set on the event, as source [4] itself shows (`Events.ITERATION_COMPLETED(every=1000)`). The citation is real, the handler is the right one, and the answer is half wrong. Lesson 6.8 is about catching exactly this.
 
+**How old is the code?** An answer can be right about last month's Ignite. So one line under the question says which code Atlas has read:
+
+```text
+pytorch/ignite at commit 643c3d9, last checked 12 minutes ago
+```
+
+The commit alone isn't enough. If it's three weeks old, either nobody has changed Ignite since, or the sync has been broken for three weeks. `indexed_at` can't tell them apart, because it only moves when the code has changed. So `sync_repo` (lesson 5.3) now writes down the time of *every* comparison with GitHub, in `repos.code_synced_at`. The test runs a second sync without any news, and expects `code_synced_at` to move and `indexed_at` to stay.
+
 ## Trade-offs *(deep dive)*
 
 **How many sources.** More sources give the model more chances to find the answer and make every answer slower and costlier: the stretch below measures about 150 tokens a second of reading on a CPU, so five sources cost about 12 seconds before the first word. Hosted models read far faster, which is why hosted RAG systems often send 10 to 20.
@@ -511,4 +519,4 @@ About 150 tokens a second of reading, on top of a fixed cost; writing 90 tokens 
 
 ## What changed in the project
 
-`atlas/answer.py` (`find_sources`, `answer_request`, `check_citations`, `retrieval_text`, `github_url`, the 0.6 similarity threshold); `atlas/api/routes/ask.py` with `POST /ask` (SSE, 10 a minute per user), `GET /conversations`, `GET /conversations/{id}` and `POST /answers/{id}/feedback`; tables `conversations`, `messages`, `citations`, `feedback` (migration `0012`); the chat provider in the app's lifespan and a `get_chat` dependency; `atlas ask` and `atlas embed`; the Ask tab in `web/`; `tests/test_ask.py`; `FakeOllama` now streams words with their spaces, as Ollama does. Commit: `feat: Added answers with citations over SSE, conversations and feedback`.
+`atlas/answer.py` (`find_sources`, `answer_request`, `check_citations`, `retrieval_text`, `github_url`, the 0.6 similarity threshold); `atlas/api/routes/ask.py` with `POST /ask` (SSE, 10 a minute per user), `GET /conversations`, `GET /conversations/{id}` and `POST /answers/{id}/feedback`; tables `conversations`, `messages`, `citations`, `feedback` (migration `0012`); the chat provider in the app's lifespan and a `get_chat` dependency; `atlas ask` and `atlas embed`; the Ask tab in `web/`, with the age of the indexed code (`repos.code_synced_at`, migration `0028`); `tests/test_ask.py`; `FakeOllama` now streams words with their spaces, as Ollama does. Commit: `feat: Added answers with citations over SSE, conversations and feedback`.

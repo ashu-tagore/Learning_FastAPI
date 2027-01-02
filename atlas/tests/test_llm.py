@@ -231,7 +231,7 @@ def test_cached_tokens_have_their_own_prices() -> None:
 
 
 def test_calls_are_recorded(session: Session) -> None:
-    record(session, result("anthropic", "claude-opus-5-5"))
+    record(session, result("anthropic", "claude-opus-5-5"), user_id=None)
     session.flush()
 
     call = session.scalars(select(LlmCall)).one()

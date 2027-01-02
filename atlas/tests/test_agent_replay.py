@@ -27,7 +27,7 @@ def run_with(*answers: Message) -> RunState:
     for answer in answers:
         assert answer.answers is not None
         conversation += [Message("assistant", "", tool_calls=(answer.answers,)), answer]
-    return RunState(1, "failed", "a/shop", "c" * 40, conversation, 3, 15, 0, 1000, 0.0, 60, 1)
+    return RunState(1, "failed", "a/shop", "c" * 40, conversation, 3, 15, 0, 1000, 0.0, 60, 1, 1)
 
 
 def test_tools_that_did_not_change_give_an_empty_list(

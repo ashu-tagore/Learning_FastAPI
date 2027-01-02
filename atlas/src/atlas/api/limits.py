@@ -14,13 +14,15 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import redis.asyncio as redis
 from fastapi import Depends, Request, status
 
-from atlas.api.deps import CurrentUser
+from atlas.api.deps import ChatDep, CurrentUser, SessionDep, SettingsDep
 from atlas.api.errors import ApiError
+from atlas.llm.usage import CostUnknown, DailyLimitReached, check_spending, next_reset
 
 logger = logging.getLogger("atlas.api")
 
@@ -85,6 +87,25 @@ def too_many_requests(retry_after: float) -> ApiError:
         f"Too many requests; try again in {seconds} seconds",
         headers={"Retry-After": str(seconds)},
     )
+
+
+async def within_daily_limit(
+    user: CurrentUser, session: SessionDep, chat: ChatDep, settings: SettingsDep
+) -> None:
+    """A dependency for routes that ask a model: refuses whoever has spent today's money."""
+    try:
+        await session.run_sync(check_spending, chat, user.id, settings.daily_limit_usd)
+    except DailyLimitReached as refusal:
+        seconds = int((next_reset() - datetime.now(UTC)).total_seconds()) + 1
+        raise ApiError(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "daily_limit_reached",
+            str(refusal),
+            headers={"Retry-After": str(seconds)},
+        ) from None
+    except CostUnknown as refusal:
+        # Waiting won't help the person: whoever runs Atlas has to add the price.
+        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, "cost_unknown", str(refusal)) from None
 
 
 def client_address(request: Request) -> str:

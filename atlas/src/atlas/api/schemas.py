@@ -8,6 +8,7 @@ import base64
 import binascii
 import json
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, EmailStr, Field
@@ -118,6 +119,8 @@ class RepoOut(BaseModel):
     full_name: str
     indexed_at: datetime | None
     indexed_commit: str | None
+    # When that was last checked against GitHub. Old, and the sync is broken.
+    code_synced_at: datetime | None
     issues_synced_until: datetime | None
 
 
@@ -436,6 +439,27 @@ class MessageOut(BaseModel):
 
 class ConversationDetail(ConversationOut):
     messages: list[MessageOut]
+
+
+class UsageRow(BaseModel):
+    """What one feature used on one day."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    day: date
+    purpose: str
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    # Null if the price of a call isn't known. A string in JSON, so no digit gets lost.
+    cost_usd: Decimal | None
+
+
+class UsageOut(BaseModel):
+    cost_today_usd: Decimal | None
+    daily_limit_usd: Decimal | None
+    resets_at: datetime
+    days: list[UsageRow]
 
 
 class FeedbackIn(BaseModel):

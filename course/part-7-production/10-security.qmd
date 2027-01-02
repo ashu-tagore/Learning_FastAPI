@@ -424,7 +424,7 @@ class BodyLimit:
 
 Add it in `create_app` with `app.add_middleware(BodyLimit)`, **before** the other middleware. What is added first is innermost, and there the app's own error handler still turns the exception into a proper answer. Added last, it gave a 500 when I tried it.
 
-Now the 300 MB are answered with 413, and the process stays at 181 MB. The reference project doesn't have this yet: the threat model lists it under "Accepted for now", and you can remove that line when you build it. Behind nginx (lesson 9.2) you're already protected, since it refuses more than one megabyte by default.
+Now the 300 MB are answered with 413, and the process stays at 181 MB. It's in the reference project, with a line in the threat model. Is one megabyte enough? The longest text a person can send is far shorter. Only GitHub's message about a very large push could be longer. Then it's refused, and the next scheduled sync brings the same changes.
 :::
 
 ## What changed in the project

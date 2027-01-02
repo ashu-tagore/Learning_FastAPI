@@ -122,6 +122,7 @@ def seed(session: Session) -> None:
     session.add(Job(kind="sync_repo", repo_id=repo.id, status="succeeded"))
 
     call = LlmCall(
+        user_id=user.id,
         provider="ollama",
         model="qwen3:1.7b",
         purpose="answer",

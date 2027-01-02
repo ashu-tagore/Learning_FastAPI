@@ -22,7 +22,7 @@ class OneSnapshot:
 
 
 def a_run(conversation: list[Message], repo: str = "pytorch/ignite") -> RunState:
-    return RunState(1, "running", repo, "c" * 40, conversation, 0, 15, 0, 1000, 0.0, 60, 1)
+    return RunState(1, "running", repo, "c" * 40, conversation, 0, 15, 0, 1000, 0.0, 60, 1, 1)
 
 
 def test_a_repository_without_an_image_gets_no_sandbox() -> None:
